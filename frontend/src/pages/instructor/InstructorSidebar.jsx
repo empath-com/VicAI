@@ -1,21 +1,22 @@
-import { Fragment, useState, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Drawer,
-  List,
-  ListItem,
-  ListItemIcon,
-  ListItemText,
-  Divider,
   Box,
-  Typography,
-  IconButton,
   Button,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Divider,
+  Drawer,
+  IconButton,
+  List,
+  ListItem,
+  ListItemIcon,
+  ListItemText,
+  Tooltip,
+  Typography,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import PsychologyIcon from "@mui/icons-material/Psychology";
@@ -34,6 +35,7 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
   const [accessCode, setAccessCode] = useState("Loading...");
   const [copied, setCopied] = useState(false);
   const [isGenerateCodeDialogOpen, setIsGenerateCodeDialogOpen] = useState(false);
+  const isCompact = drawerWidth <= 168;
 
   useEffect(() => {
     if (activeExternal) setActiveRoute(activeExternal);
@@ -51,12 +53,13 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
         setAccessCode("Error");
       }
     };
+
     fetchCode();
   }, [simulation_group_id]);
 
-  const handleMouseMove = (e) => {
-    const newWidth = e.clientX;
-    if (newWidth >= 115 && newWidth <= 400) {
+  const handleMouseMove = (event) => {
+    const newWidth = event.clientX;
+    if (newWidth >= 144 && newWidth <= 400) {
       setDrawerWidth(newWidth);
     }
   };
@@ -67,8 +70,8 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
     document.body.style.userSelect = "";
   };
 
-  const startResizing = (e) => {
-    e.preventDefault();
+  const startResizing = (event) => {
+    event.preventDefault();
     document.addEventListener("mousemove", handleMouseMove);
     document.addEventListener("mouseup", stopResizing);
     document.body.style.userSelect = "none";
@@ -88,8 +91,8 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
       await navigator.clipboard.writeText(accessCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error("Failed to copy:", err);
+    } catch (error) {
+      console.error("Failed to copy:", error);
     }
   };
 
@@ -99,8 +102,8 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
         simulation_group_id,
       });
       setAccessCode(codeData.access_code);
-    } catch (err) {
-      console.error("Failed to generate code:", err);
+    } catch (error) {
+      console.error("Failed to generate code:", error);
     }
   };
 
@@ -108,6 +111,34 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
     setIsGenerateCodeDialogOpen(false);
     await handleGenerateNewCode();
   };
+
+  const navigationItems = [
+    {
+      text: "Back to All Groups",
+      icon: <ArrowBackIcon />,
+      route: "InstructorAllGroups",
+    },
+    {
+      text: "Analytics",
+      icon: <ShowChartIcon />,
+      route: "InstructorAnalytics",
+    },
+    {
+      text: "Prompt Settings",
+      icon: <PsychologyIcon />,
+      route: "PromptSettings",
+    },
+    {
+      text: "Manage Patients",
+      icon: <EditIcon />,
+      route: "InstructorEditPatients",
+    },
+    {
+      text: "View Students",
+      icon: <GroupIcon />,
+      route: "ViewStudents",
+    },
+  ];
 
   return (
     <>
@@ -125,176 +156,161 @@ const InstructorSidebar = ({ setSelectedComponent, activeExternal, simulation_gr
             boxShadow:
               "0 1px 3px 0 rgba(0,0,0,0.05), 0 1px 2px -1px rgba(0,0,0,0.05)",
             transition: "width 0.2s ease",
-            overflow: "visible", // allow active highlight to render fully
+            overflow: "visible",
             paddingTop: "64px",
           },
         }}
       >
         <Box sx={{ px: 1.5, pb: 2 }}>
           <List>
-            {[
-              {
-                text: "Back to All Groups",
-                icon: <ArrowBackIcon />,
-                route: "InstructorAllGroups",
-              },
-              {
-                text: "Analytics",
-                icon: <ShowChartIcon />,
-                route: "InstructorAnalytics",
-              },
-              {
-                text: "Prompt Settings",
-                icon: <PsychologyIcon />,
-                route: "PromptSettings",
-              },
-              {
-                text: "Manage Patients",
-                icon: <EditIcon />,
-                route: "InstructorEditPatients",
-              },
-              {
-                text: "View Students",
-                icon: <GroupIcon />,
-                route: "ViewStudents",
-              },
-            ].map((item, index) => {
+            {navigationItems.map((item, index) => {
               const active = activeRoute === item.route;
               return (
-                <Fragment key={index}>
-                  <ListItem
-                    button
-                    onClick={() => handleNavigation(item.route)}
-                    sx={{
-                      position: "relative",
-                      display: "flex",
-                      justifyContent:
-                        drawerWidth <= 160 ? "center" : "flex-start",
-                      alignItems: "center",
-                      my: 0.5,
-                      borderRadius: "12px",
-                      transition: "all 0.18s ease",
-                      backgroundColor: active ? "#ecfdf5" : "transparent",
-                      boxShadow: active ? "0 0 0 1px #a7f3d0 inset" : "none",
-                      "&:hover": {
-                        backgroundColor: "#f0fdf4",
-                        transform: "translateX(2px)",
-                        boxShadow: "0 2px 4px -1px rgba(0,0,0,0.05)",
-                      },
-                      "&:active": { backgroundColor: "#dcfce7" },
-                      "&::before":
-                        active && drawerWidth > 160
-                          ? {
-                            content: '""',
-                            position: "absolute",
-                            left: -6,
-                            top: 6,
-                            bottom: 6,
-                            width: 4,
-                            borderRadius: 2,
-                            backgroundColor: "#10b981",
-                          }
-                          : {},
-                    }}
+                <Fragment key={item.route}>
+                  <Tooltip
+                    title={item.text}
+                    placement="right"
+                    arrow
+                    disableHoverListener={!isCompact}
                   >
-                    <ListItemIcon
+                    <ListItem
+                      button
+                      onClick={() => handleNavigation(item.route)}
+                      aria-label={item.text}
+                      aria-current={active ? "page" : undefined}
                       sx={{
+                        position: "relative",
                         display: "flex",
-                        justifyContent: "center",
+                        justifyContent: isCompact ? "center" : "flex-start",
                         alignItems: "center",
-                        minWidth: 0,
-                        mr: drawerWidth > 160 ? 2 : 0,
-                        width: drawerWidth <= 160 ? "100%" : "auto",
-                        color: active ? "#059669" : "#10b981",
+                        my: 0.5,
+                        borderRadius: "8px",
+                        transition: "all 0.18s ease",
+                        backgroundColor: active ? "#edfdfb" : "transparent",
+                        boxShadow: active ? "0 0 0 1px #a6ebe5 inset" : "none",
+                        "&:hover": {
+                          backgroundColor: "#edfdfb",
+                          transform: "translateX(2px)",
+                          boxShadow: "0 2px 4px -1px rgba(0,0,0,0.05)",
+                        },
+                        "&:active": { backgroundColor: "#d3f7f4" },
+                        "&::before":
+                          active && !isCompact
+                            ? {
+                                content: '""',
+                                position: "absolute",
+                                left: -6,
+                                top: 6,
+                                bottom: 6,
+                                width: 4,
+                                borderRadius: 2,
+                                backgroundColor: "#008f89",
+                              }
+                            : {},
                       }}
                     >
-                      {item.icon}
-                    </ListItemIcon>
-                    {drawerWidth > 160 && (
-                      <ListItemText
-                        primary={item.text}
+                      <ListItemIcon
                         sx={{
-                          "& .MuiListItemText-primary": {
-                            color: "#374151",
-                            fontWeight: active ? 600 : 500,
-                            fontSize: "0.875rem",
-                          },
+                          display: "flex",
+                          justifyContent: "center",
+                          alignItems: "center",
+                          minWidth: 0,
+                          mr: isCompact ? 0 : 2,
+                          width: isCompact ? "100%" : "auto",
+                          color: active ? "#00716c" : "#008f89",
                         }}
-                      />
-                    )}
-                  </ListItem>
-                  {index < 4 && (
+                      >
+                        {item.icon}
+                      </ListItemIcon>
+                      {!isCompact && (
+                        <ListItemText
+                          primary={item.text}
+                          sx={{
+                            "& .MuiListItemText-primary": {
+                              color: "#374151",
+                              fontWeight: active ? 600 : 500,
+                              fontSize: "0.875rem",
+                            },
+                          }}
+                        />
+                      )}
+                    </ListItem>
+                  </Tooltip>
+                  {index < navigationItems.length - 1 && (
                     <Divider sx={{ mx: 1, my: 1, borderColor: "#f3f4f6" }} />
                   )}
                 </Fragment>
               );
             })}
           </List>
-          <Divider sx={{ mx: 1, my: 2, borderColor: "#f3f4f6" }} />
-          <Box sx={{ px: 2, pb: 2 }}>
-            <Typography
-              variant="caption"
-              sx={{ color: "#6b7280", fontWeight: 500, display: "block", mb: 1 }}
-            >
-              Access Code
-            </Typography>
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                backgroundColor: "#f9fafb",
-                borderRadius: "8px",
-                padding: "8px 12px",
-                border: "1px solid #e5e7eb",
-              }}
-            >
-              <Typography
-                variant="body2"
-                sx={{
-                  fontFamily: "monospace",
-                  color: "#059669",
-                  fontWeight: 600,
-                  flex: 1,
-                  fontSize: "0.875rem",
-                }}
-              >
-                {accessCode}
-              </Typography>
-              <IconButton
-                size="small"
-                onClick={handleCopyAccessCode}
-                sx={{
-                  color: copied ? "#10b981" : "#6b7280",
-                  "&:hover": { backgroundColor: "#ecfdf5" },
-                }}
-              >
-                <ContentCopyIcon fontSize="small" />
-              </IconButton>
-            </Box>
-            {copied && (
+          {!isCompact && <Divider sx={{ mx: 1, my: 2, borderColor: "#f3f4f6" }} />}
+          {!isCompact && (
+            <Box sx={{ px: 2, pb: 2 }}>
               <Typography
                 variant="caption"
-                sx={{ color: "#10b981", display: "block", mt: 0.5 }}
+                sx={{ color: "#6b7280", fontWeight: 500, display: "block", mb: 1 }}
               >
-                Copied!
+                Access Code
               </Typography>
-            )}
-            <Button
-              variant="contained"
-              size="small"
-              onClick={() => setIsGenerateCodeDialogOpen(true)}
-              sx={{
-                mt: 1,
-                backgroundColor: "#10b981",
-                textTransform: "none",
-                fontSize: "0.75rem",
-                borderRadius: "6px",
-                "&:hover": { backgroundColor: "#059669" },
-              }}
-            >
-              Generate New
-            </Button>
-          </Box>
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  backgroundColor: "#f9fafb",
+                  borderRadius: "8px",
+                  padding: "8px 12px",
+                  border: "1px solid #e5e7eb",
+                }}
+              >
+                <Typography
+                  variant="body2"
+                  sx={{
+                    fontFamily: "monospace",
+                    color: "#00716c",
+                    fontWeight: 600,
+                    flex: 1,
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  {accessCode}
+                </Typography>
+                <IconButton
+                  size="small"
+                  onClick={handleCopyAccessCode}
+                  aria-label="Copy access code"
+                  sx={{
+                    color: copied ? "#008f89" : "#6b7280",
+                    "&:hover": { backgroundColor: "#edfdfb" },
+                  }}
+                >
+                  <ContentCopyIcon fontSize="small" />
+                </IconButton>
+              </Box>
+              {copied && (
+                <Typography
+                  variant="caption"
+                  sx={{ color: "#008f89", display: "block", mt: 0.5 }}
+                >
+                  Copied!
+                </Typography>
+              )}
+              <Button
+                variant="contained"
+                size="small"
+                onClick={() => setIsGenerateCodeDialogOpen(true)}
+                sx={{
+                  mt: 1,
+                  backgroundColor: "#008f89",
+                  textTransform: "none",
+                  fontSize: "0.75rem",
+                  borderRadius: "6px",
+                  "&:hover": { backgroundColor: "#00716c" },
+                }}
+              >
+                Generate New
+              </Button>
+            </Box>
+          )}
         </Box>
       </Drawer>
       <Dialog

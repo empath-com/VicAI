@@ -66,7 +66,7 @@ const StudentDetails = () => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [completionStatuses, setCompletionStatuses] = useState([]);
   const [empathySummary, setEmpathySummary] = useState(null);
-  const [empathyDialogOpen, setEmpathyDialogOpen] = useState(false);
+  const [empathyPanelOpen, setEmpathyPanelOpen] = useState(false);
   const [patientIds, setPatientIds] = useState({});
   const sessionRefs = useRef({});
 
@@ -146,14 +146,6 @@ const StudentDetails = () => {
 
   const handleDialogClose = () => {
     setDialogOpen(false);
-  };
-
-  const handleEmpathyDialogOpen = () => {
-    setEmpathyDialogOpen(true);
-  };
-
-  const handleEmpathyDialogClose = () => {
-    setEmpathyDialogOpen(false);
   };
 
   const handleUnenroll = async () => {
@@ -271,7 +263,7 @@ const StudentDetails = () => {
       const data = await apiGet("instructor/empathy_summary", queryParams);
       console.log('Empathy summary response:', data);
       setEmpathySummary(data);
-      handleEmpathyDialogOpen();
+      setEmpathyPanelOpen(true);
     } catch (error) {
       console.error("Error fetching empathy summary:", error);
       toast.error("Error fetching empathy summary", {
@@ -355,17 +347,23 @@ const StudentDetails = () => {
               </DialogActions>
             </Dialog>
 
-            <Dialog
-              open={empathyDialogOpen}
-              onClose={handleEmpathyDialogClose}
-              maxWidth="md"
-              fullWidth
-            >
-              <DialogTitle>
+            {empathyPanelOpen && (
+              <Paper
+                variant="outlined"
+                sx={{
+                  mb: 3,
+                  borderColor: "#a6ebe5",
+                  borderRadius: 2,
+                  overflow: "hidden",
+                }}
+              >
+                <Box sx={{ px: 3, py: 2, backgroundColor: "#edfdfb" }}>
+                  <Typography variant="h6" sx={{ color: "#00716c", fontWeight: 700 }}>
                 Empathy Coach Summary - {studentId}
                 {empathySummary?.patient_name && ` (Patient: ${empathySummary.patient_name})`}
-              </DialogTitle>
-              <DialogContent>
+                  </Typography>
+                </Box>
+                <Box sx={{ p: { xs: 1, sm: 2 } }}>
                 {empathySummary ? (() => {
                   const tool = empathySummary.empathy_tool || 'CARE';
                   const toolLabel = tool === 'NURSE' ? 'NURSE Framework' : tool === 'PRISM' ? 'PRISM Framework' : 'CARE Measure';
@@ -438,13 +436,14 @@ const StudentDetails = () => {
                 })() : (
                   <Typography>Loading empathy summary...</Typography>
                 )}
-              </DialogContent>
-              <DialogActions>
-                <Button onClick={handleEmpathyDialogClose} color="primary">
-                  Close
-                </Button>
-              </DialogActions>
-            </Dialog>
+                </Box>
+                <Box sx={{ display: "flex", justifyContent: "flex-end", px: 3, pb: 2 }}>
+                  <Button onClick={() => setEmpathyPanelOpen(false)}>
+                    Close summary
+                  </Button>
+                </Box>
+              </Paper>
+            )}
 
             <Typography variant="h5" sx={{ mb: 2 }}>
               Chat History:

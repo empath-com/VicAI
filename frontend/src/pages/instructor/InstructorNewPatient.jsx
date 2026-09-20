@@ -558,59 +558,85 @@ export const InstructorNewPatient = ({ data, simulation_group_id, onClose, onPat
           rows={4}
         />
 
-        {/* LLM Upload Section */}
-        <Typography variant="h6" style={{ marginTop: 20 }}>
-          LLM Upload
-        </Typography>
-        <FileManagement
-          newFiles={newFiles}
-          setNewFiles={setNewFiles}
-          files={files}
-          setFiles={setFiles}
-          setDeletedFiles={setDeletedFiles}
-          savedFiles={savedFiles}
-          setSavedFiles={setSavedFiles}
-          loading={loading}
-          metadata={metadata}
-          setMetadata={setMetadata}
-          isDocument={true}
-        />
-
-        {/* Patient Info Upload Section */}
-        <Typography variant="h6" style={{ marginTop: 20 }}>
-          Patient Information Upload
-        </Typography>
-        <FileManagement
-          newFiles={newPatientFiles}
-          setNewFiles={setNewPatientFiles}
-          files={patientFiles}
-          setFiles={setPatientFiles}
-          setDeletedFiles={setDeletedPatientFiles}
-          savedFiles={savedPatientFiles}
-          setSavedFiles={setSavedPatientFiles}
-          loading={loading}
-          metadata={patientMetadata}
-          setMetadata={setPatientMetadata}
-          isDocument={false}
-        />
-
-        {/* Answer Key Upload Section */}
-        <Typography variant="h6" style={{ marginTop: 20 }}>
-          Answer Key Upload
-        </Typography>
-        <FileManagement
-          newFiles={newAnswerKeyFiles}
-          setNewFiles={setNewAnswerKeyFiles}
-          files={answerKeyFiles}
-          setFiles={setAnswerKeyFiles}
-          setDeletedFiles={setDeletedAnswerKeyFiles}
-          savedFiles={savedAnswerKeyFiles}
-          setSavedFiles={setSavedAnswerKeyFiles}
-          loading={loading}
-          metadata={answerKeyMetadata}
-          setMetadata={setAnswerKeyMetadata}
-          isDocument={false}
-        />
+        <Box
+          sx={{
+            mt: 3,
+            p: { xs: 2, sm: 3 },
+            border: "1px solid #d3f7f4",
+            borderRadius: 2,
+            backgroundColor: "#f7fbfb",
+          }}
+        >
+          <Typography variant="h6" sx={{ color: "#00716c", fontWeight: 700 }}>
+            Patient Materials
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
+            Keep scenario sources, student-facing information, and assessor resources separate.
+          </Typography>
+          <Box sx={{ mb: 3 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Scenario Sources
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Used by the AI to support the patient scenario.
+            </Typography>
+            <FileManagement
+              newFiles={newFiles}
+              setNewFiles={setNewFiles}
+              files={files}
+              setFiles={setFiles}
+              setDeletedFiles={setDeletedFiles}
+              savedFiles={savedFiles}
+              setSavedFiles={setSavedFiles}
+              loading={loading}
+              metadata={metadata}
+              setMetadata={setMetadata}
+              isDocument={true}
+            />
+          </Box>
+          <Box sx={{ mb: 3, pt: 2, borderTop: "1px solid #d3f7f4" }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Student Resources
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Shown to students as patient information during the simulation.
+            </Typography>
+            <FileManagement
+              newFiles={newPatientFiles}
+              setNewFiles={setNewPatientFiles}
+              files={patientFiles}
+              setFiles={setPatientFiles}
+              setDeletedFiles={setDeletedPatientFiles}
+              savedFiles={savedPatientFiles}
+              setSavedFiles={setSavedPatientFiles}
+              loading={loading}
+              metadata={patientMetadata}
+              setMetadata={setPatientMetadata}
+              isDocument={false}
+            />
+          </Box>
+          <Box sx={{ pt: 2, borderTop: "1px solid #d3f7f4" }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Assessor Resources
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Reserved for answer keys and instructor review materials.
+            </Typography>
+            <FileManagement
+              newFiles={newAnswerKeyFiles}
+              setNewFiles={setNewAnswerKeyFiles}
+              files={answerKeyFiles}
+              setFiles={setAnswerKeyFiles}
+              setDeletedFiles={setDeletedAnswerKeyFiles}
+              savedFiles={savedAnswerKeyFiles}
+              setSavedFiles={setSavedAnswerKeyFiles}
+              loading={loading}
+              metadata={answerKeyMetadata}
+              setMetadata={setAnswerKeyMetadata}
+              isDocument={false}
+            />
+          </Box>
+        </Box>
 
 
         <Grid container spacing={2} style={{ marginTop: 16 }}>

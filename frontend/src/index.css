@@ -10,9 +10,9 @@
   line-height: 1.5;
   font-weight: 400;
 
-  color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #242424;
+  color-scheme: light;
+  color: #1f2937;
+  background-color: #ffffff;
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -22,11 +22,11 @@
 
 a {
   font-weight: 500;
-  color: #099433;
+  color: #008f89;
   text-decoration: inherit;
 }
 a:hover {
-  color: #099433;
+  color: #00716c;
 }
 
 body {
@@ -49,12 +49,12 @@ button {
   font-size: 1em;
   font-weight: 500;
   font-family: inherit;
-  background-color: #1a1a1a;
+  background-color: #008f89;
   cursor: pointer;
   transition: border-color 0.25s;
 }
 button:hover {
-  border-color: #099433;
+  border-color: #00b5ad;
 }
 button:focus,
 button:focus-visible {

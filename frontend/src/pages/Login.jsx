@@ -37,7 +37,6 @@ export const Login = () => {
             onBackToLogin={() => auth.goTo("login")}
           />
         );
-
       case "newPassword":
         return (
           <NewPasswordForm
@@ -45,7 +44,6 @@ export const Login = () => {
             onSubmit={auth.handleNewUserPassword}
           />
         );
-
       case "confirmSignup":
         return (
           <ConfirmSignUpForm
@@ -54,7 +52,6 @@ export const Login = () => {
             onResendCode={auth.resendConfirmationCode}
           />
         );
-
       case "forgotPassword":
         return (
           <ForgotPasswordForm
@@ -75,7 +72,6 @@ export const Login = () => {
             }}
           />
         );
-
       case "login":
       default:
         return (
@@ -95,102 +91,56 @@ export const Login = () => {
   return (
     <ThemeProvider theme={theme}>
       <PageContainer>
-        <Grid
-          container
-          component="main"
-          sx={{ height: "100vh", bgcolor: "#ffffff" }}
-        >
+        <Grid container component="main" sx={{ height: "100vh", bgcolor: "#ffffff" }}>
           <CssBaseline />
-
-          {/* ── Left branding panel ── */}
           <Grid
             item
             xs={false}
-            sm={3}
-            md={5}
+            sm={5}
+            md={6}
             sx={{
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              padding: "40px",
-              background:
-                "linear-gradient(135deg, #D1FAE5, #e3fcef 0%, #D1FAE5 100%)",
-              position: "relative",
-              overflow: "hidden",
-              "&::before": {
-                content: '""',
-                position: "absolute",
-                top: 0,
-                left: 0,
-                right: 0,
-                bottom: 0,
-                background:
-                  "radial-gradient(circle at 25% 25%, rgba(255,255,255,0.15), transparent 60%), radial-gradient(circle at 75% 75%, rgba(255,255,255,0.15), transparent 60%)",
-                pointerEvents: "none",
-              },
+              backgroundImage:
+                'linear-gradient(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.72)), url("/cover photo_v2.jpeg")',
+              backgroundPosition: "center",
+              backgroundRepeat: "no-repeat",
+              backgroundSize: "cover",
             }}
           >
-            <div
-              style={{
-                position: "relative",
-                display: "flex",
-                flexDirection: "row",
-                textAlign: "left",
-                zIndex: 1,
-                maxWidth: "100%",
-              }}
-              className="fadeInLeft"
-            >
-              <img
-                src={"logo.png"}
-                alt="Heartbeat"
-                className="heartbeat-image"
-                style={{
-                  width: "120px",
-                  maxWidth: "100%",
-                  height: "auto",
-                  maxHeight: "120px",
-                  display: "block",
-                  margin: "0 auto 0px",
-                  objectFit: "contain",
-                }}
-              />
+            <div className="fadeInLeft" style={{ width: "100%", maxWidth: "720px" }}>
               <div
                 style={{
-                  maxWidth: "80%",
-                  margin: "0 auto",
+                  margin: "0 8%",
                   display: "flex",
                   flexDirection: "column",
-                  textAlign: "left",
-                  justifyContent: "center",
                   alignItems: "flex-start",
                 }}
               >
                 <Typography
                   variant="h3"
                   sx={{
-                    color: "#1f2937",
-                    fontWeight: "550",
-                    fontSize: "3rem",
+                    color: "#007f7b",
+                    fontWeight: "700",
+                    fontSize: { sm: "2.25rem", md: "3rem" },
                     lineHeight: "1.1",
-                    marginBottom: "12px",
-                    textAlign: "left",
+                    marginBottom: "4px",
                     fontFamily: "Outfit, sans-serif",
-                    marginLeft: "1rem",
                   }}
-                  className="fadeInLeft"
                 >
                   Virtual Care Interactions
                 </Typography>
                 <Typography
                   variant="h4"
                   sx={{
-                    color: "#1f2937",
-                    fontWeight: "500",
-                    fontSize: "1.5rem",
+                    color: "#ffffff",
+                    fontWeight: "400",
+                    fontSize: { sm: "1.5rem", md: "2rem" },
                     lineHeight: "1.2",
-                    marginBottom: "8px",
-                    textAlign: "left",
+                    marginTop: "4px",
+                    padding: "6px 36px",
+                    backgroundColor: "#00b5ad",
                     fontFamily: "Outfit, sans-serif",
                   }}
                   className="fadeInLeftDelay"
@@ -200,8 +150,6 @@ export const Login = () => {
               </div>
             </div>
           </Grid>
-
-          {/* ── Right form panel ── */}
           {renderForm()}
         </Grid>
       </PageContainer>

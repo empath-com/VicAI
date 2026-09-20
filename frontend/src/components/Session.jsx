@@ -9,6 +9,7 @@ const Session = ({
   selectedSession,
   setMessages,
   setSessions,
+  isCompact,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [newSessionName, setNewSessionName] = useState(text);
@@ -121,6 +122,7 @@ const Session = ({
     <div
       ref={sessionRef}
       onClick={handleSessionClick}
+      title={isCompact ? text || "New Chat" : undefined}
       className={`cursor-pointer rounded-lg flex items-center justify-between p-3 transition-all duration-200 group ${
         isSelected
           ? "bg-emerald-50 border-l-4 border-emerald-500 shadow-sm"
@@ -129,10 +131,12 @@ const Session = ({
     >
       <div
         onDoubleClick={handleDoubleClick}
-        className="flex items-center space-x-3 flex-1 min-w-0"
+        className={`flex items-center flex-1 min-w-0 ${
+          isCompact ? "justify-center" : "space-x-3"
+        }`}
       >
         <div className={`w-2 h-2 rounded-full ${isSelected ? 'bg-emerald-500' : 'bg-gray-300'}`} />
-        {isEditing ? (
+        {isEditing && !isCompact ? (
           <input
             ref={inputRef}
             type="text"
@@ -143,20 +147,24 @@ const Session = ({
             className="flex-1 bg-transparent border-none outline-none text-sm font-medium text-gray-900 min-w-0"
             maxLength={20}
           />
-        ) : (
+        ) : !isCompact ? (
           <div className="text-sm font-medium text-gray-900 truncate">
             {text || "New Chat"}
           </div>
-        )}
+        ) : null}
       </div>
-      <button
-        onClick={handleDeleteClick}
-        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-red-100 transition-all duration-200 flex-shrink-0"
-      >
-        <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-        </svg>
-      </button>
+      {!isCompact && (
+        <button
+          onClick={handleDeleteClick}
+          aria-label={`Delete ${text || "New Chat"}`}
+          title="Delete chat"
+          className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-red-100 transition-all duration-200 flex-shrink-0"
+        >
+          <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2.2 2.2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 };

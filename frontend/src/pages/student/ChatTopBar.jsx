@@ -1,9 +1,24 @@
+import DescriptionIcon from "@mui/icons-material/Description";
+import InfoIcon from "@mui/icons-material/Info";
+import LogoutIcon from "@mui/icons-material/Logout";
+import PsychologyIcon from "@mui/icons-material/Psychology";
+import { titleCase } from "../../utils/textFormatting";
+
 const SIMULATED_ROLE = import.meta.env.VITE_SIMULATED_ROLE || "patient";
 
-const ChatTopBar = ({ handleSignOut }) => {
+const ChatTopBar = ({
+  patient,
+  session,
+  empathyEnabled,
+  isEmpathyLoading,
+  onEmpathyCoachOpen,
+  onNotesOpen,
+  onPatientInfoOpen,
+  handleSignOut,
+}) => {
   const roleLabel = SIMULATED_ROLE.charAt(0).toUpperCase() + SIMULATED_ROLE.slice(1);
   return (
-    <div className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
+    <div className="bg-white border-b border-gray-200 px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between gap-3">
       <div className="flex items-center space-x-3">
         <div className="w-10 h-10 bg-emerald-100 rounded-full flex items-center justify-center">
           <svg
@@ -21,17 +36,51 @@ const ChatTopBar = ({ handleSignOut }) => {
           </svg>
         </div>
         <div style={{ textAlign: "left" }} className="flex flex-col">
-          <h1 className="text-xl font-semibold text-gray-900">AI {roleLabel}</h1>
-          <p className="text-sm text-gray-500">Interactive simulation...</p>
+          <h1 className="text-lg font-semibold text-gray-900 sm:text-xl">AI {roleLabel}</h1>
+          <p className="text-sm text-gray-500 truncate max-w-48 sm:max-w-none">
+            {patient ? titleCase(patient.patient_name) : "Interactive simulation"}
+            {session?.session_name ? ` · ${session.session_name}` : ""}
+          </p>
         </div>
       </div>
 
-      <button
-        onClick={handleSignOut}
-        className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg font-medium transition-colors duration-200"
-      >
-        Sign Out
-      </button>
+      <div className="flex items-center gap-1 sm:gap-2">
+        {empathyEnabled && (
+          <button
+            onClick={onEmpathyCoachOpen}
+            disabled={isEmpathyLoading}
+            aria-label="Open Empathy Coach"
+            title="Empathy Coach"
+            className="p-2 text-gray-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <PsychologyIcon className="w-5 h-5" />
+          </button>
+        )}
+        <button
+          onClick={onNotesOpen}
+          aria-label="Open notes"
+          title="Notes"
+          className="p-2 text-gray-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+        >
+          <DescriptionIcon className="w-5 h-5" />
+        </button>
+        <button
+          onClick={onPatientInfoOpen}
+          aria-label="Open patient information"
+          title="Patient information"
+          className="p-2 text-gray-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+        >
+          <InfoIcon className="w-5 h-5" />
+        </button>
+        <button
+          onClick={handleSignOut}
+          aria-label="Sign out"
+          title="Sign out"
+          className="p-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+        >
+          <LogoutIcon className="w-5 h-5" />
+        </button>
+      </div>
     </div>
   );
 };

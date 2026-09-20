@@ -9,18 +9,18 @@ export const textFieldSx = {
     "&:hover": { backgroundColor: "#f3f4f6" },
     "&.Mui-focused": {
       backgroundColor: "white",
-      boxShadow: "0 0 0 3px rgba(16, 185, 129, 0.1)",
+      boxShadow: "0 0 0 3px rgba(0, 181, 173, 0.14)",
     },
     "& fieldset": { borderColor: "#e5e7eb" },
-    "&:hover fieldset": { borderColor: "#10b981" },
+    "&:hover fieldset": { borderColor: "#00b5ad" },
     "&.Mui-focused fieldset": {
-      borderColor: "#10b981",
+      borderColor: "#00b5ad",
       borderWidth: "2px",
     },
   },
   "& .MuiInputLabel-root": {
     color: "#6b7280",
-    "&.Mui-focused": { color: "#10b981" },
+    "&.Mui-focused": { color: "#008f89" },
   },
 };
 
@@ -28,8 +28,8 @@ export const primaryButtonSx = {
   mt: 2,
   mb: 3,
   py: 1.5,
-  borderRadius: "12px",
-  backgroundColor: "#10b981",
+  borderRadius: "8px",
+  backgroundColor: "#008f89",
   fontSize: "1rem",
   fontWeight: "600",
   textTransform: "none",
@@ -38,7 +38,7 @@ export const primaryButtonSx = {
   color: "white",
   fontFamily: "Outfit, sans-serif",
   "&:hover": {
-    backgroundColor: "#059669",
+    backgroundColor: "#007f7b",
     transform: "translateY(-1px)",
     boxShadow: "none",
   },
@@ -48,12 +48,12 @@ export const primaryButtonSx = {
 };
 
 export const linkSx = {
-  color: "#10b981",
+  color: "#008f89",
   textDecoration: "none",
   fontWeight: "500",
   transition: "color 0.2s ease-in-out",
   "&:hover": {
-    color: "#059669",
+    color: "#007f7b",
     textDecoration: "underline",
   },
 };
@@ -64,16 +64,15 @@ export const formPanelSx = {
   alignItems: "center",
   height: "100%",
   bgcolor: "white",
-  borderRadius: { sm: "20px 0 0 20px" },
-  boxShadow:
-    "0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
+  borderRadius: 0,
+  boxShadow: "none",
 };
 
 export const headingSx = {
   color: "#1f2937",
   fontWeight: "700",
-  marginBottom: "32px",
-  fontSize: "1.875rem",
+  marginBottom: "28px",
+  fontSize: "1.5rem",
   fontFamily: "Outfit, sans-serif",
   textAlign: "center",
 };

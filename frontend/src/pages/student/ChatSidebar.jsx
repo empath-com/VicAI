@@ -26,12 +26,14 @@ const ChatSidebar = ({
   onPatientInfoOpen,
   handleBack,
 }) => {
+  const isCompact = sidebarWidth <= 160;
+
   return (
     <div
       className="flex flex-col bg-white border-r border-gray-200 shadow-sm"
       style={{
         width: sidebarWidth,
-        minWidth: sidebarWidth <= 160 ? "120px" : "280px",
+        minWidth: isCompact ? "120px" : "280px",
       }}
     >
       {/* Header Section */}
@@ -39,6 +41,8 @@ const ChatSidebar = ({
         <div className="flex items-center space-x-3">
           <button
             onClick={handleBack}
+            aria-label="Back to patient selection"
+            title="Back to patient selection"
             className="p-2 rounded-lg bg-[rgba(0,0,0,0)] hover:bg-gray-100 transition-colors duration-200 flex-shrink-0"
           >
             <svg
@@ -55,7 +59,7 @@ const ChatSidebar = ({
               />
             </svg>
           </button>
-          {sidebarWidth > 160 && (
+          {!isCompact && (
             <div className="min-w-0 flex-1">
               <h2 className="text-lg font-semibold text-gray-900 truncate">
                 {titleCase(patient.patient_name)}
@@ -78,7 +82,11 @@ const ChatSidebar = ({
             }
           }}
           disabled={creatingSession}
-          className="w-full bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg py-3 px-4 font-medium transition-colors duration-200 flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          aria-label="New chat"
+          title="New chat"
+          className={`w-full bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg py-3 px-4 font-medium transition-colors duration-200 flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed ${
+            isCompact ? "" : "space-x-2"
+          }`}
         >
           <svg
             className="w-4 h-4"
@@ -93,7 +101,7 @@ const ChatSidebar = ({
               d="M12 4v16m8-8H4"
             />
           </svg>
-          {sidebarWidth > 160 && <span>New Chat</span>}
+          {!isCompact && <span>New Chat</span>}
         </button>
       </div>
 
@@ -106,7 +114,8 @@ const ChatSidebar = ({
             .map((iSession) => (
               <Session
                 key={iSession.session_id}
-                text={sidebarWidth > 160 ? iSession.session_name : ""}
+                text={iSession.session_name}
+                isCompact={isCompact}
                 session={iSession}
                 setSession={setSession}
                 deleteSession={handleDeleteSession}
@@ -126,29 +135,41 @@ const ChatSidebar = ({
           <button
             onClick={fetchEmpathySummary}
             disabled={isEmpathyLoading}
-            className="w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center justify-start space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            aria-label="Empathy Coach"
+            title="Empathy Coach"
+            className={`w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center disabled:opacity-50 disabled:cursor-not-allowed ${
+              isCompact ? "justify-center" : "justify-start space-x-2"
+            }`}
           >
             <PsychologyIcon className="w-5 h-5" />
-            {sidebarWidth > 160 && <span>Empathy Coach</span>}
+            {!isCompact && <span>Empathy Coach</span>}
           </button>
         )}
 
         {/* Notes Button */}
         <button
           onClick={onNotesOpen}
-          className="w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center justify-start space-x-2"
+          aria-label="Notes"
+          title="Notes"
+          className={`w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center ${
+            isCompact ? "justify-center" : "justify-start space-x-2"
+          }`}
         >
           <DescriptionIcon className="w-5 h-5" />
-          {sidebarWidth > 160 && <span>Notes</span>}
+          {!isCompact && <span>Notes</span>}
         </button>
 
         {/* Patient Info Button */}
         <button
           onClick={onPatientInfoOpen}
-          className="w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center justify-start space-x-2"
+          aria-label="Patient Info"
+          title="Patient Info"
+          className={`w-full bg-white border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50 text-gray-700 hover:text-emerald-700 rounded-lg py-3 px-4 font-medium transition-all duration-200 flex items-center ${
+            isCompact ? "justify-center" : "justify-start space-x-2"
+          }`}
         >
           <InfoIcon className="w-5 h-5" />
-          {sidebarWidth > 160 && <span>Patient Info</span>}
+          {!isCompact && <span>Patient Info</span>}
         </button>
 
         {/* Reveal Answer Button (commented out in original)

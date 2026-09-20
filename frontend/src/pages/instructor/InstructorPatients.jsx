@@ -19,6 +19,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  Chip,
   TableContainer,
   TableHead,
   TableRow,
@@ -50,6 +51,27 @@ function groupTitleCase(str) {
       }
     })
     .join(" ");
+}
+
+function getIngestionSummary(files) {
+  if (!files) return { label: "Checking...", color: "default" };
+
+  const statuses = Object.values(files).map((status) =>
+    String(status).toLowerCase()
+  );
+
+  if (statuses.length === 0) return { label: "No scenario files", color: "default" };
+  if (statuses.some((status) => status === "error")) {
+    return { label: "Needs attention", color: "error" };
+  }
+  if (statuses.some((status) => status === "processing")) {
+    return { label: "Processing", color: "warning" };
+  }
+  if (statuses.every((status) => status === "completed")) {
+    return { label: "Ready", color: "success" };
+  }
+
+  return { label: "Not started", color: "default" };
 }
 
 const InstructorPatients = ({ groupName, simulation_group_id }) => {
@@ -87,6 +109,26 @@ const InstructorPatients = ({ groupName, simulation_group_id }) => {
     }
 
     setExpandedPatient(patientId);
+  };
+
+  const fetchIngestionStatuses = async (patients) => {
+    const statusResults = await Promise.allSettled(
+      patients.map(async (patient) => [
+        patient.patient_id,
+        await apiGet("instructor/ingestion_status", {
+          patient_id: patient.patient_id,
+          simulation_group_id,
+        }),
+      ])
+    );
+
+    const statuses = Object.fromEntries(
+      statusResults
+        .filter((result) => result.status === "fulfilled")
+        .map((result) => result.value)
+    );
+
+    setIngestionStatus(statuses);
   };
 
   // Toast function to display success messages
@@ -219,24 +261,32 @@ const InstructorPatients = ({ groupName, simulation_group_id }) => {
         Cell: ({ row }) => {
           const patientId = row.original.patient_id;
           const isExpanded = expandedPatient === patientId;
-          const files = ingestionStatus[patientId] || {};
+          const files = ingestionStatus[patientId];
+          const statusSummary = getIngestionSummary(files);
 
           return (
             <>
-              <Button
-                variant="contained"
-                size="small"
-                onClick={() => handleExpandRow(patientId)}
-                sx={{
-                  backgroundColor: "#10b981",
-                  textTransform: "none",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  "&:hover": { backgroundColor: "#059669" },
-                }}
-              >
-                {isExpanded ? "Hide" : "Check"}
-              </Button>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                <Chip
+                  label={statusSummary.label}
+                  size="small"
+                  color={statusSummary.color}
+                  variant={statusSummary.color === "default" ? "outlined" : "filled"}
+                />
+                <Button
+                  variant="text"
+                  size="small"
+                  onClick={() => handleExpandRow(patientId)}
+                  sx={{
+                    color: "#008f89",
+                    textTransform: "none",
+                    fontWeight: 600,
+                    "&:hover": { backgroundColor: "#edfdfb" },
+                  }}
+                >
+                  {isExpanded ? "Hide details" : "View details"}
+                </Button>
+              </Box>
               {isExpanded && (
                 <TableContainer
                   component={Paper}
@@ -275,8 +325,8 @@ const InstructorPatients = ({ groupName, simulation_group_id }) => {
                       </TableRow>
                     </TableHead>
                     <TableBody>
-                      {Object.entries(files).length > 0 ? (
-                        Object.entries(files).map(([filename, status]) => (
+                      {Object.entries(files || {}).length > 0 ? (
+                        Object.entries(files || {}).map(([filename, status]) => (
                           <TableRow
                             key={filename}
                             hover
@@ -348,6 +398,8 @@ const InstructorPatients = ({ groupName, simulation_group_id }) => {
         simulation_group_id,
       });
       setData(patientData);
+      setIngestionStatus({});
+      fetchIngestionStatuses(patientData);
 
       // Fetch profile pictures
       const profilePics = await apiPost(

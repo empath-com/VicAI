@@ -3,16 +3,18 @@ import { createTheme } from "@mui/material/styles";
 const theme = createTheme({
   palette: {
     primary: {
-      main: "#36bd78", // OLD: #5536DA
-      contrastText: "#ffffff", // white text on primary (green) buttons
+      main: "#008f89",
+      light: "#00b5ad",
+      dark: "#00716c",
+      contrastText: "#ffffff",
     },
     secondary: {
       main: "#BDBDBD",
       contrastText: "#ffffff",
     },
     background: {
-      main: "#F8F9FD",
-      default: "#00000",
+      main: "#f7fbfb",
+      default: "#ffffff",
     },
     red: {
       main: "#cc0c0c",
@@ -22,7 +24,7 @@ const theme = createTheme({
     },
   },
   typography: {
-    fontFamily: "Roboto, sans-serif",
+    fontFamily: "Inter, sans-serif",
     h1: {
       fontSize: "2rem",
     },

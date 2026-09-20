@@ -220,7 +220,16 @@ const StudentChat = ({ group, patient, setPatient, setGroup }) => {
 
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col bg-white min-w-0">
-        <ChatTopBar handleSignOut={handleSignOut} />
+        <ChatTopBar
+          patient={patient}
+          session={session}
+          empathyEnabled={empathy.empathyEnabled}
+          isEmpathyLoading={empathy.isEmpathyLoading}
+          onEmpathyCoachOpen={empathy.fetchEmpathySummary}
+          onNotesOpen={() => setIsNotesOpen(true)}
+          onPatientInfoOpen={() => setIsPatientInfoOpen(true)}
+          handleSignOut={handleSignOut}
+        />
 
         <ChatMessageArea
           messages={messages}
