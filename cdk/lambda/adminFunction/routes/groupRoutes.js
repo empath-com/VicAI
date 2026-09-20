@@ -9,6 +9,7 @@
 
 const VALID_EMPATHY_TOOLS = ["CARE", "CARE_RELAXED", "PRISM", "PRISM_RELAXED", "NURSE", "NURSE_RELAXED"];
 const REQUIRED_EMPATHY_PROMPT_PLACEHOLDERS = ["{patient_context}", "{user_text}"];
+const LEGACY_PATIENT_CONTEXT_PLACEHOLDER = "{employee_context}";
 
 function normalizeEmpathyPromptOverride(value, useGlobalDefaults) {
   if (useGlobalDefaults || value == null || (typeof value === "string" && !value.trim())) {
@@ -17,7 +18,10 @@ function normalizeEmpathyPromptOverride(value, useGlobalDefaults) {
   if (typeof value !== "string") {
     return { error: "empathy_prompt_override must be a string when provided" };
   }
-  const prompt = value.trim();
+  const prompt = value.trim().replaceAll(
+    LEGACY_PATIENT_CONTEXT_PLACEHOLDER,
+    "{patient_context}"
+  );
   const missingPlaceholders = REQUIRED_EMPATHY_PROMPT_PLACEHOLDERS.filter(
     (p) => !prompt.includes(p)
   );
