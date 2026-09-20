@@ -10,8 +10,8 @@ export default function ConfirmSignUpForm({
     <Grid
       item
       xs={12}
-      sm={9}
-      md={7}
+      sm={7}
+      md={6}
       sx={formPanelSx}
     >
       <Box
