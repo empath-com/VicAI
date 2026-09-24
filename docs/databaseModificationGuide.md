@@ -30,7 +30,11 @@ The project uses **node-pg-migrate** with JavaScript migration files for databas
 1704111060000_add_vector_extension.js
 1704111120000_add_voice_toggles.js
 1704111180000_create_empathy_prompt_history.js
+...
+1704111660000_patient_data_filepath_identity.js
 ```
+
+`1704111660000_patient_data_filepath_identity.js` is a data migration: it lists the data ingestion bucket (`DATA_INGESTION_BUCKET`, passed to the migration Lambda by the DBFlow stack) to re-link `patient_data` rows to their S3 objects before adding the unique (`patient_id`, `filepath`) index.
 
 ## Adding a New Migration
 

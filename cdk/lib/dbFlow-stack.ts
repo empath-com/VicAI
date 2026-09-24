@@ -91,6 +91,7 @@ export class DBFlowStack extends Stack {
                 DB_SECRET_NAME: db.secretPathAdminName,     // Admin Secret Manager name
                 DB_USER_SECRET_NAME: db.secretPathUser.secretName, // User Secret Manager name
                 DB_PROXY: db.secretPathTableCreator.secretName, // Proxy Secret
+                DATA_INGESTION_BUCKET: apiStack.dataIngestionBucketName, // Used by migrations reconciling patient_data with S3
             },
             vpc: db.dbInstance.vpc,
             vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },

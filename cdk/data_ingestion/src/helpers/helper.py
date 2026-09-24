@@ -64,7 +64,8 @@ def store_group_data(
     patient_id: str, 
     vectorstore_config_dict: Dict[str, str], 
     embeddings: BedrockEmbeddings,
-    connection
+    connection,
+    removed_file_key: Optional[str] = None
 ) -> None:
     """
     Store group data from an S3 bucket into the vectorstore.
@@ -128,5 +129,6 @@ def store_group_data(
         vectorstore=vectorstore,
         embeddings=embeddings,
         record_manager=record_manager,
-        connection=connection
+        connection=connection,
+        removed_file_key=removed_file_key
     )

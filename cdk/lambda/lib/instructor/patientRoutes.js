@@ -510,11 +510,13 @@ const routes = {
         } while (names.has(patientName));
       }
 
-      const patientData = await sqlConnection`
-        SELECT filetype, filename, metadata, file_number
+      const sourcePrefix = `${sourcePatient.simulation_group_id}/${sourcePatientId}/`;
+      // Rows without a filepath under the source prefix have no S3 object to copy
+      const patientData = (await sqlConnection`
+        SELECT filetype, filename, filepath, metadata, file_number
         FROM "patient_data"
         WHERE patient_id = ${sourcePatientId};
-      `;
+      `).filter((file) => file.filepath?.startsWith(sourcePrefix));
       const [{ next_patient_number: patientNumber }] = await sqlConnection`
         SELECT COALESCE(MAX(patient_number), 0) + 1 AS next_patient_number
         FROM "patients"
@@ -547,14 +549,17 @@ const routes = {
           RETURNING *;
         `;
 
+        const newPrefix = `${destinationGroupId}/${newPatient.patient_id}/`;
         for (const file of patientData) {
           await sql`
-            INSERT INTO "patient_data" (file_id, patient_id, filetype, filename, metadata, file_number)
+            INSERT INTO "patient_data" (file_id, patient_id, filetype, filename, filepath, s3_bucket_reference, metadata, file_number)
             VALUES (
               uuid_generate_v4(),
               ${newPatient.patient_id},
               ${file.filetype},
               ${file.filename},
+              ${newPrefix + file.filepath.slice(sourcePrefix.length)},
+              ${bucket},
               ${file.metadata},
               ${file.file_number}
             );
@@ -604,7 +609,6 @@ const routes = {
         return newPatient;
       });
 
-      const sourcePrefix = `${sourcePatient.simulation_group_id}/${sourcePatientId}/`;
       const destinationPrefix = `${destinationGroupId}/${duplicatePatient.patient_id}/`;
       let copiedKeys = [];
 

@@ -612,15 +612,15 @@ const InstructorEditPatients = ({ patientData, simulation_group_id, onClose, onP
       }
 
       await Promise.all([
-        updateMetaData(files, token, metadata),
-        updateMetaData(savedFiles, token, metadata),
-        updateMetaData(newFiles, token, metadata),
-        updateMetaData(patientFiles, token, patientMetadata),
-        updateMetaData(savedPatientFiles, token, patientMetadata),
-        updateMetaData(newPatientFiles, token, patientMetadata),
-        updateMetaData(answerKeyFiles, token, answerKeyMetadata),
-        updateMetaData(savedAnswerKeyFiles, token, answerKeyMetadata),
-        updateMetaData(newAnswerKeyFiles, token, answerKeyMetadata),
+        updateMetaData(files, token, metadata, "documents"),
+        updateMetaData(savedFiles, token, metadata, "documents"),
+        updateMetaData(newFiles, token, metadata, "documents"),
+        updateMetaData(patientFiles, token, patientMetadata, "info"),
+        updateMetaData(savedPatientFiles, token, patientMetadata, "info"),
+        updateMetaData(newPatientFiles, token, patientMetadata, "info"),
+        updateMetaData(answerKeyFiles, token, answerKeyMetadata, "answer_key"),
+        updateMetaData(savedAnswerKeyFiles, token, answerKeyMetadata, "answer_key"),
+        updateMetaData(newAnswerKeyFiles, token, answerKeyMetadata, "answer_key"),
       ]);
 
       // Refresh the file list in case of new or deleted files
@@ -645,7 +645,7 @@ const InstructorEditPatients = ({ patientData, simulation_group_id, onClose, onP
     }
   };
 
-  const updateMetaData = (files, token, metadataToUse) => {
+  const updateMetaData = (files, token, metadataToUse, folderType) => {
     files.forEach((file) => {
       const fileNameWithExtension = file.fileName || file.name;
       const fileMetadata = metadataToUse[fileNameWithExtension] || "";
@@ -656,7 +656,9 @@ const InstructorEditPatients = ({ patientData, simulation_group_id, onClose, onP
           patient.patient_id
         )}&filename=${encodeURIComponent(
           fileName
-        )}&filetype=${encodeURIComponent(fileType)}`,
+        )}&filetype=${encodeURIComponent(fileType)}&folder_type=${encodeURIComponent(
+          folderType
+        )}`,
         {
           method: "PUT",
           headers: {

@@ -105,7 +105,7 @@ def generate_presigned_url(bucket, key):
         logger.exception(f"Error generating presigned URL for {key}: {e}")
         return None
 
-def get_file_metadata_from_db(patient_id, file_name, file_type):
+def get_file_metadata_from_db(patient_id, file_path):
     connection = connect_to_db()
     if connection is None:
         logger.error("No database connection available.")
@@ -116,20 +116,20 @@ def get_file_metadata_from_db(patient_id, file_name, file_type):
         query = """
             SELECT metadata 
             FROM "patient_data" 
-            WHERE patient_id = %s AND filename = %s AND filetype = %s;
+            WHERE patient_id = %s AND filepath = %s;
         """
-        cur.execute(query, (patient_id, file_name, file_type))
+        cur.execute(query, (patient_id, file_path))
         result = cur.fetchone()
         cur.close()
 
         if result:
             return result[0]
         else:
-            logger.warning(f"No metadata found for {file_name}.{file_type} for patient {patient_id}")
+            logger.warning(f"No metadata found for {file_path}")
             return None
 
     except Exception as e:
-        logger.error(f"Error retrieving metadata for {file_name}.{file_type}: {e}")
+        logger.error(f"Error retrieving metadata for {file_path}: {e}")
         if cur:
             cur.close()
         connection.rollback()
@@ -175,27 +175,24 @@ def lambda_handler(event, context):
         answer_key_files_urls = {}
 
         for file_name in document_files:
-            file_type = file_name.split('.')[-1]  # Get the file extension
             presigned_url = generate_presigned_url(BUCKET, f"{document_prefix}{file_name}")
-            metadata = get_file_metadata_from_db(patient_id, file_name.split('.')[0], file_type)
+            metadata = get_file_metadata_from_db(patient_id, f"{document_prefix}{file_name}")
             document_files_urls[file_name] = {
                 "url": presigned_url,
                 "metadata": metadata
             }
 
         for file_name in info_files:
-            file_type = file_name.split('.')[-1]
             presigned_url = generate_presigned_url(BUCKET, f"{info_prefix}{file_name}")
-            metadata = get_file_metadata_from_db(patient_id, file_name.split('.')[0], file_type)
+            metadata = get_file_metadata_from_db(patient_id, f"{info_prefix}{file_name}")
             info_files_urls[file_name] = {
                 "url": presigned_url,
                 "metadata": metadata
             }
 
         for file_name in answer_key_files:
-            file_type = file_name.split('.')[-1]
             presigned_url = generate_presigned_url(BUCKET, f"{answer_key_prefix}{file_name}")
-            metadata = get_file_metadata_from_db(patient_id, file_name.split('.')[0], file_type)
+            metadata = get_file_metadata_from_db(patient_id, f"{answer_key_prefix}{file_name}")
             answer_key_files_urls[file_name] = {
                 "url": presigned_url,
                 "metadata": metadata

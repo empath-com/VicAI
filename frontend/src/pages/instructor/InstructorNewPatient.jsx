@@ -246,7 +246,7 @@ export const InstructorNewPatient = ({ data, simulation_group_id, onClose, onPat
   };
 
 
-  const updateMetaData = (files, token, patientId, metadata) => {
+  const updateMetaData = (files, token, patientId, metadata, folderType) => {
     files.forEach((file) => {
       const fileNameWithExtension = file.fileName || file.name;
       const fileMetadata = metadata[fileNameWithExtension] || "";
@@ -258,7 +258,9 @@ export const InstructorNewPatient = ({ data, simulation_group_id, onClose, onPat
           patientId
         )}&filename=${encodeURIComponent(
           fileName
-        )}&filetype=${encodeURIComponent(fileType)}`,
+        )}&filetype=${encodeURIComponent(fileType)}&folder_type=${encodeURIComponent(
+          folderType
+        )}`,
         {
           method: "PUT",
           headers: {
@@ -403,9 +405,9 @@ export const InstructorNewPatient = ({ data, simulation_group_id, onClose, onPat
 
         // Update metadata for both LLM and patient files
         await Promise.all([
-          updateMetaData(newFiles, token, updatedPatient.patient_id, metadata),
-          updateMetaData(newPatientFiles, token, updatedPatient.patient_id, patientMetadata),
-          updateMetaData(newAnswerKeyFiles, token, updatedPatient.patient_id, answerKeyMetadata),
+          updateMetaData(newFiles, token, updatedPatient.patient_id, metadata, "documents"),
+          updateMetaData(newPatientFiles, token, updatedPatient.patient_id, patientMetadata, "info"),
+          updateMetaData(newAnswerKeyFiles, token, updatedPatient.patient_id, answerKeyMetadata, "answer_key"),
         ]);
 
         setFiles((prevFiles) =>

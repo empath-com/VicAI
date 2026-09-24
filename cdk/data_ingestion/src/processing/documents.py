@@ -18,6 +18,37 @@ s3 = boto3.client('s3')
 
 EMBEDDING_BUCKET_NAME = os.environ["EMBEDDING_BUCKET_NAME"]
 
+def document_source(file_key: str) -> str:
+    """
+    The vectorstore 'source' (record manager group id) for a document's chunks.
+    store_doc_chunks derives the same value from the per-page text files.
+    """
+    return f"s3://{EMBEDDING_BUCKET_NAME}/{file_key}"
+
+def has_embeddings(record_manager: SQLRecordManager, file_key: str) -> bool:
+    return len(record_manager.list_keys(group_ids=[document_source(file_key)])) > 0
+
+def remove_document_embeddings(
+    file_key: str,
+    vectorstore: PGVector,
+    record_manager: SQLRecordManager
+) -> None:
+    """Delete all chunks of a removed document from the vectorstore."""
+    bucket = os.environ.get("BUCKET")
+    if bucket:
+        try:
+            # The file was replaced (deleted and re-uploaded under the same name)
+            s3.head_object(Bucket=bucket, Key=file_key)
+            logger.info("Removed document exists again in S3; keeping its embeddings.")
+            return
+        except s3.exceptions.ClientError:
+            pass
+    keys = record_manager.list_keys(group_ids=[document_source(file_key)])
+    if keys:
+        vectorstore.delete(ids=keys)
+        record_manager.delete_keys(keys)
+    logger.info(f"Removed {len(keys)} embeddings for deleted document.")
+
 def extract_txt(
     bucket: str, 
     file_key: str
@@ -233,7 +264,7 @@ def store_doc_chunks(
         doc_texts = output_buffer.read().decode('utf-8')
         doc_chunks = text_splitter.create_documents([doc_texts])
         
-        head, _, _ = filename.partition("_page")
+        head, _, _ = filename.rpartition("_page_")
         true_filename = head # Converts 'GroupCode_XXX_-_Group-Name.pdf_page_1.txt' to 'GroupCode_XXX_-_Group-Name.pdf'
         
         doc_chunks = [x for x in doc_chunks if x.page_content]
@@ -259,7 +290,8 @@ def process_documents(
     vectorstore: PGVector, 
     embeddings: BedrockEmbeddings,
     record_manager: SQLRecordManager,
-    connection
+    connection,
+    removed_file_key: str = None
 ) -> None:
     """
     Process and add text documents from an S3 bucket to the vectorstore.
@@ -270,7 +302,11 @@ def process_documents(
     vectorstore (PGVector): The vectorstore instance.
     embeddings (BedrockEmbeddings): The embeddings instance.
     record_manager (SQLRecordManager): Manages list of documents in the vectorstore for indexing.
+    removed_file_key (str, optional): S3 key of a deleted document whose embeddings should be removed.
     """
+    if removed_file_key:
+        remove_document_embeddings(removed_file_key, vectorstore, record_manager)
+
     paginator = s3.get_paginator('list_objects_v2')
     page_iterator = paginator.paginate(Bucket=bucket, Prefix=f"{group}/{patient_id}/documents")
     all_doc_chunks = []
@@ -284,9 +320,9 @@ def process_documents(
                 file_path = f"{group}/{patient_id}/documents/{os.path.basename(filename)}"
                 this_doc_chunks = []
 
-                # Check if ingestion has already been completed
+                # Skip documents that are already ingested and still have embeddings
                 current_status = get_ingestion_status(patient_id, file_path, connection)
-                if current_status == "completed":
+                if current_status == "completed" and has_embeddings(record_manager, file_path):
                     continue
                 
                 this_doc_chunks = add_document(

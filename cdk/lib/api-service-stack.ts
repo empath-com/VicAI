@@ -28,6 +28,7 @@ export class ApiServiceStack extends cdk.Stack {
   public readonly apiGW_basedURL: string;
   public readonly secret: secretsmanager.ISecret;
   public readonly appSyncApi: appsync.GraphqlApi;
+  public readonly dataIngestionBucketName: string;
   public getEndpointUrl = () => this.api.url;
   public getUserPoolId = () => this.userPool.userPoolId;
   public getUserPoolClientId = () => this.appClient.userPoolClientId;
@@ -120,6 +121,8 @@ export class ApiServiceStack extends cdk.Stack {
       practitionerRole,
       nodeLogLevel,
     });
+
+    this.dataIngestionBucketName = business.dataIngestionBucket.bucketName;
 
     // Set USER_POOL environment on student and instructor functions
     business.studentFn.addEnvironment("USER_POOL", this.userPool.userPoolId);

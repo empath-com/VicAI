@@ -3005,6 +3005,16 @@ paths:
           description: Type of the file to update
           schema:
             type: string
+        - in: query
+          name: folder_type
+          required: false
+          description: >
+            Folder containing the file (documents, info or answer_key). Rows are
+            identified by their full S3 key, so without it the metadata is only
+            updated on existing rows matching the file name and no row is created.
+          schema:
+            type: string
+            enum: [documents, info, answer_key]
       requestBody:
         required: true
         content:

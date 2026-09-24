@@ -1,5 +1,6 @@
 import os
 import json
+from urllib.parse import unquote_plus
 import boto3
 import psycopg2
 import logging
@@ -213,6 +214,12 @@ def parse_s3_file_path(file_key):
         }
 
 def insert_file_into_db(patient_id, file_name, file_type, file_path, bucket_name, file_category):
+    """
+    Upsert the patient_data row for an uploaded S3 object.
+
+    Rows are identified by (patient_id, filepath) so that files with the same
+    name in different folders (documents / info / answer_key) never share a row.
+    """
     global connection
     connection = connect_to_db()
     if connection is None:
@@ -226,63 +233,47 @@ def insert_file_into_db(patient_id, file_name, file_type, file_path, bucket_name
     try:
         cur = connection.cursor()
 
-        select_query = """
-        SELECT * FROM "patient_data"
-        WHERE patient_id = %s
-        AND filename = %s
-        AND filetype = %s;
-        """
-        try:
-            cur.execute(select_query, (patient_id, file_name, file_type))
-            existing_file = cur.fetchone()
-        except Exception as select_error:
-            connection.rollback()
-            cur.close()
-            logger.error(f"Error executing SELECT query: {select_error}")
-            raise
-
         timestamp = datetime.now(timezone.utc)
         ingestion_status = "processing" if file_category == "documents" else "not processing"
 
-        if existing_file:
-            # Update the existing record
-            update_query = """
-                UPDATE "patient_data"
-                SET s3_bucket_reference = %s,
-                    filepath = %s,
-                    time_uploaded = %s,
-                    ingestion_status = %s
-                WHERE patient_id = %s
-                AND filename = %s
-                AND filetype = %s;
-            """
-            try:
-                cur.execute(update_query, (
-                    bucket_name, file_path, timestamp, ingestion_status, patient_id, file_name, file_type
-                ))
-                logger.info(f"Successfully updated file in database, ingestion set to '{ingestion_status}'.")
-            except Exception as update_error:
-                connection.rollback()
-                cur.close()
-                logger.error(f"Error executing UPDATE query: {update_error}")
-                raise
-        else:
-            # Insert a new record
-            insert_query = """
-                INSERT INTO "patient_data" 
-                (patient_id, filetype, s3_bucket_reference, filepath, filename, time_uploaded, metadata, ingestion_status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
-            """
-            try:
-                cur.execute(insert_query, (
-                    patient_id, file_type, bucket_name, file_path, file_name, timestamp, "", ingestion_status
-                ))
-                logger.info(f"Successfully inserted new file {file_name}.{file_type}, ingestion set to '{ingestion_status}'.")
-            except Exception as insert_error:
-                connection.rollback()
-                cur.close()
-                logger.error(f"Error executing INSERT query: {insert_error}")
-                raise
+        update_query = """
+            UPDATE "patient_data"
+            SET s3_bucket_reference = %s,
+                filename = %s,
+                filetype = %s,
+                time_uploaded = %s,
+                ingestion_status = %s
+            WHERE patient_id = %s
+            AND filepath = %s;
+        """
+        insert_query = """
+            INSERT INTO "patient_data"
+            (patient_id, filetype, s3_bucket_reference, filepath, filename, time_uploaded, metadata, ingestion_status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+        """
+        try:
+            cur.execute(update_query, (
+                bucket_name, file_name, file_type, timestamp, ingestion_status, patient_id, file_path
+            ))
+            if cur.rowcount == 0:
+                try:
+                    cur.execute(insert_query, (
+                        patient_id, file_type, bucket_name, file_path, file_name, timestamp, "", ingestion_status
+                    ))
+                    logger.info(f"Inserted new file {file_name}.{file_type}, ingestion set to '{ingestion_status}'.")
+                except psycopg2.errors.UniqueViolation:
+                    # update_metadata inserted the same row concurrently; update it instead
+                    connection.rollback()
+                    cur.execute(update_query, (
+                        bucket_name, file_name, file_type, timestamp, ingestion_status, patient_id, file_path
+                    ))
+            else:
+                logger.info(f"Updated file {file_name}.{file_type}, ingestion set to '{ingestion_status}'.")
+        except Exception as upsert_error:
+            connection.rollback()
+            cur.close()
+            logger.error(f"Error upserting file row: {upsert_error}")
+            raise
 
         connection.commit()
         cur.close()
@@ -291,7 +282,7 @@ def insert_file_into_db(patient_id, file_name, file_type, file_path, bucket_name
         logger.error(f"Error inserting file {file_name}.{file_type} into database: {e}")
         raise
 
-def update_vectorstore_from_s3(bucket, simulation_group_id, patient_id, file_path):
+def update_vectorstore_from_s3(bucket, simulation_group_id, patient_id, file_path, removed_file_key=None):
     # Lazy import heavy dependencies only when needed
     from langchain_aws import BedrockEmbeddings
     from helpers.vectorstore import update_vectorstore
@@ -329,7 +320,8 @@ def update_vectorstore_from_s3(bucket, simulation_group_id, patient_id, file_pat
             patient_id=patient_id,
             vectorstore_config_dict=vectorstore_config_dict,
             embeddings=embeddings,
-            connection=connection
+            connection=connection,
+            removed_file_key=removed_file_key
         )
 
     except Exception as e:
@@ -342,7 +334,47 @@ def update_vectorstore_from_s3(bucket, simulation_group_id, patient_id, file_pat
             logger.error(f"Error updating vectorstore for patient: {e}, ingestion_status set to 'error'.")
             raise
 
+def reconcile_documents(patient_ids=None):
+    """
+    Re-run document ingestion for patients whose documents are not marked
+    'completed'. process_documents also re-embeds 'completed' documents that
+    have no vectors, so this repairs vectorstores wiped by the old full cleanup.
+
+    Invoke manually with {"reconcile": "all"} or {"reconcile": ["<patient_id>", ...]}.
+    """
+    connection = connect_to_db()
+    cur = connection.cursor()
+    try:
+        query = """
+            SELECT DISTINCT split_part(filepath, '/', 1) AS simulation_group_id, patient_id::text
+            FROM "patient_data"
+            WHERE filepath LIKE %s
+        """
+        params = ["%/documents/%"]
+        if patient_ids:
+            query += " AND patient_id::text = ANY(%s)"
+            params.append(list(patient_ids))
+        cur.execute(query, params)
+        targets = cur.fetchall()
+        connection.commit()
+    finally:
+        cur.close()
+
+    results = {}
+    for simulation_group_id, patient_id in targets:
+        try:
+            update_vectorstore_from_s3(DATA_INGESTION_BUCKET, simulation_group_id, patient_id, None)
+            results[patient_id] = "ok"
+        except Exception as e:
+            logger.error(f"Reconcile failed for patient {patient_id}: {e}")
+            results[patient_id] = f"error: {e}"
+    return {"statusCode": 200, "body": json.dumps(results)}
+
 def handler(event, context):
+    if "reconcile" in event:
+        target = event["reconcile"]
+        return reconcile_documents(None if target == "all" else target)
+
     records = event.get('Records', [])
     if not records:
         return {
@@ -358,7 +390,8 @@ def handler(event, context):
             logger.info(f"Ignoring event from non-target bucket: {bucket_name}")
             continue
 
-        file_key = record['s3']['object']['key']
+        # S3 event keys are URL-encoded (spaces arrive as '+', etc.)
+        file_key = unquote_plus(record['s3']['object']['key'])
         parsed = parse_s3_file_path(file_key)
         simulation_group_id = parsed.simulation_group_id
         patient_id = parsed.patient_id
@@ -403,7 +436,8 @@ def handler(event, context):
         # Update embeddings for patient after the file is successfully inserted into the database. Only if document file
         if file_category == "documents":
             try:
-                update_vectorstore_from_s3(bucket_name, simulation_group_id, patient_id, file_key)
+                removed_file_key = None if event_name.startswith('ObjectCreated:') else file_key
+                update_vectorstore_from_s3(bucket_name, simulation_group_id, patient_id, file_key, removed_file_key)
                 logger.info(f"Vectorstore updated successfully for patient in the group.")
             except Exception as e:
                 logger.error(f"Error updating vectorstore for patient in the group: {e}")

@@ -51,9 +51,9 @@ flowchart LR
     InstructorFn -->|List voices + synthesize patient previews| Polly
 
     SPA -->|Pre-signed upload flow| S3
-    S3 -->|Object-created event| Ingest
+    S3 -->|Object-created / object-removed events| Ingest
     Ingest -->|Generate embeddings| Bedrock
-    Ingest -->|Store document vectors| RDS
+    Ingest -->|Upsert patient_data by filepath + store / remove document vectors| RDS
 
     SPA -->|Start / continue chat| TextGen
     TextGen -->|RAG retrieval| RDS
@@ -181,7 +181,7 @@ This control-plane view covers key CDK-managed components that are intentionally
 
 ## Patient Duplication Flow
 
-When an instructor duplicates a patient, the instructor Lambda verifies access to both simulation groups, creates an independent patient record and destination-group student interactions, then copies the patient-specific S3 objects into a new prefix. The copied prefix covers documents, patient information, answer keys, and profile pictures. S3 object-created events invoke data ingestion for the new paths, so duplicated documents receive their own RAG ingestion and do not share source-patient vectors.
+When an instructor duplicates a patient, the instructor Lambda verifies access to both simulation groups, creates an independent patient record and destination-group student interactions, then copies the patient-specific S3 objects into a new prefix. The copied prefix covers documents, patient information, answer keys, and profile pictures. S3 object-created events invoke data ingestion for the new paths, so duplicated documents receive their own RAG ingestion and do not share source-patient vectors. The copied `patient_data` rows are written with the destination file paths so metadata stays attached to the copied objects.
 
 ## Description
 
@@ -189,7 +189,7 @@ When an instructor duplicates a patient, the instructor Lambda verifies access t
 2. Browser clients call the REST API through AWS WAF (when not in idle mode) and API Gateway, which delegates role checks to dedicated admin, instructor, and student authorizer Lambdas.
 3. API Gateway routes business requests to three main backend Lambdas: admin, instructor, and student. Those Lambdas read and write the shared PostgreSQL database through RDS Proxy.
 4. Instructors upload patient files through pre-signed S3 URLs. New uploads trigger the data-ingestion Lambda container.
-5. The data-ingestion Lambda uses Amazon Bedrock Titan embeddings and stores document vectors in PostgreSQL with pgvector.
+5. The data-ingestion Lambda uses Amazon Bedrock Titan embeddings and stores document vectors in PostgreSQL with pgvector. Each uploaded object gets one `patient_data` row identified by its full S3 key (`filepath`), so files with the same name in different folders (documents, info, answer key) are tracked independently; the instructor ingestion-status view reads these rows. Document chunks are indexed per source with LangChain's incremental cleanup, a deleted document's vectors are removed on its object-removed event, and documents marked completed but without vectors are re-embedded on the next ingestion run. The Lambda also accepts a manual `{"reconcile": "all"}` (or a list of patient IDs) invocation to re-ingest documents that are missing vectors.
 6. Student text chat calls the text-generation Lambda container, which combines RDS/pgvector retrieval with Amazon Bedrock Llama 3 inference.
 7. Conversation history is maintained in DynamoDB for LangChain chat memory, while relational application data such as sessions and messages remains in PostgreSQL.
 8. Generated text is streamed back to the frontend through AWS AppSync subscriptions.
@@ -474,11 +474,14 @@ Standalone tables such as `system_prompt_history`, `empathy_prompt_history`, and
 | `patient_id`          | The ID of the associated patient             |
 | `filetype`            | The type of the file (e.g., pdf, docx, etc.) |
 | `s3_bucket_reference` | The reference to the S3 bucket               |
-| `filepath`            | The path to the file in the S3 bucket        |
+| `filepath`            | The full S3 key of the file; unique per patient and the identity of the row |
 | `filename`            | The name of the file                         |
 | `time_uploaded`       | The timestamp when the file was uploaded     |
 | `metadata`            | Additional metadata about the file           |
 | `file_number`         | Number of the file to keep track of order    |
+| `ingestion_status`    | `not processing`, `processing`, `completed` or `error` (documents only) |
+
+A unique index on (`patient_id`, `filepath`) enforces one row per S3 object. Ingestion, deletes, metadata updates and file listings all match rows by `filepath`, never by file name alone.
 
 ### `student_interactions` table
 

@@ -49,7 +49,7 @@ def connect_to_db():
             raise
     return connection
 
-def delete_file_from_db(patient_id, file_name, file_type):
+def delete_file_from_db(patient_id, file_path, file_name, file_type):
     connection = connect_to_db()
     if connection is None:
         logger.error("No database connection available.")
@@ -63,9 +63,10 @@ def delete_file_from_db(patient_id, file_name, file_type):
 
         delete_query = """
             DELETE FROM "patient_data" 
-            WHERE patient_id = %s AND filename = %s AND filetype = %s;
+            WHERE patient_id = %s AND filepath = %s;
         """
-        cur.execute(delete_query, (patient_id, file_name, file_type))
+        # Match on the full S3 key: a file with the same name may exist in another folder
+        cur.execute(delete_query, (patient_id, file_path))
 
         connection.commit()
         logger.info(f"Successfully deleted file {file_name}.{file_type} for patient {patient_id}.")
@@ -153,7 +154,7 @@ def lambda_handler(event, context):
 
         # Delete the file from the database
         try:
-            delete_file_from_db(patient_id, file_name, file_type)
+            delete_file_from_db(patient_id, objects_to_delete[0]["Key"], file_name, file_type)
             logger.info(f"File {file_name}.{file_type} deleted from the database.")
         except Exception as e:
             logger.error(f"Error deleting file {file_name}.{file_type} from the database: {e}")

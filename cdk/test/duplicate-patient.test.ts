@@ -63,8 +63,18 @@ function createSql({ existingNames = [] }: { existingNames?: string[] } = {}) {
     if (text.includes('SELECT patient_name FROM "patients"')) {
       return existingNames.map((patient_name) => ({ patient_name }));
     }
-    if (text.includes('SELECT filetype, filename, metadata, file_number')) {
-      return [{ filetype: "pdf", filename: "case", metadata: "source metadata", file_number: 1 }];
+    if (text.includes('SELECT filetype, filename, filepath, metadata, file_number')) {
+      return [
+        {
+          filetype: "pdf",
+          filename: "case",
+          filepath: "source-group/source-patient/documents/case.pdf",
+          metadata: "source metadata",
+          file_number: 1,
+        },
+        // Orphan row without an S3 object is not copied
+        { filetype: "pdf", filename: "orphan", filepath: null, metadata: "", file_number: 2 },
+      ];
     }
     if (text.includes("COALESCE(MAX(patient_number)")) {
       return [{ next_patient_number: 2 }];
@@ -133,7 +143,11 @@ describe("POST /instructor/duplicate_patient", () => {
       voice_id: sourcePatient.voice_id,
       llm_completion: sourcePatient.llm_completion,
     });
-    expect(queries.some(({ text }) => text.includes('INSERT INTO "patient_data"'))).toBe(true);
+    const fileInserts = queries.filter(({ text }) => text.includes('INSERT INTO "patient_data"'));
+    expect(fileInserts).toHaveLength(1);
+    expect(fileInserts[0].values).toEqual(
+      expect.arrayContaining(["case", "source-group/duplicate-patient/documents/case.pdf", "patient-assets"])
+    );
     expect(queries.some(({ text }) => text.includes('INSERT INTO "student_interactions"'))).toBe(true);
     expect(mockSend.mock.calls.filter(([command]) => command instanceof CopyObjectCommand)).toHaveLength(2);
     expect(mockSend.mock.calls.map(([command]) => (command as CopyObjectCommand).input)).toEqual(
