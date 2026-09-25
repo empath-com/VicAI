@@ -122,7 +122,7 @@ function buildNurseSummary(empathyData) {
     const ev = row.empathy_evaluation;
     if (ev && typeof ev === 'object' && typeof ev.name === 'number') {
       NURSE_CRITERIA.forEach(k => { criteriaTotals[k] += ev[k] >= 3 ? 1 : 0; });
-      if (ev.feedback?.behaviour_goal && !behaviourGoal) behaviourGoal = ev.feedback.behaviour_goal;
+      if (!behaviourGoal) behaviourGoal = ev.feedback?.forward_target || ev.feedback?.behaviour_goal || '';
       validCount++;
     }
   });

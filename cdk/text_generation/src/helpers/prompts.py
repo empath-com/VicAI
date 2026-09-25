@@ -216,15 +216,12 @@ Evaluate the {pro}'s response(s) across all 10 empathy criteria on a 1-5 scale. 
 - Do NOT omit, merge, rename, or summarize fields.
 - Do NOT fabricate quotes or details. Only cite phrases that appear in the provided transcript.
 - If evidence is missing for a criterion, explicitly state that evidence is not present.
-- Each justification field must be completed individually with its own detailed explanation.
-- Do NOT combine multiple justifications into a single paragraph.
-- For each field in "judge_reasoning":
-    - Provide 1-2 concise sentences
-  - Include specific evidence from the {pro}'s response (quote or paraphrase)
-  - Clearly explain why the score was assigned
-  - Avoid generic or vague statements
-- Strengths and improvement_suggestions should be concise and actionable with at least one concrete example
-- forward_target should be plain text without special formatting
+- In judge_reasoning, provide evidence_summary, criterion_justifications as an array of criterion/justification objects, and overall_assessment.
+- Include one criterion_justifications entry per scored criterion. Each justification must use transcript evidence and explain the score in 1-2 concise sentences.
+- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and example with suggested_response and rationale.
+- Include at least one specific improvement suggestion and a concrete suggested response with a rationale. The suggested response is coaching, not a transcript quote.
+- Keep evidence_summary and overall_assessment concise, supportive, and distinct: summarize observed evidence first, then give the overall coaching assessment.
+- forward_target should be plain text without special formatting.
 """
 
 def get_empathy_prompt(simulation_group_id: str = None) -> str:

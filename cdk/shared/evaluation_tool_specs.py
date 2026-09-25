@@ -105,6 +105,45 @@ def get_nurse_tool_name(schema_variant: str | None = None) -> str:
     return NURSE_TOOL_NAME_STRICT
 
 
+def _judge_reasoning_properties() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "evidence_summary": {"type": "string"},
+            "criterion_justifications": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "criterion": {"type": "string"},
+                        "justification": {"type": "string"},
+                    },
+                    "required": ["criterion", "justification"],
+                },
+            },
+            "overall_assessment": {"type": "string"},
+        },
+    }
+
+
+def _feedback_properties() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "strengths": {"type": "array", "items": {"type": "string"}},
+            "improvement_suggestions": {"type": "array", "items": {"type": "string"}},
+            "forward_target": {"type": "string"},
+            "example": {
+                "type": "object",
+                "properties": {
+                    "suggested_response": {"type": "string"},
+                    "rationale": {"type": "string"},
+                },
+            },
+        },
+    }
+
+
 def _care_base_properties() -> dict:
     return {
         "making_feel_at_ease": {"type": "integer", "minimum": 1, "maximum": 5},
@@ -117,30 +156,8 @@ def _care_base_properties() -> dict:
         "explaining_clearly": {"type": "integer", "minimum": 1, "maximum": 5},
         "helping_take_control": {"type": "integer", "minimum": 1, "maximum": 5},
         "making_plan_of_action": {"type": "integer", "minimum": 1, "maximum": 5},
-        "judge_reasoning": {
-            "type": "object",
-            "properties": {
-                "making_feel_at_ease_justification": {"type": "string"},
-                "letting_tell_story_justification": {"type": "string"},
-                "really_listening_justification": {"type": "string"},
-                "interested_in_whole_person_justification": {"type": "string"},
-                "understanding_concerns_justification": {"type": "string"},
-                "showing_care_compassion_justification": {"type": "string"},
-                "being_positive_justification": {"type": "string"},
-                "explaining_clearly_justification": {"type": "string"},
-                "helping_take_control_justification": {"type": "string"},
-                "making_plan_of_action_justification": {"type": "string"},
-                "overall_assessment": {"type": "string"},
-            },
-        },
-        "feedback": {
-            "type": "object",
-            "properties": {
-                "strengths": {"type": "array", "items": {"type": "string"}},
-                "improvement_suggestions": {"type": "array", "items": {"type": "string"}},
-                "forward_target": {"type": "string"},
-            },
-        },
+        "judge_reasoning": _judge_reasoning_properties(),
+        "feedback": _feedback_properties(),
     }
 
 
@@ -151,26 +168,21 @@ def _prism_base_properties() -> dict:
         "interact": {"type": "integer", "minimum": 1, "maximum": 5},
         "self_assess": {"type": "integer", "minimum": 1, "maximum": 5},
         "master": {"type": "integer", "minimum": 1, "maximum": 5},
-        "judge_reasoning": {
-            "type": "object",
-            "properties": {
-                "prepare_justification": {"type": "string"},
-                "recognise_justification": {"type": "string"},
-                "interact_justification": {"type": "string"},
-                "self_assess_justification": {"type": "string"},
-                "master_justification": {"type": "string"},
-                "overall_assessment": {"type": "string"},
-            },
-        },
-        "feedback": {
-            "type": "object",
-            "properties": {
-                "strengths": {"type": "array", "items": {"type": "string"}},
-                "improvement_suggestions": {"type": "array", "items": {"type": "string"}},
-                "forward_target": {"type": "string"},
-            },
-        },
+        "judge_reasoning": _judge_reasoning_properties(),
+        "feedback": _feedback_properties(),
     }
+
+
+def _require_shared_summary(schema: dict) -> None:
+    schema["properties"]["judge_reasoning"]["required"] = [
+        "evidence_summary", "criterion_justifications", "overall_assessment"
+    ]
+    schema["properties"]["feedback"]["required"] = [
+        "strengths", "improvement_suggestions", "forward_target", "example"
+    ]
+    schema["properties"]["feedback"]["properties"]["example"]["required"] = [
+        "suggested_response", "rationale"
+    ]
 
 
 def get_care_tool_spec(schema_variant: str | None = None) -> dict:
@@ -178,39 +190,15 @@ def get_care_tool_spec(schema_variant: str | None = None) -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_care_tool_name(variant)
-    schema = {
-        "type": "object",
-        "properties": _care_base_properties(),
-    }
+    schema = {"type": "object", "properties": _care_base_properties()}
     if strict:
         schema["required"] = [
-            "making_feel_at_ease",
-            "letting_tell_story",
-            "really_listening",
-            "interested_in_whole_person",
-            "understanding_concerns",
-            "showing_care_compassion",
-            "being_positive",
-            "explaining_clearly",
-            "helping_take_control",
-            "making_plan_of_action",
-            "judge_reasoning",
-            "feedback",
+            "making_feel_at_ease", "letting_tell_story", "really_listening",
+            "interested_in_whole_person", "understanding_concerns", "showing_care_compassion",
+            "being_positive", "explaining_clearly", "helping_take_control", "making_plan_of_action",
+            "judge_reasoning", "feedback",
         ]
-        schema["properties"]["judge_reasoning"]["required"] = [
-            "making_feel_at_ease_justification",
-            "letting_tell_story_justification",
-            "really_listening_justification",
-            "interested_in_whole_person_justification",
-            "understanding_concerns_justification",
-            "showing_care_compassion_justification",
-            "being_positive_justification",
-            "explaining_clearly_justification",
-            "helping_take_control_justification",
-            "making_plan_of_action_justification",
-            "overall_assessment",
-        ]
-        schema["properties"]["feedback"]["required"] = ["strengths", "improvement_suggestions", "forward_target"]
+        _require_shared_summary(schema)
 
     description = (
         f"Evaluate the {_pro} using 10 CARE criteria and return structured scores with reasoning."
@@ -225,21 +213,10 @@ def get_prism_tool_spec(schema_variant: str | None = None) -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_prism_tool_name(variant)
-    schema = {
-        "type": "object",
-        "properties": _prism_base_properties(),
-    }
+    schema = {"type": "object", "properties": _prism_base_properties()}
     if strict:
         schema["required"] = ["prepare", "recognise", "interact", "self_assess", "master", "judge_reasoning", "feedback"]
-        schema["properties"]["judge_reasoning"]["required"] = [
-            "prepare_justification",
-            "recognise_justification",
-            "interact_justification",
-            "self_assess_justification",
-            "master_justification",
-            "overall_assessment",
-        ]
-        schema["properties"]["feedback"]["required"] = ["strengths", "improvement_suggestions", "forward_target"]
+        _require_shared_summary(schema)
 
     description = (
         f"Evaluate the {_pro} using PRISM (5 dimensions) and return structured scores with reasoning."
@@ -263,26 +240,8 @@ def _nurse_base_properties() -> dict:
                 "missed_emotions": {"type": "array", "items": {"type": "string"}},
             },
         },
-        "judge_reasoning": {
-            "type": "object",
-            "properties": {
-                "name_justification": {"type": "string"},
-                "understand_justification": {"type": "string"},
-                "respect_justification": {"type": "string"},
-                "support_justification": {"type": "string"},
-                "explore_justification": {"type": "string"},
-                "overall_assessment": {"type": "string"},
-            },
-        },
-        "feedback": {
-            "type": "object",
-            "properties": {
-                "strengths": {"type": "array", "items": {"type": "string"}},
-                "missed_opportunities": {"type": "array", "items": {"type": "string"}},
-                "role_modelled_response": {"type": "string"},
-                "behaviour_goal": {"type": "string"},
-            },
-        },
+        "judge_reasoning": _judge_reasoning_properties(),
+        "feedback": _feedback_properties(),
     }
 
 
@@ -291,36 +250,14 @@ def get_nurse_tool_spec(schema_variant: str | None = None) -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_nurse_tool_name(variant)
-    schema = {
-        "type": "object",
-        "properties": _nurse_base_properties(),
-    }
+    schema = {"type": "object", "properties": _nurse_base_properties()}
     if strict:
         schema["required"] = [
-            "name",
-            "understand",
-            "respect",
-            "support",
-            "explore",
-            "emotional_cues",
-            "judge_reasoning",
-            "feedback",
+            "name", "understand", "respect", "support", "explore", "emotional_cues",
+            "judge_reasoning", "feedback",
         ]
         schema["properties"]["emotional_cues"]["required"] = ["detected_emotions", "missed_emotions"]
-        schema["properties"]["judge_reasoning"]["required"] = [
-            "name_justification",
-            "understand_justification",
-            "respect_justification",
-            "support_justification",
-            "explore_justification",
-            "overall_assessment",
-        ]
-        schema["properties"]["feedback"]["required"] = [
-            "strengths",
-            "missed_opportunities",
-            "role_modelled_response",
-            "behaviour_goal",
-        ]
+        _require_shared_summary(schema)
 
     description = (
         f"Evaluate the {_pro} using the NURSE framework (5 empathic communication domains, scored 1–4) "

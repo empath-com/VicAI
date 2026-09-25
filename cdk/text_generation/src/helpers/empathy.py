@@ -10,7 +10,6 @@ from .prompts import get_empathy_prompt, get_default_empathy_prompt
 from .evaluation_tool_specs import (
     CARE_CRITERIA, PRISM_CRITERIA, NURSE_CRITERIA,
     CARE_CRITERIA_LABELS, PRISM_CRITERIA_LABELS, NURSE_CRITERIA_LABELS,
-    CARE_JUSTIFICATION_KEYS, PRISM_JUSTIFICATION_KEYS, NURSE_JUSTIFICATION_KEYS,
     get_care_tool_name, get_prism_tool_name, get_nurse_tool_name,
     get_care_tool_spec, get_prism_tool_spec, get_nurse_tool_spec,
     resolve_schema_variant,
@@ -41,6 +40,9 @@ STATIC_GROUNDING_INSTRUCTIONS = """Grounding rules (mandatory):
 - Do not invent quotes, symptoms, medications, events, names, or non-verbal cues.
 - If evidence is missing for a criterion, state that explicitly in justification.
 - Keep output concise: one short paragraph for overall assessment and 1-2 sentences per item.
+- Use judge_reasoning.evidence_summary, judge_reasoning.criterion_justifications (an array of criterion/justification objects), and judge_reasoning.overall_assessment.
+- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and example with suggested_response and rationale.
+- Include at least one specific improvement_suggestion and a concrete suggested_response with a rationale. The suggested response is an example, not a transcript quote.
 """
 
 
@@ -57,80 +59,42 @@ def _is_tooluse_sequence_error(exc: Exception) -> bool:
 
 def _build_no_evidence_evaluation(tool: str, transcript: str, bedrock_client) -> dict:
     reason = "Insufficient transcript evidence for criterion-level empathy scoring."
-
     if tool == "PRISM":
-        evaluation = {k: 1 for k in PRISM_CRITERIA}
-        evaluation["judge_reasoning"] = {
-            "prepare_justification": reason,
-            "recognise_justification": reason,
-            "interact_justification": reason,
-            "self_assess_justification": reason,
-            "master_justification": reason,
-            "overall_assessment": (
-                "You sent a very short message, so there is not enough evidence yet to evaluate your empathic communication. "
-                "In your next turn, acknowledge the patient concern, reflect it back, and offer a collaborative next step."
-            )
-        }
-        evaluation["feedback"] = {
-            "strengths": ["You initiated the interaction, which keeps the conversation open."],
-            "improvement_suggestions": [
-                "Write 2-3 sentences that include one reflective statement and one clarifying question.",
-                "Name the patient concern in your own words before giving advice."
-            ],
-            "forward_target": "Interact"
-        }
-        evaluation["evaluation_tool"] = "PRISM"
+        criteria = PRISM_CRITERIA
+        evaluation_tool = "PRISM"
     elif tool == "NURSE":
-        evaluation = {k: 1 for k in NURSE_CRITERIA}
-        evaluation["emotional_cues"] = {"detected_emotions": [], "missed_emotions": []}
-        evaluation["judge_reasoning"] = {
-            "name_justification": reason,
-            "understand_justification": reason,
-            "respect_justification": reason,
-            "support_justification": reason,
-            "explore_justification": reason,
-            "overall_assessment": (
-                "You sent a very short message, so there is not enough evidence yet to evaluate your empathic communication. "
-                "In your next turn, acknowledge the patient emotion by name, validate their experience, and ask an open question."
-            )
-        }
-        evaluation["feedback"] = {
-            "strengths": ["You initiated the interaction, which keeps the conversation open."],
-            "missed_opportunities": [
-                "Name the patient's emotion explicitly before responding.",
-                "Use an open question to invite the patient to share more."
-            ],
-            "role_modelled_response": "",
-            "behaviour_goal": "Name"
-        }
-        evaluation["evaluation_tool"] = "NURSE"
+        criteria = NURSE_CRITERIA
+        evaluation_tool = "NURSE"
     else:
-        evaluation = {k: 1 for k in CARE_CRITERIA}
-        evaluation["judge_reasoning"] = {
-            "making_feel_at_ease_justification": reason,
-            "letting_tell_story_justification": reason,
-            "really_listening_justification": reason,
-            "interested_in_whole_person_justification": reason,
-            "understanding_concerns_justification": reason,
-            "showing_care_compassion_justification": reason,
-            "being_positive_justification": reason,
-            "explaining_clearly_justification": reason,
-            "helping_take_control_justification": reason,
-            "making_plan_of_action_justification": reason,
-            "overall_assessment": (
-                "You sent a very short message, so there is not enough evidence yet to evaluate your empathic communication. "
-                "In your next turn, acknowledge the patient concern, reflect it back, and offer a collaborative next step."
-            )
-        }
-        evaluation["feedback"] = {
-            "strengths": ["You initiated the interaction, which keeps the conversation open."],
-            "improvement_suggestions": [
-                "Write 2-3 sentences that include one reflective statement and one clarifying question.",
-                "Confirm the patient's main concern before proposing a plan."
-            ],
-            "forward_target": "really_listening"
-        }
-        evaluation["evaluation_tool"] = "CARE"
+        criteria = CARE_CRITERIA
+        evaluation_tool = "CARE"
+
+    evaluation = {key: 1 for key in criteria}
+    if evaluation_tool == "NURSE":
+        evaluation["emotional_cues"] = {"detected_emotions": [], "missed_emotions": []}
+    overall_assessment = (
+        "There is not enough transcript evidence to assess empathic communication yet. "
+        "In your next turn, acknowledge the patient's concern, reflect it back, and offer a collaborative next step."
+    )
+    evaluation["judge_reasoning"] = {
+        "evidence_summary": reason,
+        "criterion_justifications": [
+            {"criterion": key, "justification": reason} for key in criteria
+        ],
+        "overall_assessment": overall_assessment,
+    }
+    evaluation["feedback"] = {
+        "strengths": ["You initiated the interaction, which keeps the conversation open."],
+        "improvement_suggestions": [
+            "Reflect one concern in the patient's own words, then ask an open question before offering advice."
+        ],
+        "forward_target": "Reflect the concern and invite the patient to share more",
+        "example": {
+            "suggested_response": "I want to understand what matters most to you. Could you tell me more about what is worrying you?",
+            "rationale": "This acknowledges the patient's perspective and invites them to explain their concern without assuming details.",
+        },
+    }
+    evaluation["evaluation_tool"] = evaluation_tool
 
     evaluation["evaluation_method"] = "Rule-based fallback"
     evaluation["judge_model"] = bedrock_client.get("model_id", "unknown")
@@ -175,39 +139,54 @@ def _grounding_issue(evaluation: dict, transcript: str):
     return None
 
 
+def _feedback_contract_issue(evaluation: dict):
+    feedback = evaluation.get("feedback") or {}
+    if not isinstance(feedback, dict):
+        return "feedback must be an object"
+    suggestions = feedback.get("improvement_suggestions")
+    example = feedback.get("example") or {}
+    if not isinstance(example, dict):
+        return "example must be an object"
+    if not isinstance(suggestions, list) or not any(isinstance(item, str) and item.strip() for item in suggestions):
+        return "missing specific improvement suggestion"
+    if not isinstance(example.get("suggested_response"), str) or not example["suggested_response"].strip():
+        return "missing suggested response example"
+    if not isinstance(example.get("rationale"), str) or not example["rationale"].strip():
+        return "missing example rationale"
+    return None
+
+
 def _apply_grounded_text_fallback(evaluation: dict, tool: str = "CARE"):
     """If model output still contains unsupported claims, replace narrative text with safe grounded text."""
     fallback_line = "Assessment grounded only in provided transcript text. No explicit additional evidence is present."
-    reasoning = evaluation.get("judge_reasoning") or {}
-    if tool == "NURSE":
-        keys = NURSE_JUSTIFICATION_KEYS
-    elif tool == "PRISM":
-        keys = PRISM_JUSTIFICATION_KEYS
-    else:
-        keys = CARE_JUSTIFICATION_KEYS
-    for key in keys:
-        reasoning[key] = fallback_line
+    reasoning = evaluation.get("judge_reasoning")
+    if not isinstance(reasoning, dict):
+        reasoning = {}
+    criteria = NURSE_CRITERIA if tool == "NURSE" else PRISM_CRITERIA if tool == "PRISM" else CARE_CRITERIA
+    reasoning["evidence_summary"] = fallback_line
+    reasoning["criterion_justifications"] = [
+        {"criterion": key, "justification": fallback_line} for key in criteria
+    ]
     reasoning["overall_assessment"] = (
         "Your coaching summary is limited to the transcript provided. "
         "Focus on explicit reflective responses and collaborative planning in your next message."
     )
     evaluation["judge_reasoning"] = reasoning
 
-    feedback = evaluation.get("feedback") or {}
+    feedback = evaluation.get("feedback")
+    if not isinstance(feedback, dict):
+        feedback = {}
+    for legacy_key in ("missed_opportunities", "role_modelled_response", "behaviour_goal"):
+        feedback.pop(legacy_key, None)
     feedback["strengths"] = [f"You acknowledged the {SIMULATED_ROLE} and invited them to continue sharing."]
-    if tool == "NURSE":
-        feedback["missed_opportunities"] = [
-            f"Name the {SIMULATED_ROLE}'s emotion explicitly and use open questions to deepen understanding."
-        ]
-        feedback.pop("improvement_suggestions", None)
-        feedback.pop("forward_target", None)
-        feedback["role_modelled_response"] = ""
-        feedback["behaviour_goal"] = "Name the patient emotion explicitly in your next response"
-    else:
-        feedback["improvement_suggestions"] = [
-            f"Use explicit reflective phrases tied to the {SIMULATED_ROLE}'s exact words, then propose one collaborative next step."
-        ]
-        feedback["forward_target"] = "Collaborative planning with explicit transcript-grounded reflections"
+    feedback["improvement_suggestions"] = [
+        f"Reflect one concern in the {SIMULATED_ROLE}'s own words, then ask an open question before offering advice."
+    ]
+    feedback["forward_target"] = "Reflect the concern and invite the patient to share more"
+    feedback["example"] = {
+        "suggested_response": "I want to understand what matters most to you. Could you tell me more about what is worrying you?",
+        "rationale": "This acknowledges the patient's perspective and invites them to explain their concern without assuming details.",
+    }
     evaluation["feedback"] = feedback
 
 
@@ -379,6 +358,8 @@ STRICT RETRY MODE:
                     evaluation[key] = 3  # Default to midpoint if missing
 
             issue = _grounding_issue(evaluation, student_response)
+            if not issue and resolve_schema_variant(schema_variant or EMPATHY_TOOL_SCHEMA_VARIANT) == "strict":
+                issue = _feedback_contract_issue(evaluation)
             if issue and attempt < MAX_GROUNDING_RETRIES:
                 logger.warning(f"⚠️ Grounding issue detected ({issue}); retrying with strict prompt")
                 continue
@@ -516,6 +497,8 @@ STRICT RETRY MODE:
                     evaluation[key] = 3
 
             issue = _grounding_issue(evaluation, student_response)
+            if not issue and resolve_schema_variant(schema_variant or EMPATHY_TOOL_SCHEMA_VARIANT) == "strict":
+                issue = _feedback_contract_issue(evaluation)
             if issue and attempt < MAX_GROUNDING_RETRIES:
                 logger.warning(f"⚠️ PRISM grounding issue ({issue}); retrying")
                 continue
@@ -653,6 +636,8 @@ STRICT RETRY MODE:
                     evaluation[key] = 2
 
             issue = _grounding_issue(evaluation, student_response)
+            if not issue and resolve_schema_variant(schema_variant or EMPATHY_TOOL_SCHEMA_VARIANT) == "strict":
+                issue = _feedback_contract_issue(evaluation)
             if issue and attempt < MAX_GROUNDING_RETRIES:
                 logger.warning(f"⚠️ NURSE grounding issue ({issue}); retrying")
                 continue
@@ -702,6 +687,8 @@ def build_nurse_feedback(evaluation) -> str:
         feedback += "\\\\n"
 
     judge_reasoning = evaluation.get("judge_reasoning", {})
+    if judge_reasoning.get("evidence_summary"):
+        feedback += f"**Transcript Evidence Summary:**\\n\\n{judge_reasoning['evidence_summary']}\\n\\n"
     if judge_reasoning.get("overall_assessment"):
         assessment = judge_reasoning["overall_assessment"]
         assessment = assessment.replace("The student", "You").replace("the student", "you")
@@ -715,20 +702,22 @@ def build_nurse_feedback(evaluation) -> str:
             feedback += f"{i}. {s}\\\\n\\\\n"
         feedback += "\\\\n"
 
-    missed = eval_feedback.get("missed_opportunities", [])
-    if missed:
-        feedback += "**Missed Opportunities:**\\\\n\\\\n"
-        for i, s in enumerate(missed, 1):
+    suggestions = eval_feedback.get("improvement_suggestions", [])
+    if suggestions:
+        feedback += "**Opportunities to Develop:**\\n\\n"
+        for i, s in enumerate(suggestions, 1):
             feedback += f"{i}. {s}\\\\n\\\\n"
         feedback += "\\\\n"
 
-    role_modelled = eval_feedback.get("role_modelled_response", "")
-    if role_modelled:
-        feedback += f"**Example Response:**\\\\n{role_modelled}\\\\n\\\\n"
+    example = eval_feedback.get("example", {}) or {}
+    if example.get("suggested_response"):
+        feedback += f"**Example Response:**\\n{example['suggested_response']}\\n\\n"
+    if example.get("rationale"):
+        feedback += f"**Why This Helps:**\\n{example['rationale']}\\n\\n"
 
-    behaviour_goal = eval_feedback.get("behaviour_goal", "")
-    if behaviour_goal:
-        feedback += f"Focus for Your Next Interaction: {behaviour_goal}\\\\n\\\\n"
+    forward_target = eval_feedback.get("forward_target", "")
+    if forward_target:
+        feedback += f"Focus for Your Next Interaction: {forward_target}\\n\\n"
 
     feedback += "---\\\\n\\\\n"
     return feedback
@@ -760,6 +749,8 @@ def build_prism_feedback(evaluation) -> str:
         feedback += "\\\\n"
 
     judge_reasoning = evaluation.get('judge_reasoning', {})
+    if judge_reasoning.get('evidence_summary'):
+        feedback += f"**Transcript Evidence Summary:**\n\n{judge_reasoning['evidence_summary']}\n\n"
     if judge_reasoning.get('overall_assessment'):
         assessment = judge_reasoning['overall_assessment']
         assessment = assessment.replace("The student", "You").replace("the student", "you")
@@ -784,6 +775,11 @@ def build_prism_feedback(evaluation) -> str:
     if forward_target:
         feedback += f"Focus for Your Next Interaction: {forward_target}\\\\n\\\\n"
 
+    example = eval_feedback.get('example', {}) or {}
+    if example.get('suggested_response'):
+        feedback += f"**Example Response:**\n{example['suggested_response']}\n\n"
+    if example.get('rationale'):
+        feedback += f"**Why This Helps:**\n{example['rationale']}\n\n"
     feedback += "---\\\\n\\\\n"
     return feedback
 
@@ -814,6 +810,8 @@ def build_empathy_feedback(evaluation):
         empathy_feedback += "\\\\n"
 
     judge_reasoning = evaluation.get('judge_reasoning', {})
+    if judge_reasoning.get('evidence_summary'):
+        empathy_feedback += f"**Transcript Evidence Summary:**\n\n{judge_reasoning['evidence_summary']}\n\n"
     if judge_reasoning.get('overall_assessment'):
         assessment = judge_reasoning['overall_assessment']
         assessment = assessment.replace("The student", "You").replace("the student", "you")
@@ -838,6 +836,11 @@ def build_empathy_feedback(evaluation):
     if forward_target:
         empathy_feedback += f"Focus for Your Next Interaction: {forward_target}\\\\n\\\\n"
 
+    example = feedback.get('example', {}) or {}
+    if example.get('suggested_response'):
+        empathy_feedback += f"**Example Response:**\n{example['suggested_response']}\n\n"
+    if example.get('rationale'):
+        empathy_feedback += f"**Why This Helps:**\n{example['rationale']}\n\n"
     empathy_feedback += "---\\\\n\\\\n"
     return empathy_feedback
 

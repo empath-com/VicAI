@@ -140,12 +140,11 @@ const studentEmpathySummary = async (event, sqlConnection) => {
     const feedback = evaluation.feedback && typeof evaluation.feedback === 'object'
       ? evaluation.feedback : {};
     const strengths = Array.isArray(feedback.strengths) ? [...new Set(feedback.strengths)] : [];
-    const recommendations = isNurse
-      ? (Array.isArray(feedback.missed_opportunities) ? [...new Set(feedback.missed_opportunities)] : [])
-      : (Array.isArray(feedback.improvement_suggestions) ? [...new Set(feedback.improvement_suggestions)] : []);
-    const forwardTarget = isNurse
-      ? (feedback.behaviour_goal || null)
-      : (feedback.forward_target || null);
+    const recommendationItems = Array.isArray(feedback.improvement_suggestions)
+      ? feedback.improvement_suggestions
+      : (Array.isArray(feedback.missed_opportunities) ? feedback.missed_opportunities : []);
+    const recommendations = [...new Set(recommendationItems)];
+    const forwardTarget = feedback.forward_target || feedback.behaviour_goal || null;
 
     const overallAssessment = evaluation.judge_reasoning?.overall_assessment || '';
     const summary = overallAssessment
