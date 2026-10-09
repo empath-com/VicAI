@@ -63,7 +63,7 @@ function enforceQueryOwnership(event, userEmailAttribute, ownedQueryParams = [])
   const query = event.queryStringParameters || {};
   for (const param of ownedQueryParams) {
     const value = query[param];
-    if (value && value !== userEmailAttribute) {
+    if (value && value.toLowerCase() !== userEmailAttribute.toLowerCase()) {
       throw new UnauthorizedError("Unauthorized");
     }
   }

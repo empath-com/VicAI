@@ -259,6 +259,8 @@ def get_response(
 
         {completion_string}
 
+        Never invent new information. Follow the guidance when answering.
+
         <|eot_id|>
         <|start_header_id|>documents<|end_header_id|>
         {{context}}
@@ -276,7 +278,7 @@ def get_response(
     qa_prompt = ChatPromptTemplate.from_messages([
         ("system", final_system_prompt),
         MessagesPlaceholder("chat_history"),
-        ("human", "{input}"),
+        ("human", "{input}\n\n[LLM Steering: Never invent new information, follow the guidance when answering]"),
     ])
     question_answer_chain = create_stuff_documents_chain(llm, qa_prompt)
     rag_chain = create_retrieval_chain(history_aware_retriever, question_answer_chain)

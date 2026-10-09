@@ -92,7 +92,8 @@ export default function useChatMessages({
   // AppSync streaming refs
   const streamSubRef = useRef(null);
   const streamSessionIdRef = useRef(null);
-  const fullResponseRef = useRef("");
+  // Current AppSync stream: chunks indexed by seq, so out-of-order delivery reassembles correctly
+  const streamStateRef = useRef({ streamId: null, chunks: [], finalized: true });
   const lastLoadedSessionIdRef = useRef(null);
 
   // Refs to avoid stale closures in subscription callbacks
@@ -268,30 +269,47 @@ export default function useChatMessages({
   }, [session, newMessage, currentSessionId, messages, setMessages]);
 
   // --- Streaming bubble helpers ---
+  // A repeated start (e.g. server fallback) resets the existing bubble instead of adding another.
   const startStreamingBubble = () => {
-    setMessages((prev) => [
-      ...prev,
-      {
-        message_id: STREAMING_TEMP_ID,
-        student_sent: false,
-        message_content: "",
-        _streaming: true,
-      },
-    ]);
+    setMessages((prev) => {
+      if (prev.some((m) => m.message_id === STREAMING_TEMP_ID)) {
+        return prev.map((m) =>
+          m.message_id === STREAMING_TEMP_ID ? { ...m, message_content: "" } : m
+        );
+      }
+      return [
+        ...prev,
+        {
+          message_id: STREAMING_TEMP_ID,
+          student_sent: false,
+          message_content: "",
+          _streaming: true,
+        },
+      ];
+    });
   };
 
-  const appendStreamingChunk = (text) => {
+  const setStreamingContent = (text) => {
     setIsAItyping(false);
     setMessages((prev) =>
       prev.map((m) =>
-        m.message_id === STREAMING_TEMP_ID
-          ? {
-              ...m,
-              message_content: (m.message_content === " " ? "" : m.message_content) + text,
-            }
-          : m
+        m.message_id === STREAMING_TEMP_ID ? { ...m, message_content: text } : m
       )
     );
+  };
+
+  // Chunks without seq (older backend) are appended in arrival order.
+  const addStreamChunk = (streamData, content) => {
+    const state = streamStateRef.current;
+    if (state.finalized) return;
+    if (streamData.stream_id && state.streamId && streamData.stream_id !== state.streamId) return;
+
+    if (Number.isInteger(streamData.seq)) {
+      state.chunks[streamData.seq] = content;
+    } else {
+      state.chunks.push(content);
+    }
+    setStreamingContent(state.chunks.join(""));
   };
 
   const finalizeStreamingBubble = async (finalText) => {
@@ -368,13 +386,19 @@ export default function useChatMessages({
                 console.error("Failed to parse empathy JSON:", e);
               }
             } else if (t === "start") {
-              fullResponseRef.current = "";
+              streamStateRef.current = {
+                streamId: streamData.stream_id || null,
+                chunks: [],
+                finalized: false,
+              };
               startStreamingBubble();
             } else if (t === "chunk") {
-              fullResponseRef.current += content;
-              appendStreamingChunk(content);
+              addStreamChunk(streamData, content);
             } else if (t === "end") {
-              await finalizeStreamingBubble(fullResponseRef.current);
+              const state = streamStateRef.current;
+              state.finalized = true;
+              // end.content is the authoritative full response; chunks are only a fallback
+              await finalizeStreamingBubble(content || state.chunks.join(""));
 
               if (streamData.session_name) {
                 setSession((prev) => ({ ...prev, session_name: streamData.session_name }));
@@ -405,6 +429,7 @@ export default function useChatMessages({
                 callEmpathyEvaluation(pending, sessionId);
               }
             } else if (t === "error") {
+              streamStateRef.current.finalized = true;
               setMessages((prev) => prev.filter((m) => m.message_id !== STREAMING_TEMP_ID));
             }
           } catch (err) {

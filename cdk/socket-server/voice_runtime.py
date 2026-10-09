@@ -599,6 +599,7 @@ Do NOT write theatrical stage directions like "looks down tearfully", "breaks do
         system_prompt = f"""
                         {self.get_system_prompt()}
                         {self._chat_context}
+                        Never invent new information. Follow the guidance when answering.
                         """
         
         # 4) textInput (your system prompt)

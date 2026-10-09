@@ -52,7 +52,7 @@ module.exports = {
         }
       } else {
         await sqlConnection`
-          INSERT INTO "users" (user_email, roles) VALUES (${instructorEmail}, ARRAY['instructor']);
+          INSERT INTO "users" (user_email, roles) VALUES (lower(${instructorEmail}), ARRAY['instructor']);
         `;
         response.statusCode = 201;
         response.body = JSON.stringify({ message: "New user created and elevated to instructor." });

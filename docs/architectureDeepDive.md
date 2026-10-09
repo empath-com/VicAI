@@ -20,6 +20,7 @@ flowchart LR
     Socket["ECS Fargate Socket.IO server\nvoice + realtime chat"]
 
     subgraph Lambdas["Application Lambdas"]
+        SignupGate["Pre-signup Lambda\nlowercase email gate"]
         AdminFn["Admin Lambda\n(admin routes)"]
         InstructorFn["Instructor Lambda\n(instructor routes)"]
         StudentFn["Student Lambda\n(student routes)"]
@@ -29,19 +30,20 @@ flowchart LR
 
     subgraph Data["Storage and AI services"]
         S3["S3 buckets\npatient files / uploads"]
-        RDS["RDS PostgreSQL + pgvector\nvia RDS Proxy"]
+        RDS["RDS PostgreSQL + pgvector\ncase-insensitive user email\nvia RDS Proxy"]
         Dynamo["DynamoDB\nconversation history"]
         Bedrock["Amazon Bedrock\nLlama 3 / Titan Embeddings / Nova Sonic"]
         Polly["Amazon Polly\nvoice capabilities + speech synthesis"]
     end
 
-    SPA <-->|Sign-in / JWT| Cognito
+    SPA <-->|Lowercase email sign-in / JWT| Cognito
     SPA -->|REST requests| Waf
     Waf --> Api
     Api --> Authz
     Api --> AdminFn
     Api --> InstructorFn
     Api --> StudentFn
+    Cognito -->|Pre-sign-up validation| SignupGate
     Cognito -->|Optional custom sender| Ses
 
     AdminFn --> RDS
@@ -84,16 +86,28 @@ flowchart LR
     Amplify["AWS Amplify app"]
     SocketAlb["Socket ALB/NLB endpoint\n(ws:// internal output)"]
     Cognito["Amazon Cognito user pool"]
+    SesConfigSet["SES configuration set
+<id>-cognito-email"]
+    SesMetrics["CloudWatch metrics
+AWS/SES per event type"]
+    SesTopic["SNS topic
+SES delivery events"]
+    SesLogger["Event logger Lambda
+→ CloudWatch Logs (90 days)"]
 
     FrontendDomain -->|CNAME/alias| Amplify
     SocketDomain -->|DNS + TLS termination for wss://| SocketAlb
     SesDomain -->|Configured via COGNITO_SES_* env vars| Cognito
     AllowedDomains -->|Optional sign-up restriction| Cognito
+    Cognito -->|Sends verification mail via| SesConfigSet
+    SesConfigSet -->|Send/Delivery/Bounce/Complaint/Reject/Delay| SesMetrics
+    SesConfigSet --> SesTopic --> SesLogger
 ```
 
 Notes:
 1. The custom Amazon SES sender domain is optional. If SES sender settings are not provided, Cognito uses its default email sender.
-2. The allowed sign-up domain list is also environment-specific. Some environments intentionally run Cognito without `/VCI/AllowedEmailDomains` restrictions.
+2. When SES sending is enabled (`COGNITO_SES_FROM_EMAIL`) and no external `COGNITO_SES_CONFIGURATION_SET` is named, the stack creates an SES configuration set that publishes delivery events (no open/click tracking) to CloudWatch metrics and to an SNS topic. A small Lambda subscribed to the topic writes one JSON line per event — including recipient, recipient domain and the receiving server's SMTP response — to a CloudWatch log group with 90-day retention. Use Logs Insights on that group to trace mail a user says they never received.
+3. The allowed sign-up domain list is also environment-specific. Some environments intentionally run Cognito without `/VCI/AllowedEmailDomains` restrictions.
 
 ## CDK Control Plane (Infrastructure and Operations Wiring)
 
@@ -192,8 +206,10 @@ When an instructor duplicates a patient, the instructor Lambda verifies access t
 5. The data-ingestion Lambda uses Amazon Bedrock Titan embeddings and stores document vectors in PostgreSQL with pgvector. Each uploaded object gets one `patient_data` row identified by its full S3 key (`filepath`), so files with the same name in different folders (documents, info, answer key) are tracked independently; the instructor ingestion-status view reads these rows. Document chunks are indexed per source with LangChain's incremental cleanup, a deleted document's vectors are removed on its object-removed event, and documents marked completed but without vectors are re-embedded on the next ingestion run. The Lambda also accepts a manual `{"reconcile": "all"}` (or a list of patient IDs) invocation to re-ingest documents that are missing vectors.
 6. Student text chat calls the text-generation Lambda container, which combines RDS/pgvector retrieval with Amazon Bedrock Llama 3 inference.
 7. Conversation history is maintained in DynamoDB for LangChain chat memory, while relational application data such as sessions and messages remains in PostgreSQL.
-8. Generated text is streamed back to the frontend through AWS AppSync subscriptions.
+8. Generated text is streamed back to the frontend through AWS AppSync subscriptions. Because AppSync does not guarantee delivery order, each reply carries a `stream_id`, every `chunk` event has a sequential `seq`, and the `end` event includes the full reply text plus `chunk_count`. The frontend reassembles chunks by `seq`, ignores chunks from other streams or arriving after `end`, and uses `end.content` as the final message. LLaMA replies are capped at `LLAMA_MAX_GEN_LEN` output tokens (default 1024, instead of Bedrock's 512 default) in both the text-generation and socket-server LLM factories.
 9. Realtime voice conversations use ALB/NLB load balancers in front of the Socket.IO server running on ECS Fargate, which coordinates Bedrock Nova Sonic, Amazon Polly, DynamoDB-backed history, and RDS-backed session persistence. At session start, the voice runtime resolves the selected Polly voice's regional supported engines, prefers generative synthesis, and retries the same voice with universal SSML or plain text when Polly rejects a feature.
+
+Patient-response prompts append a final instruction not to invent information. Text chat and LLaMA-backed voice add a steering note to the current user turn in the answer prompt only; retrieval, stored chat history, and user-visible messages use the original text. Direct Nova Sonic receives the instruction in its session SYSTEM text because live audio reaches the model before a transcript is available; no steering text is added to its audio or speech output.
 
 ## Session Analytics Lifecycle
 
@@ -216,6 +232,10 @@ The Node.js role routers now share a common request pipeline implementation in `
 3. Instructor/student ownership checks (`email`, `student_email`, `user_email`, `instructor_email`) are enforced centrally before route execution.
 4. Typed operational errors in `cdk/lambda/lib/shared/errors.js` standardize status-code mapping and error payload shape.
 5. Domain service modules in `cdk/lambda/lib/services/` host shared SQL/business logic for groups, sessions, users, empathy, and voice to reduce route-handler duplication.
+
+Email identity uses lowercase addresses in the browser's Cognito signup, login, confirmation and recovery flows. The pre-signup Lambda rejects noncanonical direct signups; the request pipeline compares owned email parameters without regard to case after resolving the authenticated Cognito user. PostgreSQL `users.user_email` is stored lowercase as `citext`, so role and enrollment lookups and the unique constraint are case-insensitive while existing user IDs remain stable. The user pool itself remains case-sensitive; existing Cognito email attributes require a separately reviewed backfill before switching the browser login flow.
+
+Before that migration, an operator-only database script can consolidate a reviewed pair of student rows in a transaction, reparenting enrollment, patient, session and engagement references; it does not change Cognito identities.
 
 ## Observability And Operability (Phase 3)
 

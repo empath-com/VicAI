@@ -83,7 +83,7 @@ export default function useAuthFlow() {
     try {
       setLoading(true);
       const user = await signIn({
-        username: username,
+        username: username.toLowerCase(),
         password: password,
       });
       console.log(
@@ -172,10 +172,10 @@ export default function useAuthFlow() {
       console.log("signing up");
 
       const { isSignUpComplete, nextStep } = await signUp({
-        username: username,
+        username: username.toLowerCase(),
         password: password,
         attributes: {
-          email: username,
+          email: username.toLowerCase(),
         },
       });
 
@@ -189,9 +189,11 @@ export default function useAuthFlow() {
         );
       }
     } catch (error) {
-      const errorMessage = error.message.includes("PreSignUp failed with error")
-        ? "Your email domain is not allowed. Please use a valid email address."
-        : `Error signing up: ${error.message}`;
+      const errorMessage = error.message.includes("Email must be lowercase")
+        ? "Please use a lowercase email address."
+        : error.message.includes("PreSignUp failed with error")
+          ? "Your email domain is not allowed. Please use a valid email address."
+          : `Error signing up: ${error.message}`;
       toast.error(errorMessage, {
         position: "top-center",
         autoClose: 3000,
@@ -249,14 +251,14 @@ export default function useAuthFlow() {
     try {
       setLoading(true);
       await confirmSignUp({
-        username: username,
+        username: username.toLowerCase(),
         confirmationCode: code,
       });
 
       console.log("code", code);
 
       const user = await signIn({
-        username: username,
+        username: username.toLowerCase(),
         password: password,
       });
 
@@ -264,8 +266,8 @@ export default function useAuthFlow() {
 
       if (user.isSignedIn) {
         const data = await authStudentApi.createStudentUserProfile({
-          userEmail: username,
-          username,
+          userEmail: username.toLowerCase(),
+          username: username.toLowerCase(),
           firstName,
           lastName,
           preferredName: firstName,
@@ -289,7 +291,7 @@ export default function useAuthFlow() {
   const resendConfirmationCode = async () => {
     try {
       setLoading(true);
-      await resendSignUpCode({ username: username });
+      await resendSignUpCode({ username: username.toLowerCase() });
       setLoading(false);
       setConfirmationError("");
     } catch (error) {
@@ -304,7 +306,7 @@ export default function useAuthFlow() {
   // ────────────────────────────────────────
   async function handleResetPassword(email) {
     try {
-      const output = await resetPassword({ username: email });
+      const output = await resetPassword({ username: email.toLowerCase() });
       handleResetPasswordNextSteps(output);
     } catch (error) {
       toast.error("Error Resetting Password", toastOpts);
@@ -338,7 +340,7 @@ export default function useAuthFlow() {
     event.preventDefault();
     try {
       await confirmResetPassword({
-        username,
+        username: username.toLowerCase(),
         confirmationCode,
         newPassword: newPasswordValue,
       });

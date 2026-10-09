@@ -103,6 +103,7 @@ def generate_streaming_response(
     The Lambda async invocation itself provides the asynchronous execution.
     """
     import time
+    import uuid
     # Late import to avoid circular dependency
     from .conversation import save_message_to_db
 
@@ -127,8 +128,18 @@ def generate_streaming_response(
         if debug_prompt:
             publish_to_appsync(session_id, {"type": "debug_prompt", "content": debug_prompt})
 
+        # stream_id + seq let the frontend reassemble chunks in order, since AppSync
+        # does not guarantee subscribers receive messages in publish order.
+        stream_id = str(uuid.uuid4())
+        seq = 0
+
+        def publish_chunk(text):
+            nonlocal seq
+            publish_to_appsync(session_id, {"type": "chunk", "content": text, "stream_id": stream_id, "seq": seq})
+            seq += 1
+
         # Publish start event
-        publish_to_appsync(session_id, {"type": "start", "content": ""})
+        publish_to_appsync(session_id, {"type": "start", "content": "", "stream_id": stream_id})
 
         full_response = ""
         # Buffer chunks and flush every CHUNK_BUFFER_SIZE chars to reduce AppSync HTTP calls
@@ -156,12 +167,12 @@ def generate_streaming_response(
                     full_response += content
                     chunk_buffer += content
                     if len(chunk_buffer) >= CHUNK_BUFFER_SIZE:
-                        publish_to_appsync(session_id, {"type": "chunk", "content": chunk_buffer})
+                        publish_chunk(chunk_buffer)
                         chunk_buffer = ""
 
             # Flush any remaining buffered content
             if chunk_buffer:
-                publish_to_appsync(session_id, {"type": "chunk", "content": chunk_buffer})
+                publish_chunk(chunk_buffer)
                 chunk_buffer = ""
 
             if not full_response:
@@ -174,8 +185,12 @@ def generate_streaming_response(
                 config={"configurable": {"session_id": session_id}},
             )
             full_response = result.get("answer", str(result))
-            # Publish the full fallback response as a single chunk
-            publish_to_appsync(session_id, {"type": "chunk", "content": full_response})
+            # Restart under a new stream_id so the frontend discards any partial chunks,
+            # then publish the full fallback response as a single chunk
+            stream_id = str(uuid.uuid4())
+            seq = 0
+            publish_to_appsync(session_id, {"type": "start", "content": "", "stream_id": stream_id})
+            publish_chunk(full_response)
 
         # Determine llm_verdict from the full response text
         llm_verdict = llm_completion and "SESSION COMPLETED" in full_response
@@ -192,6 +207,8 @@ def generate_streaming_response(
         publish_to_appsync(session_id, {
             "type": "end",
             "content": full_response,
+            "stream_id": stream_id,
+            "chunk_count": seq,
             "llm_verdict": llm_verdict,
             "session_name": new_session_name,
         })

@@ -425,6 +425,35 @@ aws ssm put-parameter \
 
   `/VCI/AllowedEmailDomains` is optional and environment-specific. You only need this parameter in environments where sign-up should be restricted to specific email domains. Environments that do not require this restriction can run Cognito without this parameter.
 
+### Lowercase email identity cutover
+
+The app submits lowercase emails for all Cognito authentication steps and rejects mixed-case direct signups. This does **not** change the existing user pool's case-sensitivity setting. For existing mixed-case users, coordinate the Cognito email-attribute update with the frontend release; deploying the frontend first can block their login and password recovery. Do not change `signInCaseSensitive` on the existing pool: AWS requires a new pool for that setting.
+
+Before deploying the database migration, have an authorized operator back up the database, inspect `DescribeUserPool.UsernameConfiguration.CaseSensitive`, and inventory all Cognito users (paginate `ListUsers`, including unconfirmed users) by `lower(email)`, `Username`, `sub`, `email_verified`, status and groups. Compare them with this restricted database audit:
+
+```sql
+SELECT lower(user_email) AS email_key, count(*) AS accounts, array_agg(user_id) AS user_ids
+FROM users
+WHERE user_email IS NOT NULL
+GROUP BY lower(user_email)
+HAVING count(*) > 1;
+```
+
+Review every collision in either store before proceeding. If two users share a lowercase address, determine the legitimate account and reconcile their roles, enrollments and history by user ID with the account owners; never merge automatically, force-transfer a Cognito alias, or delete an account as part of a blind backfill. The `1704111720000_canonicalize_user_emails` migration deliberately fails when database collisions remain. It then lowercases clean records, changes the column to `citext` for case-insensitive equality/uniqueness and enforces lowercase storage. Existing user IDs are unchanged. Keep audit output access-restricted.
+
+For a reviewed pair of **student-only database accounts**, use the operator script before the migration runs. `--keep` is the database `user_id` to retain; `--merge` is the database `user_id` to remove. These IDs are not Cognito `sub` values. From a secured environment with database access, install the existing `db_setup` dependencies and configure `DATABASE_URL` or standard `PGHOST`/`PGDATABASE`/`PGUSER` connection variables through your approved secret-handling workflow. Run one pair at a time:
+
+```powershell
+cd cdk/lambda/db_setup
+npm install
+node .\merge-case-users.js --keep <keep-user-id> --merge <merge-user-id>
+node .\merge-case-users.js --keep <keep-user-id> --merge <merge-user-id> --apply --cognito-reviewed
+```
+
+The first invocation rolls back after a read-only preview. Review its overlapping groups and patient scores with the account owner: on shared patients, the script preserves all sessions and keeps the higher score and either completion flag. It preserves the selected account's profile and roles, moves unique enrollments, and reassigns engagement logs. The second invocation commits the database merge in one transaction; it refuses other roles, additional case-matching accounts, duplicate patient interactions, unexpected foreign keys, or leftover references that might otherwise be cascade-deleted. Back up first and pause new signups/edits during the merge. **The script does not merge or disable Cognito users.** Confirm which Cognito `sub` owns the surviving account and retire the losing Cognito identity through the reviewed identity process *before* applying; otherwise its credentials may still access the merged student's data by email. Do not treat `--cognito-reviewed` as an automated Cognito check. Validate student history and rerun the collision audit before allowing the migration to execute.
+
+In a staged maintenance window, first verify the implementation and audit in staging, then deploy the backend/database and coordinate the frontend and Cognito cutover. For each affected Cognito user, use `AdminUpdateUserAttributes` addressed by the existing immutable `Username` (or `sub`) to set only the lowercase `email`; preserve the original `email_verified` status. Include `email_verified=true` in the same request only for previously verified addresses when skipping a new verification challenge is appropriate. Do not mark unverified addresses verified. Stop on alias collisions or update failures, and check login, confirmation, password recovery, group membership, roles, and enrollment for each batch before continuing. Existing tokens may carry the previous email until refreshed; the backend comparison tolerates that casing difference. Record a per-user rollback path before updating, rather than treating the database migration as a reversible account merge. Do not log passwords or tokens.
+
   If you want Cognito to send email through a custom Amazon SES sender identity/domain, configure these environment variables before deployment:
 
   - `COGNITO_SES_FROM_EMAIL`

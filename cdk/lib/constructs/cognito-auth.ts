@@ -7,6 +7,7 @@ import * as ec2 from "aws-cdk-lib/aws-ec2";
 import { Duration } from "aws-cdk-lib";
 import { DatabaseStack } from "../database-stack";
 import { VpcStack } from "../vpc-stack";
+import { createSesEmailEvents } from "./ses-email-events";
 
 export interface CognitoAuthProps {
   id: string;
@@ -34,10 +35,19 @@ export function createCognitoAuth(
   const sesFromEmail = process.env.COGNITO_SES_FROM_EMAIL?.trim();
   const sesFromName = process.env.COGNITO_SES_FROM_NAME?.trim();
   const sesReplyTo = process.env.COGNITO_SES_REPLY_TO?.trim();
-  const sesConfigurationSetName =
+  const externalConfigurationSetName =
     process.env.COGNITO_SES_CONFIGURATION_SET?.trim();
   const sesRegion = process.env.COGNITO_SES_REGION?.trim();
   const sesVerifiedDomain = process.env.COGNITO_SES_VERIFIED_DOMAIN?.trim();
+
+  // Use an externally managed configuration set when named explicitly;
+  // otherwise create one with delivery event publishing. Skipped when SES
+  // lives in another region, since the set must be in the sending region.
+  const sesConfigurationSetName =
+    externalConfigurationSetName ||
+    (sesFromEmail && (!sesRegion || sesRegion === scope.region)
+      ? createSesEmailEvents(scope, id).configurationSet.configurationSetName
+      : undefined);
 
   const userPoolEmail = sesFromEmail
     ? cognito.UserPoolEmail.withSES({

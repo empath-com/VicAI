@@ -44,7 +44,7 @@ async function upsertStudentUser(sqlConnection, payload) {
       user_email, username, first_name, last_name, time_account_created, roles, last_sign_in
     )
     VALUES (
-      ${user_email}, ${username}, ${first_name}, ${last_name}, CURRENT_TIMESTAMP, ARRAY['student'], CURRENT_TIMESTAMP
+      lower(${user_email}), ${username}, ${first_name}, ${last_name}, CURRENT_TIMESTAMP, ARRAY['student'], CURRENT_TIMESTAMP
     )
     RETURNING *;
   `;

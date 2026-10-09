@@ -54,7 +54,7 @@ const routes = {
             // Create the user in the database
             const newUserResult = await sqlConnection`
               INSERT INTO "users" (user_email, username, first_name, last_name, time_account_created, roles, last_sign_in)
-              VALUES (${student_email}, ${username}, ${given_name}, ${family_name}, CURRENT_TIMESTAMP, ARRAY['student'], CURRENT_TIMESTAMP)
+              VALUES (lower(${student_email}), ${username}, ${given_name}, ${family_name}, CURRENT_TIMESTAMP, ARRAY['student'], CURRENT_TIMESTAMP)
               RETURNING user_id;
             `;
 

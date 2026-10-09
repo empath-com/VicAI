@@ -39,6 +39,7 @@ import {
   signIn,
   signUp,
   confirmSignUp,
+  resendSignUpCode,
   resetPassword,
   confirmResetPassword,
 } from "aws-amplify/auth";
@@ -57,7 +58,7 @@ describe("useAuthFlow", () => {
     const { result } = renderHook(() => useAuthFlow());
 
     act(() => {
-      result.current.setUsername("student@example.com");
+      result.current.setUsername("Student@Example.com");
       result.current.setPassword("Password123");
     });
 
@@ -65,6 +66,10 @@ describe("useAuthFlow", () => {
       await result.current.handleSignIn({ preventDefault: vi.fn() });
     });
 
+    expect(signIn).toHaveBeenCalledWith({
+      username: "student@example.com",
+      password: "Password123",
+    });
     expect(result.current.authStep).toBe("newPassword");
   });
 
@@ -87,6 +92,30 @@ describe("useAuthFlow", () => {
     expect(signUp).not.toHaveBeenCalled();
   });
 
+  it("sends canonical email to Cognito on sign-up", async () => {
+    signUp.mockResolvedValue({ isSignUpComplete: false, nextStep: { signUpStep: "CONFIRM_SIGN_UP" } });
+    const { result } = renderHook(() => useAuthFlow());
+
+    act(() => {
+      result.current.setUsername("Student@Example.com");
+      result.current.setPassword("Password123");
+      result.current.setConfirmPassword("Password123");
+      result.current.setFirstName("Student");
+      result.current.setLastName("User");
+    });
+
+    await act(async () => {
+      await result.current.handleSignUp({ preventDefault: vi.fn() });
+    });
+
+    expect(signUp).toHaveBeenCalledWith({
+      username: "student@example.com",
+      password: "Password123",
+      attributes: { email: "student@example.com" },
+    });
+    expect(result.current.authStep).toBe("confirmSignup");
+  });
+
   it("creates student profile after successful sign-up confirmation", async () => {
     confirmSignUp.mockResolvedValue({});
     signIn.mockResolvedValue({ isSignedIn: true, nextStep: { signInStep: "DONE" } });
@@ -95,7 +124,7 @@ describe("useAuthFlow", () => {
     const { result } = renderHook(() => useAuthFlow());
 
     act(() => {
-      result.current.setUsername("student@example.com");
+      result.current.setUsername("Student@Example.com");
       result.current.setPassword("Password123");
       result.current.setFirstName("Student");
       result.current.setLastName("User");
@@ -108,6 +137,11 @@ describe("useAuthFlow", () => {
       });
     });
 
+    expect(confirmSignUp).toHaveBeenCalledWith({
+      username: "student@example.com",
+      confirmationCode: "123456",
+    });
+    expect(signIn).toHaveBeenCalledWith({ username: "student@example.com", password: "Password123" });
     expect(mockCreateStudentUserProfile).toHaveBeenCalledWith({
       userEmail: "student@example.com",
       username: "student@example.com",
@@ -115,6 +149,15 @@ describe("useAuthFlow", () => {
       lastName: "User",
       preferredName: "Student",
     });
+  });
+
+  it("resends confirmation to the canonical email", async () => {
+    const { result } = renderHook(() => useAuthFlow());
+    act(() => result.current.setUsername("Student@Example.com"));
+
+    await act(async () => result.current.resendConfirmationCode());
+
+    expect(resendSignUpCode).toHaveBeenCalledWith({ username: "student@example.com" });
   });
 
   it("drives reset-password transitions", async () => {
@@ -129,12 +172,13 @@ describe("useAuthFlow", () => {
     const { result } = renderHook(() => useAuthFlow());
 
     await act(async () => {
-      await result.current.handleResetPassword("student@example.com");
+      await result.current.handleResetPassword("Student@Example.com");
     });
+    expect(resetPassword).toHaveBeenCalledWith({ username: "student@example.com" });
     expect(result.current.resetStep).toBe("confirmReset");
 
     act(() => {
-      result.current.setUsername("student@example.com");
+      result.current.setUsername("Student@Example.com");
       result.current.setConfirmationCode("123456");
       result.current.setNewPasswordValue("Password456");
     });
@@ -143,6 +187,11 @@ describe("useAuthFlow", () => {
       await result.current.handleConfirmResetPassword({ preventDefault: vi.fn() });
     });
 
+    expect(confirmResetPassword).toHaveBeenCalledWith({
+      username: "student@example.com",
+      confirmationCode: "123456",
+      newPassword: "Password456",
+    });
     expect(result.current.resetStep).toBe("done");
   });
 });
