@@ -133,11 +133,23 @@ def _feedback_properties() -> dict:
             "strengths": {"type": "array", "items": {"type": "string"}},
             "improvement_suggestions": {"type": "array", "items": {"type": "string"}},
             "forward_target": {"type": "string"},
-            "example": {
-                "type": "object",
-                "properties": {
-                    "suggested_response": {"type": "string"},
-                    "rationale": {"type": "string"},
+            "sample_requests": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "point": {"type": "string"},
+                        "kind": {
+                            "type": "string",
+                            "enum": ["done_well", "improve"],
+                        },
+                        "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3,
+                        },
+                    },
+                    "required": ["point", "kind", "count"],
                 },
             },
         },
@@ -178,10 +190,7 @@ def _require_shared_summary(schema: dict) -> None:
         "evidence_summary", "criterion_justifications", "overall_assessment"
     ]
     schema["properties"]["feedback"]["required"] = [
-        "strengths", "improvement_suggestions", "forward_target", "example"
-    ]
-    schema["properties"]["feedback"]["properties"]["example"]["required"] = [
-        "suggested_response", "rationale"
+        "strengths", "improvement_suggestions", "forward_target", "sample_requests"
     ]
 
 

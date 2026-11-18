@@ -50,7 +50,7 @@ class EvaluationToolSpecContractTests(unittest.TestCase):
                 expected_feedback,
             )
 
-    def test_strict_requires_shared_summary_and_example_details(self):
+    def test_strict_requires_shared_summary_and_sample_requests(self):
         for builder in TOOL_BUILDERS:
             schema = _schema(builder, "strict")
             properties = schema["properties"]
@@ -62,12 +62,13 @@ class EvaluationToolSpecContractTests(unittest.TestCase):
             )
             self.assertEqual(
                 properties["feedback"]["required"],
-                ["strengths", "improvement_suggestions", "forward_target", "example"],
+                ["strengths", "improvement_suggestions", "forward_target", "sample_requests"],
             )
             self.assertEqual(
-                properties["feedback"]["properties"]["example"]["required"],
-                ["suggested_response", "rationale"],
+                properties["feedback"]["properties"]["sample_requests"]["items"]["required"],
+                ["point", "kind", "count"],
             )
+            self.assertNotIn("example", properties["feedback"]["properties"])
 
     def test_relaxed_leaves_summary_and_feedback_optional(self):
         for builder in TOOL_BUILDERS:
@@ -76,9 +77,7 @@ class EvaluationToolSpecContractTests(unittest.TestCase):
             self.assertNotIn("required", schema)
             self.assertNotIn("required", properties["judge_reasoning"])
             self.assertNotIn("required", properties["feedback"])
-            self.assertNotIn(
-                "required", properties["feedback"]["properties"]["example"]
-            )
+            self.assertNotIn("required", properties["feedback"]["properties"]["sample_requests"])
 
 
 if __name__ == "__main__":

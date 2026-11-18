@@ -1,4 +1,3 @@
-import boto3
 import hashlib
 import json
 import logging
@@ -7,6 +6,7 @@ import re
 from pydantic import BaseModel, Field
 
 from .prompts import get_empathy_prompt, get_default_empathy_prompt
+from shared.empathy_samples import enrich_empathy_evaluation
 from .evaluation_tool_specs import (
     CARE_CRITERIA, PRISM_CRITERIA, NURSE_CRITERIA,
     CARE_CRITERIA_LABELS, PRISM_CRITERIA_LABELS, NURSE_CRITERIA_LABELS,
@@ -41,8 +41,9 @@ STATIC_GROUNDING_INSTRUCTIONS = """Grounding rules (mandatory):
 - If evidence is missing for a criterion, state that explicitly in justification.
 - Keep output concise: one short paragraph for overall assessment and 1-2 sentences per item.
 - Use judge_reasoning.evidence_summary, judge_reasoning.criterion_justifications (an array of criterion/justification objects), and judge_reasoning.overall_assessment.
-- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and example with suggested_response and rationale.
-- Include at least one specific improvement_suggestion and a concrete suggested_response with a rationale. The suggested response is an example, not a transcript quote.
+- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and sample_requests.
+- sample_requests must contain only coaching points that benefit from samples. Each item has point, kind (done_well or improve), and count (1-3). Do not generate sample responses in this evaluation.
+- Include at least one specific improvement_suggestion and request one sample for the most actionable improvement.
 """
 
 
@@ -89,10 +90,11 @@ def _build_no_evidence_evaluation(tool: str, transcript: str, bedrock_client) ->
             "Reflect one concern in the patient's own words, then ask an open question before offering advice."
         ],
         "forward_target": "Reflect the concern and invite the patient to share more",
-        "example": {
-            "suggested_response": "I want to understand what matters most to you. Could you tell me more about what is worrying you?",
-            "rationale": "This acknowledges the patient's perspective and invites them to explain their concern without assuming details.",
-        },
+        "sample_requests": [{
+            "point": "Reflect the concern and invite the patient to share more",
+            "kind": "improve",
+            "count": 1,
+        }],
     }
     evaluation["evaluation_tool"] = evaluation_tool
 
@@ -144,15 +146,11 @@ def _feedback_contract_issue(evaluation: dict):
     if not isinstance(feedback, dict):
         return "feedback must be an object"
     suggestions = feedback.get("improvement_suggestions")
-    example = feedback.get("example") or {}
-    if not isinstance(example, dict):
-        return "example must be an object"
+    sample_requests = feedback.get("sample_requests")
     if not isinstance(suggestions, list) or not any(isinstance(item, str) and item.strip() for item in suggestions):
         return "missing specific improvement suggestion"
-    if not isinstance(example.get("suggested_response"), str) or not example["suggested_response"].strip():
-        return "missing suggested response example"
-    if not isinstance(example.get("rationale"), str) or not example["rationale"].strip():
-        return "missing example rationale"
+    if not isinstance(sample_requests, list) or not sample_requests:
+        return "missing sample requests"
     return None
 
 
@@ -183,10 +181,11 @@ def _apply_grounded_text_fallback(evaluation: dict, tool: str = "CARE"):
         f"Reflect one concern in the {SIMULATED_ROLE}'s own words, then ask an open question before offering advice."
     ]
     feedback["forward_target"] = "Reflect the concern and invite the patient to share more"
-    feedback["example"] = {
-        "suggested_response": "I want to understand what matters most to you. Could you tell me more about what is worrying you?",
-        "rationale": "This acknowledges the patient's perspective and invites them to explain their concern without assuming details.",
-    }
+    feedback["sample_requests"] = [{
+        "point": feedback["forward_target"],
+        "kind": "improve",
+        "count": 1,
+    }]
     evaluation["feedback"] = feedback
 
 
@@ -281,35 +280,21 @@ STRICT RETRY MODE:
 
             logger.info(f"🚀 CALLING BEDROCK MODEL: {bedrock_client['model_id']} (attempt {attempt + 1})")
             try:
-                response = bedrock_client["client"].invoke_model(
-                    modelId="amazon.nova-lite-v1:0",
-                    contentType="application/json",
-                    accept="application/json",
-                    body=json.dumps(body)
+                response = bedrock_client["client"].converse(
+                    modelId=bedrock_client["model_id"],
+                    system=body["system"],
+                    messages=body["messages"],
+                    toolConfig=body["toolConfig"],
+                    inferenceConfig={"maxTokens": EMPATHY_MAX_OUTPUT_TOKENS},
                 )
                 logger.info("✅ BEDROCK MODEL CALL SUCCESSFUL")
             except Exception as model_error:
                 if _is_tooluse_sequence_error(model_error):
                     logger.warning("ToolUse invalid-sequence error detected; returning no-evidence fallback")
                     return _build_no_evidence_evaluation("CARE", student_response, bedrock_client)
+                raise
 
-                logger.warning(f"Nova Lite failed in deployment region, trying us-east-1: {model_error}")
-                try:
-                    fallback_client = boto3.client("bedrock-runtime", region_name="us-east-1")
-                    response = fallback_client.invoke_model(
-                        modelId="amazon.nova-lite-v1:0",
-                        contentType="application/json",
-                        accept="application/json",
-                        body=json.dumps(body)
-                    )
-                    logger.info("✅ BEDROCK FALLBACK CALL SUCCESSFUL")
-                except Exception as fallback_error:
-                    if _is_tooluse_sequence_error(fallback_error):
-                        logger.warning("ToolUse invalid-sequence error in fallback region; returning no-evidence fallback")
-                        return _build_no_evidence_evaluation("CARE", student_response, bedrock_client)
-                    raise
-
-            result = json.loads(response["body"].read())
+            result = response
 
             # Log cache usage
             usage = result.get("usage", {})
@@ -438,33 +423,20 @@ STRICT RETRY MODE:
 
             logger.info(f"🚀 CALLING BEDROCK (PRISM): {bedrock_client['model_id']} (attempt {attempt + 1})")
             try:
-                response = bedrock_client["client"].invoke_model(
-                    modelId="amazon.nova-lite-v1:0",
-                    contentType="application/json",
-                    accept="application/json",
-                    body=json.dumps(body)
+                response = bedrock_client["client"].converse(
+                    modelId=bedrock_client["model_id"],
+                    system=body["system"],
+                    messages=body["messages"],
+                    toolConfig=body["toolConfig"],
+                    inferenceConfig={"maxTokens": EMPATHY_MAX_OUTPUT_TOKENS},
                 )
             except Exception as model_error:
                 if _is_tooluse_sequence_error(model_error):
                     logger.warning("PRISM ToolUse invalid-sequence error detected; returning no-evidence fallback")
                     return _build_no_evidence_evaluation("PRISM", student_response, bedrock_client)
+                raise
 
-                logger.warning(f"Nova Lite failed, trying us-east-1: {model_error}")
-                try:
-                    fallback_client = boto3.client("bedrock-runtime", region_name="us-east-1")
-                    response = fallback_client.invoke_model(
-                        modelId="amazon.nova-lite-v1:0",
-                        contentType="application/json",
-                        accept="application/json",
-                        body=json.dumps(body)
-                    )
-                except Exception as fallback_error:
-                    if _is_tooluse_sequence_error(fallback_error):
-                        logger.warning("PRISM ToolUse invalid-sequence error in fallback region; returning no-evidence fallback")
-                        return _build_no_evidence_evaluation("PRISM", student_response, bedrock_client)
-                    raise
-
-            result = json.loads(response["body"].read())
+            result = response
             usage = result.get("usage", {})
             cache_read = usage.get('cacheReadInputTokenCount', 0)
             cache_write = usage.get('cacheWriteInputTokenCount', 0)
@@ -577,33 +549,20 @@ STRICT RETRY MODE:
 
             logger.info(f"🚀 CALLING BEDROCK (NURSE): {bedrock_client['model_id']} (attempt {attempt + 1})")
             try:
-                response = bedrock_client["client"].invoke_model(
-                    modelId="amazon.nova-lite-v1:0",
-                    contentType="application/json",
-                    accept="application/json",
-                    body=json.dumps(body)
+                response = bedrock_client["client"].converse(
+                    modelId=bedrock_client["model_id"],
+                    system=body["system"],
+                    messages=body["messages"],
+                    toolConfig=body["toolConfig"],
+                    inferenceConfig={"maxTokens": EMPATHY_MAX_OUTPUT_TOKENS},
                 )
             except Exception as model_error:
                 if _is_tooluse_sequence_error(model_error):
                     logger.warning("NURSE ToolUse invalid-sequence error detected; returning no-evidence fallback")
                     return _build_no_evidence_evaluation("NURSE", student_response, bedrock_client)
+                raise
 
-                logger.warning(f"Nova Lite failed, trying us-east-1: {model_error}")
-                try:
-                    fallback_client = boto3.client("bedrock-runtime", region_name="us-east-1")
-                    response = fallback_client.invoke_model(
-                        modelId="amazon.nova-lite-v1:0",
-                        contentType="application/json",
-                        accept="application/json",
-                        body=json.dumps(body)
-                    )
-                except Exception as fallback_error:
-                    if _is_tooluse_sequence_error(fallback_error):
-                        logger.warning("NURSE ToolUse invalid-sequence error in fallback region; returning no-evidence fallback")
-                        return _build_no_evidence_evaluation("NURSE", student_response, bedrock_client)
-                    raise
-
-            result = json.loads(response["body"].read())
+            result = response
             usage = result.get("usage", {})
             cache_read = usage.get("cacheReadInputTokenCount", 0)
             cache_write = usage.get("cacheWriteInputTokenCount", 0)
@@ -661,6 +620,33 @@ STRICT RETRY MODE:
         return None
 
 
+def _format_samples(feedback: dict) -> str:
+    output = ""
+    for point in feedback.get("samples", []) or []:
+        if not isinstance(point, dict):
+            continue
+        point_label = point.get("point") or "Coaching point"
+        heading = "What Worked Well — Examples" if point.get("kind") == "done_well" else "Improvement Examples"
+        samples = point.get("samples") or []
+        if not samples:
+            continue
+        output += f"**{heading}: {point_label}**\n"
+        for index, sample in enumerate(samples, 1):
+            if not isinstance(sample, dict) or not sample.get("suggested_response"):
+                continue
+            output += f"{index}. {sample['suggested_response']}\n"
+            if sample.get("rationale"):
+                output += f"   Why this helps: {sample['rationale']}\n"
+        output += "\n"
+
+    legacy_example = feedback.get("example") or {}
+    if isinstance(legacy_example, dict) and legacy_example.get("suggested_response"):
+        output += f"**Example Response:**\n{legacy_example['suggested_response']}\n\n"
+        if legacy_example.get("rationale"):
+            output += f"**Why This Helps:**\n{legacy_example['rationale']}\n\n"
+    return output
+
+
 def build_nurse_feedback(evaluation) -> str:
     """Build empathy feedback using the NURSE framework (1–4 scale)."""
     if not evaluation:
@@ -709,11 +695,7 @@ def build_nurse_feedback(evaluation) -> str:
             feedback += f"{i}. {s}\\\\n\\\\n"
         feedback += "\\\\n"
 
-    example = eval_feedback.get("example", {}) or {}
-    if example.get("suggested_response"):
-        feedback += f"**Example Response:**\\n{example['suggested_response']}\\n\\n"
-    if example.get("rationale"):
-        feedback += f"**Why This Helps:**\\n{example['rationale']}\\n\\n"
+    feedback += _format_samples(eval_feedback)
 
     forward_target = eval_feedback.get("forward_target", "")
     if forward_target:
@@ -775,11 +757,7 @@ def build_prism_feedback(evaluation) -> str:
     if forward_target:
         feedback += f"Focus for Your Next Interaction: {forward_target}\\\\n\\\\n"
 
-    example = eval_feedback.get('example', {}) or {}
-    if example.get('suggested_response'):
-        feedback += f"**Example Response:**\n{example['suggested_response']}\n\n"
-    if example.get('rationale'):
-        feedback += f"**Why This Helps:**\n{example['rationale']}\n\n"
+    feedback += _format_samples(eval_feedback)
     feedback += "---\\\\n\\\\n"
     return feedback
 
@@ -836,11 +814,7 @@ def build_empathy_feedback(evaluation):
     if forward_target:
         empathy_feedback += f"Focus for Your Next Interaction: {forward_target}\\\\n\\\\n"
 
-    example = feedback.get('example', {}) or {}
-    if example.get('suggested_response'):
-        empathy_feedback += f"**Example Response:**\n{example['suggested_response']}\n\n"
-    if example.get('rationale'):
-        empathy_feedback += f"**Why This Helps:**\n{example['rationale']}\n\n"
+    empathy_feedback += _format_samples(feedback)
     empathy_feedback += "---\\\\n\\\\n"
     return empathy_feedback
 
@@ -849,6 +823,7 @@ def handle_empathy_evaluation(
     patient_id: str,
     message_content: str,
     bedrock_client,
+    sample_bedrock_client,
     patient_prompt: str = "",
     message_id: str = None,
     empathy_tool: str = "CARE",
@@ -1007,6 +982,22 @@ def handle_empathy_evaluation(
                 "statusCode": 500,
                 "body": json.dumps({"error": "Failed to evaluate empathy"})
             }
+
+        if bedrock_client.get("model_id") == sample_bedrock_client.get("model_id"):
+            raise ValueError("Empathy judge and sample models must be different")
+
+        empathy_evaluation = enrich_empathy_evaluation(
+            empathy_evaluation,
+            evaluation_input,
+            patient_context,
+            sample_bedrock_client,
+        )
+        sample_issue = _grounding_issue(
+            {"feedback": {"samples": empathy_evaluation.get("feedback", {}).get("samples", [])}},
+            evaluation_input,
+        )
+        if sample_issue:
+            raise ValueError(f"Ungrounded empathy samples: {sample_issue}")
 
         # Persist to DB: either to the specific message (text chat / backfill),
         # or to the most recent student message in the session (voice chat).

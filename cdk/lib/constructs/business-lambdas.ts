@@ -116,6 +116,26 @@ export function createBusinessLambdas(
     }
   );
 
+  const empathyModelParameter = new ssm.StringParameter(
+    scope,
+    "EmpathyModelParameter",
+    {
+      parameterName: `/${id}/VCI/EmpathyModelId`,
+      description: "Bedrock model ID used for empathy evaluation",
+      stringValue: "ca.anthropic.claude-haiku-5-5",
+    }
+  );
+
+  const empathySampleModelParameter = new ssm.StringParameter(
+    scope,
+    "EmpathySampleModelParameter",
+    {
+      parameterName: `/${id}/VCI/EmpathySampleModelId`,
+      description: "Bedrock model ID used to generate empathy examples",
+      stringValue: "meta.llama3-70b-instruct-v1:0",
+    }
+  );
+
   const embeddingModelParameter = new ssm.StringParameter(
     scope,
     "EmbeddingModelParameter",
@@ -272,6 +292,8 @@ export function createBusinessLambdas(
       "arn:aws:bedrock:" + scope.region + "::foundation-model/amazon.nova-lite-v1:0",
       "arn:aws:bedrock:ca-west-1::foundation-model/amazon.nova-lite-v1:0",
       `arn:aws:bedrock:${scope.region}:${scope.account}:inference-profile/ca.amazon.nova-lite-v1:0`,
+      `arn:aws:bedrock:${scope.region}:${scope.account}:inference-profile/ca.anthropic.claude-haiku-5-5`,
+      "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
       `arn:aws:bedrock:${scope.region}:${scope.account}:guardrail/*`,
     ],
   });
@@ -299,6 +321,8 @@ export function createBusinessLambdas(
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
         REGION: scope.region,
         BEDROCK_LLM_PARAM: bedrockLLMParameter.parameterName,
+        EMPATHY_MODEL_PARAM: empathyModelParameter.parameterName,
+        EMPATHY_SAMPLE_MODEL_PARAM: empathySampleModelParameter.parameterName,
         EMBEDDING_MODEL_PARAM: embeddingModelParameter.parameterName,
         TABLE_NAME_PARAM: tableNameParameter.parameterName,
         BEDROCK_GUARDRAIL_ID: "",
@@ -368,6 +392,8 @@ export function createBusinessLambdas(
       actions: ["ssm:GetParameter"],
       resources: [
         bedrockLLMParameter.parameterArn,
+        empathyModelParameter.parameterArn,
+        empathySampleModelParameter.parameterArn,
         embeddingModelParameter.parameterArn,
         tableNameParameter.parameterArn,
       ],

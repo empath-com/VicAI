@@ -218,8 +218,9 @@ Evaluate the {pro}'s response(s) across all 10 empathy criteria on a 1-5 scale. 
 - If evidence is missing for a criterion, explicitly state that evidence is not present.
 - In judge_reasoning, provide evidence_summary, criterion_justifications as an array of criterion/justification objects, and overall_assessment.
 - Include one criterion_justifications entry per scored criterion. Each justification must use transcript evidence and explain the score in 1-2 concise sentences.
-- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and example with suggested_response and rationale.
-- Include at least one specific improvement suggestion and a concrete suggested response with a rationale. The suggested response is coaching, not a transcript quote.
+- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and sample_requests.
+- Each sample_request identifies a coaching point, kind (done_well or improve), and count (1-3). Do not generate sample responses in this evaluation.
+- Include at least one specific improvement suggestion and one actionable sample request.
 - Keep evidence_summary and overall_assessment concise, supportive, and distinct: summarize observed evidence first, then give the overall coaching assessment.
 - forward_target should be plain text without special formatting.
 """

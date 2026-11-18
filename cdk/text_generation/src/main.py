@@ -21,6 +21,8 @@ DB_SECRET_NAME = os.environ["SM_DB_CREDENTIALS"]
 REGION = os.environ["REGION"]
 RDS_PROXY_ENDPOINT = os.environ["RDS_PROXY_ENDPOINT"]
 BEDROCK_LLM_PARAM = os.environ["BEDROCK_LLM_PARAM"]
+EMPATHY_MODEL_PARAM = os.environ["EMPATHY_MODEL_PARAM"]
+EMPATHY_SAMPLE_MODEL_PARAM = os.environ["EMPATHY_SAMPLE_MODEL_PARAM"]
 EMBEDDING_MODEL_PARAM = os.environ["EMBEDDING_MODEL_PARAM"]
 TABLE_NAME_PARAM = os.environ["TABLE_NAME_PARAM"]
 APPSYNC_GRAPHQL_URL = os.environ.get("APPSYNC_GRAPHQL_URL", "")
@@ -44,6 +46,8 @@ connection = None
 db_secret = None
 db_secret_version = None # tracking secret version for rotation detection
 BEDROCK_LLM_ID = None
+EMPATHY_MODEL_ID = None
+EMPATHY_SAMPLE_MODEL_ID = None
 EMBEDDING_MODEL_ID = None
 TABLE_NAME = None
 
@@ -93,8 +97,10 @@ def get_parameter(param_name, cached_var):
     return cached_var
 
 def initialize_constants():
-    global BEDROCK_LLM_ID, EMBEDDING_MODEL_ID, TABLE_NAME, embeddings
+    global BEDROCK_LLM_ID, EMPATHY_MODEL_ID, EMPATHY_SAMPLE_MODEL_ID, EMBEDDING_MODEL_ID, TABLE_NAME, embeddings
     BEDROCK_LLM_ID = get_parameter(BEDROCK_LLM_PARAM, BEDROCK_LLM_ID)
+    EMPATHY_MODEL_ID = get_parameter(EMPATHY_MODEL_PARAM, EMPATHY_MODEL_ID)
+    EMPATHY_SAMPLE_MODEL_ID = get_parameter(EMPATHY_SAMPLE_MODEL_PARAM, EMPATHY_SAMPLE_MODEL_ID)
     EMBEDDING_MODEL_ID = get_parameter(EMBEDDING_MODEL_PARAM, EMBEDDING_MODEL_ID)
     TABLE_NAME = get_parameter(TABLE_NAME_PARAM, TABLE_NAME)
 
@@ -535,7 +541,11 @@ def handler_empathy_evaluation(event, context):
         # Get bedrock client
         bedrock_client = {
             "client": bedrock_runtime,
-            "model_id": BEDROCK_LLM_ID
+            "model_id": EMPATHY_MODEL_ID
+        }
+        sample_bedrock_client = {
+            "client": bedrock_runtime,
+            "model_id": EMPATHY_SAMPLE_MODEL_ID
         }
 
         # Call empathy evaluation handler
@@ -544,6 +554,7 @@ def handler_empathy_evaluation(event, context):
             patient_id=patient_id,
             message_content=message_content,
             bedrock_client=bedrock_client,
+            sample_bedrock_client=sample_bedrock_client,
             patient_prompt=patient_prompt or "",
             message_id=message_id,
             empathy_tool=empathy_tool,
@@ -827,7 +838,8 @@ def handler_text_generation(event, context):
             logger.info("Generating response from the LLM.")
             
             logger.info(f"🚀 CALLING get_response with query: '{student_query}'")
-            bedrock_client = {"client": bedrock_runtime, "model_id": BEDROCK_LLM_ID}
+            bedrock_client = {"client": bedrock_runtime, "model_id": EMPATHY_MODEL_ID}
+            sample_bedrock_client = {"client": bedrock_runtime, "model_id": EMPATHY_SAMPLE_MODEL_ID}
             empathy_enabled, empathy_tool = get_empathy_settings(simulation_group_id)
             response = get_response(
                 query=student_query,
@@ -843,6 +855,7 @@ def handler_text_generation(event, context):
                 llm_completion=llm_completion,
                 stream=stream,
                 bedrock_client=bedrock_client,
+                sample_bedrock_client=sample_bedrock_client,
                 empathy_enabled=empathy_enabled,
                 empathy_tool=empathy_tool,
                 current_session_name=session_name,

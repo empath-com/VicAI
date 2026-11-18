@@ -37,6 +37,7 @@ from voice_text_utils import (
 )
 from polly_capabilities import describe_voice, fallback_engines
 from shared.completion import finalize_completion_response
+from shared.empathy_samples import enrich_empathy_evaluation
 from shared.evaluation_tool_specs import (
     CARE_CRITERIA,
     CARE_CRITERIA_LABELS,
@@ -65,6 +66,8 @@ CHUNK_SIZE = 1024
 EMPATHY_MAX_OUTPUT_TOKENS = 2000
 MAX_SYSTEM_PROMPT_CHARS = 7000
 EMPATHY_TOOL_SCHEMA_VARIANT = resolve_schema_variant()
+EMPATHY_MODEL_ID = os.getenv("EMPATHY_MODEL_ID", "ca.anthropic.claude-haiku-5-5")
+EMPATHY_SAMPLE_MODEL_ID = os.getenv("LLAMA_MODEL_ID", "meta.llama3-70b-instruct-v1:0")
 
 STATIC_GROUNDING_INSTRUCTIONS = """Grounding rules (mandatory):
 - Evaluate ONLY using evidence in TRANSCRIPT.
@@ -1473,22 +1476,23 @@ TRANSCRIPT_END"""
             timeout_seconds = 45.0
             loop = asyncio.get_running_loop()
 
-            async def _invoke(client):
+            async def _invoke(client, model_id):
                 return await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
-                        lambda: client.invoke_model(
-                            modelId="amazon.nova-lite-v1:0",
-                            contentType="application/json",
-                            accept="application/json",
-                            body=json.dumps(body),
+                        lambda: client.converse(
+                            modelId=model_id,
+                            system=body["system"],
+                            messages=body["messages"],
+                            toolConfig=body["toolConfig"],
+                            inferenceConfig={"maxTokens": EMPATHY_MAX_OUTPUT_TOKENS},
                         ),
                     ),
                     timeout=timeout_seconds,
                 )
 
             try:
-                response = await _invoke(bedrock_client)
+                response = await _invoke(bedrock_client, EMPATHY_MODEL_ID)
             except (
                 asyncio.TimeoutError,
                 botocore.exceptions.ConnectTimeoutError,
@@ -1504,11 +1508,9 @@ TRANSCRIPT_END"""
                         "ResourceNotFoundException",
                     }:
                         raise
-                logger.warning(f"⏱️ VOICE: Primary Bedrock call failed ({primary_error}), trying us-east-1 fallback")
-                fallback_client = boto3.client("bedrock-runtime", region_name="us-east-1")
-                response = await _invoke(fallback_client)
+                raise
 
-            result = json.loads(response["body"].read())
+            result = response
             usage = result.get("usage", {})
             logger.info(
                 f"VOICE EMPATHY CACHE STATS: Read={usage.get('cacheReadInputTokenCount', 0)}, Write={usage.get('cacheWriteInputTokenCount', 0)}"
@@ -1539,7 +1541,18 @@ TRANSCRIPT_END"""
 
             empathy_result["evaluation_method"] = "LLM-as-a-Judge"
             empathy_result["evaluation_tool"] = effective_tool
-            empathy_result["judge_model"] = "amazon.nova-lite-v1:0"
+            empathy_result["judge_model"] = EMPATHY_MODEL_ID
+            if EMPATHY_MODEL_ID == EMPATHY_SAMPLE_MODEL_ID:
+                raise ValueError("Voice empathy judge and sample models must be different")
+            empathy_result = await loop.run_in_executor(
+                None,
+                lambda: enrich_empathy_evaluation(
+                    empathy_result,
+                    student_response,
+                    patient_context,
+                    {"client": bedrock_client, "model_id": EMPATHY_SAMPLE_MODEL_ID},
+                ),
+            )
             self._save_message_to_db(self.session_id, True, student_response, empathy_result)
 
             if sequence is not None and sequence < self._empathy_eval_sequence:
@@ -1753,6 +1766,15 @@ TRANSCRIPT_END"""
                 feedback += "\n**Suggestions:**\n"
                 for suggestion in suggestions[:2]:
                     feedback += f"• {suggestion}\n"
+
+            for point in empathy_result.get("feedback", {}).get("samples", []):
+                if not point.get("samples"):
+                    continue
+                feedback += f"\n**Samples — {point.get('point', 'Coaching point')}:**\n"
+                for index, sample in enumerate(point["samples"], 1):
+                    feedback += f"{index}. {sample['suggested_response']}\n"
+                    if sample.get("rationale"):
+                        feedback += f"   Why this helps: {sample['rationale']}\n"
 
             return feedback
         except Exception as e:
