@@ -1464,7 +1464,7 @@ TRANSCRIPT_END"""
                 selected_tool_name = get_care_tool_name(EMPATHY_TOOL_SCHEMA_VARIANT)
 
             body = {
-                "system": [{"text": cached_system_prompt, "cachePoint": {"type": "default"}}],
+                "system": [{"text": cached_system_prompt}, {"cachePoint": {"type": "default"}}],
                 "messages": [{"role": "user", "content": [{"text": dynamic_user_prompt}]}],
                 "toolConfig": {
                     "tools": [selected_tool_spec],

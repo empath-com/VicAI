@@ -251,12 +251,8 @@ STRICT RETRY MODE:
             prompt_for_attempt = dynamic_user_prompt + (strict_retry_addendum if attempt > 0 else "")
             body = {
                 "system": [
-                    {
-                        "text": cached_system_prompt,
-                        "cachePoint": {
-                            "type": "default"
-                        }
-                    }
+                    {"text": cached_system_prompt},
+                    {"cachePoint": {"type": "default"}},
                 ],
                 "messages": [
                     {
@@ -412,7 +408,7 @@ STRICT RETRY MODE:
         for attempt in range(MAX_GROUNDING_RETRIES + 1):
             prompt_for_attempt = dynamic_user_prompt + (strict_retry_addendum if attempt > 0 else "")
             body = {
-                "system": [{"text": cached_system_prompt, "cachePoint": {"type": "default"}}],
+                "system": [{"text": cached_system_prompt}, {"cachePoint": {"type": "default"}}],
                 "messages": [{"role": "user", "content": [{"text": prompt_for_attempt}]}],
                 "toolConfig": {
                     "tools": [prism_tool_spec],
@@ -538,7 +534,7 @@ STRICT RETRY MODE:
         for attempt in range(MAX_GROUNDING_RETRIES + 1):
             prompt_for_attempt = dynamic_user_prompt + (strict_retry_addendum if attempt > 0 else "")
             body = {
-                "system": [{"text": cached_system_prompt, "cachePoint": {"type": "default"}}],
+                "system": [{"text": cached_system_prompt}, {"cachePoint": {"type": "default"}}],
                 "messages": [{"role": "user", "content": [{"text": prompt_for_attempt}]}],
                 "toolConfig": {
                     "tools": [nurse_tool_spec],

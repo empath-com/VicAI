@@ -1,43 +1,11 @@
+import json
 import logging
 
 
 logger = logging.getLogger(__name__)
 
-SAMPLE_TOOL_NAME = "submit_empathy_samples"
 MAX_SAMPLE_REQUESTS = 10
 MAX_SAMPLES_PER_REQUEST = 3
-
-
-def get_empathy_samples_tool_spec() -> dict:
-    return {
-        "toolSpec": {
-            "name": SAMPLE_TOOL_NAME,
-            "description": "Return transcript-grounded response samples for one coaching point.",
-            "inputSchema": {
-                "json": {
-                    "type": "object",
-                    "properties": {
-                        "point": {"type": "string"},
-                        "kind": {"type": "string", "enum": ["done_well", "improve"]},
-                        "samples": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "suggested_response": {"type": "string"},
-                                    "rationale": {"type": "string"},
-                                },
-                                "required": ["suggested_response", "rationale"],
-                            },
-                            "minItems": 1,
-                            "maxItems": MAX_SAMPLES_PER_REQUEST,
-                        },
-                    },
-                    "required": ["point", "kind", "samples"],
-                }
-            },
-        }
-    }
 
 
 def _sample_requests(evaluation: dict) -> list[dict]:
@@ -73,21 +41,19 @@ def _sample_requests(evaluation: dict) -> list[dict]:
 
 
 def _extract_samples(response: dict, expected_point: str, expected_kind: str, expected_count: int) -> list[dict]:
+    if response.get("stopReason") == "max_tokens":
+        raise ValueError("Sample model response was truncated")
     content_blocks = response.get("output", {}).get("message", {}).get("content", [])
-    tool_input = next(
-        (
-            block.get("toolUse", {}).get("input")
-            for block in content_blocks
-            if block.get("toolUse", {}).get("name") == SAMPLE_TOOL_NAME
-        ),
-        None,
-    )
-    if not isinstance(tool_input, dict):
-        raise ValueError(f"Sample model did not return {SAMPLE_TOOL_NAME}")
-    if tool_input.get("point") != expected_point or tool_input.get("kind") != expected_kind:
+    text = "".join(block.get("text", "") for block in content_blocks).strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    sample_data = json.loads(text)
+    if not isinstance(sample_data, dict):
+        raise ValueError("Sample model must return a JSON object")
+    if sample_data.get("point") != expected_point or sample_data.get("kind") != expected_kind:
         raise ValueError("Sample model returned a different coaching point")
 
-    raw_samples = tool_input.get("samples")
+    raw_samples = sample_data.get("samples")
     if not isinstance(raw_samples, list) or len(raw_samples) != expected_count:
         raise ValueError(
             f"Sample model returned {len(raw_samples) if isinstance(raw_samples, list) else 0} samples; "
@@ -131,10 +97,22 @@ def enrich_empathy_evaluation(
 
     enriched = []
     for request in requests:
-        action = "identify examples of what was done well" if request["kind"] == "done_well" else "find examples for how to improve"
+        action = "illustrate the empathic approach that was done well" if request["kind"] == "done_well" else "find examples for how to improve"
+        response_shape = json.dumps({
+            "point": request["point"],
+            "kind": request["kind"],
+            "samples": [{
+                "suggested_response": "A transcript-grounded suggested response",
+                "rationale": "Why this response addresses the coaching point",
+            }],
+        })
         prompt = f"""Find {request["count"]} examples for this empathy coaching point: {request["point"]}
 
 For this point, {action}. Ground every sample only in the transcript and patient context below. Do not invent symptoms, names, events, or non-verbal behavior. A suggested response is coaching material, not a transcript quote. Return exactly {request["count"]} samples.
+Each sample must have a non-empty suggested_response and rationale. Samples are distinct alternative ways the pharmacist could respond to the same grounded concern, not necessarily different transcript excerpts.
+
+Return only a JSON object with this structure, keeping point and kind exactly as shown and providing exactly {request["count"]} items in samples:
+{response_shape}
 
 PATIENT_CONTEXT:
 {patient_context}
@@ -146,10 +124,6 @@ TRANSCRIPT_END
         response = client.converse(
             modelId=model_id,
             messages=[{"role": "user", "content": [{"text": prompt}]}],
-            toolConfig={
-                "tools": [get_empathy_samples_tool_spec()],
-                "toolChoice": {"tool": {"name": SAMPLE_TOOL_NAME}},
-            },
             inferenceConfig={"temperature": 0.1, "maxTokens": 1000},
         )
         samples = _extract_samples(
