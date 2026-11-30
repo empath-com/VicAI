@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import PageContainer from '@/components/PageContainer';
 import UserAvatar from '@/components/UserAvatar';
 import { useAuth } from '@/App';
-import { mockInstructorDataService, type GlobalRubricQuestion, type QuestionBankItem, instructorService } from '@/services/instructorService';
+import { mockInstructorDataService, type GlobalRubricQuestion, type InstructorSubmissionDetails, type QuestionBankItem, instructorService } from '@/services/instructorService';
 import { mockGroupInstructors, mockOrganizations } from '@/services/adminService';
 import { studentService } from '@/services/studentService';
 import * as adminApi from '@/services/adminApiService';
@@ -23,6 +23,7 @@ import { SimulationGroupSidebar } from '@/components/simulation-group/Simulation
 import { PatientsSection } from '@/components/simulation-group/PatientsSection';
 import { StudentsSection } from '@/components/simulation-group/StudentsSection';
 import { StudentDetailsPanel } from '@/components/simulation-group/StudentDetailsPanel';
+import { SubmissionDetailsDialog } from '@/components/simulation-group/SubmissionDetailsDialog';
 import { EditPatientPanel } from '@/components/simulation-group/EditPatientPanel';
 
 // Lazy-loaded so recharts (~426 KB) only downloads when the Analytics tab opens.
@@ -117,6 +118,12 @@ function AdminSimulationGroupPage() {
     chats: adminApi.InstructorPreviewChat[];
     loading: boolean;
   }>({ open: false, instructorName: '', chats: [], loading: false });
+  const [previewTechnicalDetails, setPreviewTechnicalDetails] = useState<{
+    open: boolean;
+    chat: adminApi.InstructorPreviewChat | null;
+    details: InstructorSubmissionDetails | null;
+  }>({ open: false, chat: null, details: null });
+  const [previewTechnicalDetailsLoadingId, setPreviewTechnicalDetailsLoadingId] = useState<string | null>(null);
 
   // Admin-specific state: organization
   const loadOrganization = useCallback(async () => {
@@ -454,6 +461,16 @@ function AdminSimulationGroupPage() {
       console.error('Failed to load instructor preview chats:', err);
       setPreviewChatsDialog(prev => ({ ...prev, loading: false }));
       showNotification({ message: 'Failed to load instructor preview chats.', type: 'error' });
+    }
+  };
+  const handleViewPreviewChatTechnicalDetails = async (chat: adminApi.InstructorPreviewChat) => {
+    if (!groupId || !chat.hasDebrief) return;
+    setPreviewTechnicalDetailsLoadingId(chat.chatId);
+    try {
+      const details = await debriefViewer.loadSubmissionDetails(chat.chatId);
+      if (details) setPreviewTechnicalDetails({ open: true, chat, details });
+    } finally {
+      setPreviewTechnicalDetailsLoadingId(null);
     }
   };
   const [removeInstructorConfirm, setRemoveInstructorConfirm] = useState<{ open: boolean; email: string; displayName: string }>({
@@ -1235,7 +1252,7 @@ function AdminSimulationGroupPage() {
           )}
 
           {activeSection === 'editPatient' && <EditPatientPanel patientEditor={patientEditor} profilePictures={profilePictures} onBack={handleBackFromEditPatient} labels={labels} groupId={groupId || ''} globalRubricQuestions={globalRubricQuestions} onSavePatient={handleSavePatientChanges} onSaveCaseQuestion={(pid, q) => instructorService.updateCaseSpecificQuestion(pid, q)} onDeleteCaseQuestion={(gid, pid, qid, groupQuestionId) => instructorService.deleteCaseSpecificQuestion(gid, pid, qid, groupQuestionId)} onCreatePatientDTP={handleCreatePatientDTP} onUpdatePatientDTP={handleUpdatePatientDTP} onDeletePatientDTP={handleDeletePatientDTP} patientDTPs={patientDTPs} groupDTPs={groupDTPs} onLoadPatientDTPs={handleLoadPatientDTPs} onCreatePatientRecommendation={handleCreatePatientRecommendation} onUpdatePatientRecommendation={handleUpdatePatientRecommendation} onDeletePatientRecommendation={handleDeletePatientRecommendation} patientRecommendations={patientRecommendations} groupRecommendations={groupRecommendations} onLoadPatientRecommendations={handleLoadPatientRecommendations} />}
-          {activeSection === 'viewStudent' && studentViewer.selectedStudentId && <StudentDetailsPanel studentDetails={studentViewer.studentDetails} studentDetailsLoading={studentViewer.studentDetailsLoading} studentPatientData={studentViewer.studentPatientData} expandedAttemptId={studentViewer.expandedAttemptId} onExpandAttempt={studentViewer.setExpandedAttemptId} selectedPatientFilter={studentViewer.selectedPatientFilter} onPatientFilterChange={studentViewer.setSelectedPatientFilter} onViewDebrief={debriefViewer.viewDebrief} isFetchingDebrief={debriefViewer.isFetchingDebrief} onDownloadPdf={async (attemptId) => { const el = debriefViewer.attemptPdfRefs.current[String(attemptId)]; if (el) await debriefViewer.downloadPdf(attemptId, el); }} isGeneratingPdf={debriefViewer.isGeneratingPdf} onBack={handleBackFromViewStudent} attemptPdfRefs={debriefViewer.attemptPdfRefs} labels={labels} />}
+          {activeSection === 'viewStudent' && studentViewer.selectedStudentId && <StudentDetailsPanel studentDetails={studentViewer.studentDetails} studentDetailsLoading={studentViewer.studentDetailsLoading} studentPatientData={studentViewer.studentPatientData} expandedAttemptId={studentViewer.expandedAttemptId} onExpandAttempt={studentViewer.setExpandedAttemptId} selectedPatientFilter={studentViewer.selectedPatientFilter} onPatientFilterChange={studentViewer.setSelectedPatientFilter} onViewDebrief={debriefViewer.viewDebrief} onLoadSubmissionDetails={debriefViewer.loadSubmissionDetails} isFetchingDebrief={debriefViewer.isFetchingDebrief} onDownloadPdf={async (attemptId) => { const el = debriefViewer.attemptPdfRefs.current[String(attemptId)]; if (el) await debriefViewer.downloadPdf(attemptId, el); }} isGeneratingPdf={debriefViewer.isGeneratingPdf} onBack={handleBackFromViewStudent} attemptPdfRefs={debriefViewer.attemptPdfRefs} labels={labels} />}
         </main>
       </div>
 
@@ -1289,24 +1306,47 @@ function AdminSimulationGroupPage() {
                     className="border rounded-lg overflow-hidden"
                     style={{ borderColor: UI_COLORS.border.default }}
                   >
-                    <AccordionTrigger
-                      className="px-4 py-3 hover:no-underline"
-                      style={{ backgroundColor: UI_COLORS.background.tableHeader, color: UI_COLORS.text.heading }}
-                    >
-                      <div className="flex items-center justify-between gap-4 text-left">
-                        <div>
-                          <p className="text-sm font-semibold">
-                            {chat.personaName}
-                          </p>
-                          <p className="text-xs" style={{ color: UI_COLORS.text.muted }}>
-                            {chat.startedAt ? new Date(chat.startedAt).toLocaleString() : 'Start time unavailable'}
-                          </p>
-                        </div>
-                        <span className="text-xs px-2 py-1 rounded-full" style={{ backgroundColor: '#EEF2FF', color: '#3730A3' }}>
-                          {chat.status}
-                        </span>
+                    <div className="flex w-full items-stretch">
+                      <div className="min-w-0 flex-1">
+                        <AccordionTrigger
+                          className="w-full px-4 py-3 hover:no-underline"
+                          style={{ backgroundColor: UI_COLORS.background.tableHeader, color: UI_COLORS.text.heading }}
+                        >
+                          <div className="flex items-center justify-between gap-4 text-left">
+                            <div>
+                              <p className="text-sm font-semibold">
+                                {chat.personaName}
+                              </p>
+                              <p className="text-xs" style={{ color: UI_COLORS.text.muted }}>
+                                {chat.startedAt ? new Date(chat.startedAt).toLocaleString() : 'Start time unavailable'}
+                              </p>
+                            </div>
+                            <span className="text-xs px-2 py-1 rounded-full" style={{ backgroundColor: '#EEF2FF', color: '#3730A3' }}>
+                              {chat.status}
+                            </span>
+                          </div>
+                        </AccordionTrigger>
                       </div>
-                    </AccordionTrigger>
+                      {chat.hasDebrief && (
+                        <div className="flex shrink-0 items-center px-3" style={{ backgroundColor: UI_COLORS.background.tableHeader }}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleViewPreviewChatTechnicalDetails(chat)}
+                            disabled={!!previewTechnicalDetailsLoadingId}
+                          >
+                            {previewTechnicalDetailsLoadingId === chat.chatId ? (
+                              <span className="flex items-center gap-2">
+                                <LoadingIndicator size="sm" />
+                                Loading...
+                              </span>
+                            ) : (
+                              'Technical Details'
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                     <AccordionContent className="px-4 pb-4" style={{ backgroundColor: UI_COLORS.background.white }}>
                       <div className="max-h-72 overflow-y-auto space-y-3">
                         {chat.messages.length === 0 ? (
@@ -1349,6 +1389,20 @@ function AdminSimulationGroupPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SubmissionDetailsDialog
+        open={previewTechnicalDetails.open}
+        onOpenChange={(open) => setPreviewTechnicalDetails((prev) => ({ ...prev, open }))}
+        details={previewTechnicalDetails.details}
+        dtpSubmissions={previewTechnicalDetails.chat?.dtpSubmission ?? null}
+        recommendationSubmissions={previewTechnicalDetails.chat?.recommendationSubmission ?? null}
+        patientName={previewTechnicalDetails.chat?.personaName || 'Patient'}
+        sessionName={
+          previewTechnicalDetails.chat?.startedAt
+            ? new Date(previewTechnicalDetails.chat.startedAt).toLocaleString()
+            : previewTechnicalDetails.chat?.chatName || 'Instructor preview'
+        }
+      />
 
       {/* Delete Patient Confirmation Dialog */}
       <Dialog open={deletePatientConfirm.open} onOpenChange={(open) => setDeletePatientConfirm(prev => ({ ...prev, open }))}>

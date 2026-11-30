@@ -5196,6 +5196,23 @@ paths:
                       type: string
                     personaName:
                       type: string
+                    hasDebrief:
+                      type: boolean
+                    dtpSubmission:
+                      type: array
+                      nullable: true
+                      items:
+                        type: string
+                    recommendationSubmission:
+                      type: array
+                      nullable: true
+                      items:
+                        type: object
+                        properties:
+                          recommendation:
+                            type: string
+                          rationale:
+                            type: string
                     messages:
                       type: array
                       items:

@@ -4,7 +4,13 @@ import { Button } from '@/components/ui/button';
 import UserAvatar from '@/components/UserAvatar';
 import LoadingIndicator from '@/components/LoadingIndicator';
 import { UI_COLORS, SIMULATION_GROUP_COLOR_PALETTE } from '@/lib/colors';
-import type { StudentDetails, StudentPatientData, OrganizationLabels } from '@/services/instructorService';
+import type {
+  InstructorSubmissionDetails,
+  OrganizationLabels,
+  StudentDetails,
+  StudentPatientData,
+} from '@/services/instructorService';
+import { SubmissionDetailsDialog } from '@/components/simulation-group/SubmissionDetailsDialog';
 
 export interface StudentDetailsPanelProps {
   studentDetails: StudentDetails | null;
@@ -15,6 +21,7 @@ export interface StudentDetailsPanelProps {
   selectedPatientFilter: string;
   onPatientFilterChange: (filter: string) => void;
   onViewDebrief: (attemptId: string) => void;
+  onLoadSubmissionDetails: (attemptId: string) => Promise<InstructorSubmissionDetails | null>;
   isFetchingDebrief: string | null;
   onDownloadPdf: (attemptId: string) => void;
   isGeneratingPdf: string | null;
@@ -33,6 +40,7 @@ export function StudentDetailsPanel({
   selectedPatientFilter,
   onPatientFilterChange,
   onViewDebrief,
+  onLoadSubmissionDetails,
   isFetchingDebrief,
   onDownloadPdf,
   isGeneratingPdf,
@@ -40,6 +48,26 @@ export function StudentDetailsPanel({
   attemptPdfRefs,
 }: StudentDetailsPanelProps) {
   const [showSubmissionsMap, setShowSubmissionsMap] = useState<Record<string, boolean>>({});
+  const [submissionDetailsDialogOpen, setSubmissionDetailsDialogOpen] = useState(false);
+  const [submissionDetails, setSubmissionDetails] = useState<InstructorSubmissionDetails | null>(null);
+  const [submissionDetailsLoadingId, setSubmissionDetailsLoadingId] = useState<string | null>(null);
+  const [submissionDetailsAttemptId, setSubmissionDetailsAttemptId] = useState<string | null>(null);
+  const [submissionDetailsSessionName, setSubmissionDetailsSessionName] = useState('');
+
+  const handleLoadSubmissionDetails = async (attemptId: string, sessionName: string) => {
+    setSubmissionDetailsLoadingId(attemptId);
+    try {
+      const details = await onLoadSubmissionDetails(attemptId);
+      if (details) {
+        setSubmissionDetails(details);
+        setSubmissionDetailsAttemptId(attemptId);
+        setSubmissionDetailsSessionName(sessionName);
+        setSubmissionDetailsDialogOpen(true);
+      }
+    } finally {
+      setSubmissionDetailsLoadingId(null);
+    }
+  };
 
   const handleDownloadNotesTxt = (attemptId: string) => {
     try {
@@ -410,32 +438,60 @@ export function StudentDetailsPanel({
                             Download Notes
                           </Button>
                           {attempt.completionStatus === 'Debrief Reached' && (
-                            <Button
-                              className="px-6 py-3 text-base font-medium transition-colors"
-                              style={{
-                                backgroundColor: UI_COLORS.button.secondary,
-                                color: UI_COLORS.button.text,
-                              }}
-                              onMouseEnter={(e) =>
-                                (e.currentTarget.style.backgroundColor =
-                                  UI_COLORS.button.secondaryHover)
-                              }
-                              onMouseLeave={(e) =>
-                                (e.currentTarget.style.backgroundColor =
-                                  UI_COLORS.button.secondary)
-                              }
-                              onClick={() => onViewDebrief(attempt.id)}
-                              disabled={!!isFetchingDebrief}
-                            >
-                              {isFetchingDebrief === attempt.id ? (
-                                <span className="flex items-center gap-2">
-                                  <LoadingIndicator size="sm" />
-                                  Loading...
-                                </span>
-                              ) : (
-                                'View AI Debrief'
-                              )}
-                            </Button>
+                            <>
+                              <Button
+                                className="px-6 py-3 text-base font-medium transition-colors"
+                                style={{
+                                  backgroundColor: UI_COLORS.button.secondary,
+                                  color: UI_COLORS.button.text,
+                                }}
+                                onMouseEnter={(e) =>
+                                  (e.currentTarget.style.backgroundColor =
+                                    UI_COLORS.button.secondaryHover)
+                                }
+                                onMouseLeave={(e) =>
+                                  (e.currentTarget.style.backgroundColor =
+                                    UI_COLORS.button.secondary)
+                                }
+                                onClick={() => onViewDebrief(attempt.id)}
+                                disabled={!!isFetchingDebrief}
+                              >
+                                {isFetchingDebrief === attempt.id ? (
+                                  <span className="flex items-center gap-2">
+                                    <LoadingIndicator size="sm" />
+                                    Loading...
+                                  </span>
+                                ) : (
+                                  'View AI Debrief'
+                                )}
+                              </Button>
+                              <Button
+                                className="px-6 py-3 text-base font-medium transition-colors"
+                                style={{
+                                  backgroundColor: UI_COLORS.button.secondary,
+                                  color: UI_COLORS.button.text,
+                                }}
+                                onMouseEnter={(e) =>
+                                  (e.currentTarget.style.backgroundColor =
+                                    UI_COLORS.button.secondaryHover)
+                                }
+                                onMouseLeave={(e) =>
+                                  (e.currentTarget.style.backgroundColor =
+                                    UI_COLORS.button.secondary)
+                                }
+                                onClick={() => handleLoadSubmissionDetails(attempt.id, attempt.date)}
+                                disabled={!!submissionDetailsLoadingId}
+                              >
+                                {submissionDetailsLoadingId === attempt.id ? (
+                                  <span className="flex items-center gap-2">
+                                    <LoadingIndicator size="sm" />
+                                    Loading...
+                                  </span>
+                                ) : (
+                                  'Technical Details'
+                                )}
+                              </Button>
+                            </>
                           )}
                           <Button
                             className="px-6 py-3 text-base font-medium transition-colors"
@@ -531,6 +587,15 @@ export function StudentDetailsPanel({
           </div>
         </div>
       </div>
+      <SubmissionDetailsDialog
+        open={submissionDetailsDialogOpen}
+        onOpenChange={setSubmissionDetailsDialogOpen}
+        details={submissionDetails}
+        dtpSubmissions={submissionDetailsAttemptId ? studentPatientData?.dtpSubmissions[submissionDetailsAttemptId] ?? null : null}
+        recommendationSubmissions={submissionDetailsAttemptId ? studentPatientData?.recommendationSubmissions[submissionDetailsAttemptId] ?? null : null}
+        patientName={selectedPatientFilter || 'Patient'}
+        sessionName={submissionDetailsSessionName}
+      />
     </div>
   );
 }

@@ -49,6 +49,9 @@ export interface InstructorPreviewChat {
   notes: string | null;
   personaId: string;
   personaName: string;
+  hasDebrief: boolean;
+  dtpSubmission: string[] | null;
+  recommendationSubmission: { recommendation: string; rationale: string }[] | null;
   messages: InstructorPreviewChatMessage[];
 }
 

@@ -359,6 +359,13 @@ exports.handler = async (event, context) => {
             const chats = await sqlConnectionTableCreator`
               SELECT c.chat_id, c.chat_name, c.started_at, c.last_accessed,
                      c.ended_at, c.status, c.notes,
+                     c.dtp_submission, c.recommendation_submission,
+                     EXISTS (
+                       SELECT 1
+                       FROM "debriefs" d
+                       WHERE d.chat_id = c.chat_id
+                         AND d.generated_text IS NOT NULL
+                     ) AS has_debrief,
                      p.persona_id, p.persona_name
               FROM "chats" c
               JOIN "student_interactions" si
@@ -392,6 +399,11 @@ exports.handler = async (event, context) => {
                 notes: chat.notes,
                 personaId: chat.persona_id,
                 personaName: chat.persona_name,
+                hasDebrief: chat.has_debrief,
+                dtpSubmission: Array.isArray(chat.dtp_submission) ? chat.dtp_submission : null,
+                recommendationSubmission: Array.isArray(chat.recommendation_submission)
+                  ? chat.recommendation_submission
+                  : null,
                 messages: messages.map((message) => ({
                   messageId: message.message_id,
                   senderType: message.sender_type,
