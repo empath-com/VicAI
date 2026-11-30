@@ -51,3 +51,6 @@ cdk/.env.*
 # Secrets / keys
 *.pem
 *.key
+
+# Local planning document
+/MERGE_PROPOSAL.md

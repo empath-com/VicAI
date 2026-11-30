@@ -6,7 +6,7 @@ For EC history, use `git log 9dde047 -- <path inside EC>`: `git log --follow -- 
 
 ## Operating rules
 
-- Never deploy from an agent, including through a wrapper, CI trigger or release script. The owner runs deployments. For Phase 0, do not call AWS, including for CDK lookups or a diff.
+- Never deploy from an agent, including through a wrapper, CI trigger or release script. The owner runs deployments. Exception, granted by the owner 2026-11-30 "for now": VicAI **staging** only, profile `vicai-stg`, with `--no-frontend`, including its one-time account setup. Never production, Empath or GENRx accounts, and never a destroy. Ask again if the scope is unclear. For Phase 0, do not call AWS, including for CDK lookups or a diff.
 - Keep account IDs, VPC IDs, credentials and other private deployment values out of this public tree. Ask the owner privately for missing inputs.
 - Work on `main` for this merge; do not create a merge branch. Respect file ownership in the shared worktree. `legacy/ec/` is read-only reference until Phase 8; do not format, fix or test the imported copy.
 - Preserve request shapes, role/ownership checks, schema names, voice events and CDK logical IDs. Escalate possible resource replacement or data-handling changes to the owner rather than testing against a live stack.

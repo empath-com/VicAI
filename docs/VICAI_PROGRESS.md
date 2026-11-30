@@ -1,6 +1,6 @@
 # VicAI merge progress
 
-Baseline: GENRx2 on `main`. [MERGE_PROPOSAL.md](../MERGE_PROPOSAL.md) defines the merge phases; the decisions below supersede its branch and VicAI network instructions. **Deployable is an acceptance goal, not a deployment result.**
+Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in the repository) defines the merge phases; the decisions below supersede its branch and VicAI network instructions. **Deployable is an acceptance goal, not a deployment result.**
 
 ## Status at a glance - 2026-11-30
 
@@ -49,6 +49,7 @@ Baseline: GENRx2 on `main`. [MERGE_PROPOSAL.md](../MERGE_PROPOSAL.md) defines th
 | 2026-11-30 | VicAI follows EC's **current** network, not the proposal's CloudFront `VpcOrigin` socket target. | Use the existing VPC and `{prefix}-front-*` / `{prefix}-back-*` private subnets. Traffic reaches the private ALB via the NLB; `wss` TLS terminates externally. This does not retire other uses of CloudFront or authorize changes to deployed GENRx2 origins. |
 | 2026-11-30 | Pull forward only Phase 1 items needed for a single-command deployment. | Gate VicAI-specific infrastructure behind explicit CDK context keys; keep defaults compatible. Do not mark the construct split or Phase 1 accepted on this basis. |
 | 2026-11-30 | Select VicAI deployment settings by AWS profile using dotenv. | Keep per-account files private; require an explicit profile or env file, and verify the caller's account before any AWS-backed command. |
+| 2026-11-30 | Owner permits agent deploys to VicAI staging "for now", without the frontend. Target repository is `empath-com/VicAI`. | Exception recorded in AGENTS.md; production, Empath and GENRx remain off limits. |
 | 2026-11-30 | Preserve the imported source and working voice configuration. | `legacy/ec/` is reference-only until Phase 8. Removal of TURN/WebRTC needs a Phase 5 decision; removal of AgentCore additionally needs a replacement that passes parity. |
 | 2026-11-30 | Prefer opt-in CDK management of the VicAI AgentCore voice runtime; keep the manual fallback. | `ENABLE_VOICE_AGENT=true` uses asset images and Empath backend subnets without an SSM ARN. The Canada Central AZ ID list still needs owner confirmation. |
 
