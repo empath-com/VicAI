@@ -29,6 +29,27 @@ export interface AdminInstructor {
   user_email: string;
   first_name: string;
   last_name: string;
+  preview_chat_count?: number;
+}
+
+export interface InstructorPreviewChatMessage {
+  messageId: string;
+  senderType: 'student' | 'ai' | 'system';
+  messageContent: string;
+  sentAt: string;
+}
+
+export interface InstructorPreviewChat {
+  chatId: string;
+  chatName: string;
+  startedAt: string;
+  lastAccessed: string;
+  endedAt: string | null;
+  status: string;
+  notes: string | null;
+  personaId: string;
+  personaName: string;
+  messages: InstructorPreviewChatMessage[];
 }
 
 export interface RegisteredUser {
@@ -102,6 +123,15 @@ export async function getSimulationGroup(groupId: string, organizationId?: strin
 export async function getGroupInstructors(simulationGroupId: string): Promise<AdminInstructor[]> {
   return apiClient.request<AdminInstructor[]>(
     `admin/groupInstructors?simulation_group_id=${encodeURIComponent(simulationGroupId)}`
+  );
+}
+
+export async function getInstructorPreviewChats(
+  simulationGroupId: string,
+  instructorId: string,
+): Promise<InstructorPreviewChat[]> {
+  return apiClient.request<InstructorPreviewChat[]>(
+    `admin/instructorPreviewChats?simulation_group_id=${encodeURIComponent(simulationGroupId)}&instructor_id=${encodeURIComponent(instructorId)}`
   );
 }
 

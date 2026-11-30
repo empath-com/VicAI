@@ -322,9 +322,20 @@ exports.handler = async (event, context) => {
 
           // SQL query to fetch all instructors for a given group
           const instructors = await sqlConnectionTableCreator`
-              SELECT u.user_email, u.first_name, u.last_name
+              SELECT u.user_id, u.user_email, u.first_name, u.last_name,
+                     COALESCE(preview_counts.preview_chat_count, 0)::int AS preview_chat_count
               FROM "enrollments" e
               JOIN "users" u ON e.user_id = u.user_id
+              LEFT JOIN (
+                SELECT e2.user_id,
+                       COUNT(c.chat_id)::int AS preview_chat_count
+                FROM "enrollments" e2
+                JOIN "student_interactions" si ON si.enrollment_id = e2.enrollment_id
+                JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id
+                WHERE e2.simulation_group_id = ${simulation_group_id}
+                  AND e2.enrollment_type IN ('instructor', 'preview')
+                GROUP BY e2.user_id
+              ) preview_counts ON preview_counts.user_id = u.user_id
               WHERE e.simulation_group_id = ${simulation_group_id} AND e.enrollment_type = 'instructor';
             `;
 
@@ -333,6 +344,78 @@ exports.handler = async (event, context) => {
           response.statusCode = 400;
           response.body = JSON.stringify({
             error: "simulation_group_id is required",
+          });
+        }
+        break;
+      case "GET /admin/instructorPreviewChats":
+        if (
+          event.queryStringParameters != null &&
+          event.queryStringParameters.simulation_group_id &&
+          event.queryStringParameters.instructor_id
+        ) {
+          const { simulation_group_id, instructor_id } = event.queryStringParameters;
+
+          try {
+            const chats = await sqlConnectionTableCreator`
+              SELECT c.chat_id, c.chat_name, c.started_at, c.last_accessed,
+                     c.ended_at, c.status, c.notes,
+                     p.persona_id, p.persona_name
+              FROM "chats" c
+              JOIN "student_interactions" si
+                ON si.student_interaction_id = c.student_interaction_id
+              JOIN "enrollments" e
+                ON e.enrollment_id = si.enrollment_id
+              JOIN "personas" p
+                ON p.persona_id = si.persona_id
+              WHERE e.simulation_group_id = ${simulation_group_id}
+                AND e.user_id = ${instructor_id}::uuid
+                AND e.enrollment_type IN ('instructor', 'preview')
+              ORDER BY c.started_at DESC NULLS LAST, c.chat_id;
+            `;
+
+            const result = [];
+            for (const chat of chats) {
+              const messages = await sqlConnectionTableCreator`
+                SELECT message_id, sender_type, message_content, sent_at
+                FROM "messages"
+                WHERE chat_id = ${chat.chat_id}
+                ORDER BY sent_at ASC;
+              `;
+
+              result.push({
+                chatId: chat.chat_id,
+                chatName: chat.chat_name,
+                startedAt: chat.started_at,
+                lastAccessed: chat.last_accessed,
+                endedAt: chat.ended_at,
+                status: chat.status,
+                notes: chat.notes,
+                personaId: chat.persona_id,
+                personaName: chat.persona_name,
+                messages: messages.map((message) => ({
+                  messageId: message.message_id,
+                  senderType: message.sender_type,
+                  messageContent: message.message_content,
+                  sentAt: message.sent_at,
+                })),
+              });
+            }
+
+            response.body = JSON.stringify(result);
+          } catch (err) {
+            logger.error("Failed to fetch instructor preview chats", {
+              error: err.message,
+              stack: err.stack,
+              simulation_group_id,
+              instructor_id,
+            });
+            response.statusCode = 500;
+            response.body = JSON.stringify({ error: "Failed to fetch preview chats" });
+          }
+        } else {
+          response.statusCode = 400;
+          response.body = JSON.stringify({
+            error: "simulation_group_id and instructor_id are required",
           });
         }
         break;
