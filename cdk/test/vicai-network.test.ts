@@ -28,6 +28,12 @@ test("Empath imports tagged subnets and adds only interface endpoints and bastio
     template.resourceCountIs(`AWS::EC2::${resource}`, 0);
   }
   template.resourceCountIs("AWS::EC2::FlowLog", 1);
+  const flowLogParts = Object.entries(template.toJSON().Resources as Record<string, any>)
+    .filter(([logicalId]) => logicalId.includes("vpcFlowLog"));
+  expect(flowLogParts.map(([, { Type }]) => Type).sort()).toEqual([
+    "AWS::EC2::FlowLog", "AWS::IAM::Policy", "AWS::IAM::Role", "AWS::Logs::LogGroup",
+  ]);
+  for (const [, part] of flowLogParts) expect(part.DeletionPolicy).toBe("Retain");
   template.resourceCountIs("AWS::EC2::VPCEndpoint", 3);
   for (const service of ["ssm", "secretsmanager", "cognito-idp"]) {
     template.hasResourceProperties("AWS::EC2::VPCEndpoint", {

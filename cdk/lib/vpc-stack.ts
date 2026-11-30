@@ -1,4 +1,4 @@
-import { Fn, Stack, StackProps, Tags } from "aws-cdk-lib";
+import { CfnResource, Fn, RemovalPolicy, Stack, StackProps, Tags } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as events from "aws-cdk-lib/aws-events";
@@ -114,7 +114,12 @@ export class VpcStack extends Stack {
           service: new ec2.InterfaceVpcEndpointService(`com.amazonaws.${this.region}.cognito-idp`, 443),
         });
       }
-      this.vpc.addFlowLog(`${id}-vpcFlowLog`);
+      // The hosting organization denies flow log deletion, which would strand a rollback.
+      // Retain the log together with the role, policy and group it needs to keep delivering.
+      const flowLog = this.vpc.addFlowLog(`${id}-vpcFlowLog`);
+      for (const child of flowLog.node.findAll()) {
+        if (CfnResource.isCfnResource(child)) child.applyRemovalPolicy(RemovalPolicy.RETAIN);
+      }
 
       if (getBooleanContext(this.node, "enableBastion", true)) {
         const bastionSg = new ec2.SecurityGroup(this, `${id}-BastionSg`, {
