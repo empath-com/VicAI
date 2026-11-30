@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { contextArgs, isMutating, listEnvFiles, loadConfig, parseArgs } from "./config.mjs";
@@ -109,6 +109,15 @@ export async function main(argv, deps = {}) {
       log("Verified the configured AWS account.");
       runLocalEnv({ run, env, config, args, cdkDir, log, io: deps.localEnvFs });
       return 0;
+    }
+    // The AWS CLI prefers a profile's SSO sign-in, but CDK prefers static keys stored under the same
+    // name. Hide the shared credentials file so CDK uses the sign-in that was verified.
+    if (!ci) {
+      const sso = run("aws", ["configure", "get", "sso_account_id", "--profile", config.profile], { env });
+      if (sso.status === 0 && sso.stdout?.trim()) {
+        env.AWS_SHARED_CREDENTIALS_FILE = devNull;
+        assertAccount(getIdentity({ run, env, config, ci }), config);
+      }
     }
     log(`Verified AWS account ${identity.account} (${config.region}).`);
 

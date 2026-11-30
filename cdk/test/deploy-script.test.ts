@@ -63,7 +63,10 @@ const mainScenario = `
     rmdirSync: (dir) => removedTempDirs.push(dir),
   };
   const run = (cmd, args, opts) => {
-    const call = { cmd, args, env: opts.env, cwd: opts.cwd };
+    if (cmd === "aws" && args[0] === "configure") {
+      return input.sso ? { status: 0, stdout: input.callerAccount } : { status: 1, stdout: "" };
+    }
+    const call = { cmd, args, env: { ...opts.env }, cwd: opts.cwd };
     calls.push(call);
     const filter = (name) => args.find((arg) => arg.startsWith(name))?.slice(name.length);
     let response = {};
@@ -395,6 +398,18 @@ describe("deploy script safety", () => {
     expect(calls[0].env.AWS_CONFIG_FILE).toBe(devNull);
     expect(calls[0].env.AWS_SHARED_CREDENTIALS_FILE).toBe(devNull);
     expect(calls[0].env.AWS_EC2_METADATA_DISABLED).toBe("true");
+  });
+
+  it.each([true, false])("hides stale static keys from CDK only for SSO profiles (sso=%s)", (sso) => {
+    const { code, calls, devNull } = runScenario(mainScenario, {
+      argv: ["diff", "--profile", profile], text: baseEnvFile, env: {}, callerAccount: account, sso,
+    });
+    expect(code).toBe(0);
+    const cdk = calls.find(({ cmd }: any) => cmd === "node");
+    const identities = calls.filter(({ args }: any) => args[0] === "sts");
+    expect(cdk.env.AWS_SHARED_CREDENTIALS_FILE).toBe(sso ? devNull : undefined);
+    expect(identities).toHaveLength(sso ? 2 : 1);
+    expect(identities.at(-1).env.AWS_SHARED_CREDENTIALS_FILE).toBe(cdk.env.AWS_SHARED_CREDENTIALS_FILE);
   });
 
   it.each([
