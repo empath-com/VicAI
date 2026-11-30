@@ -1,17 +1,20 @@
-import { Stack, StackProps, CfnOutput, Duration } from "aws-cdk-lib";
+import { Stack, StackProps, CfnOutput, Duration, Fn } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as elbv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
+import * as elbv2targets from "aws-cdk-lib/aws-elasticloadbalancingv2-targets";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as ecr from "aws-cdk-lib/aws-ecr";
+import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 import * as ssm from "aws-cdk-lib/aws-ssm";
 import { VpcStack } from "./vpc-stack";
 import { DatabaseStack } from "./database-stack";
 import { TurnServerStack } from "./turn-server-stack";
+import { getBooleanContext, getEmpathSocketUrl } from "./context-helpers";
 
 /** SSM parameter name where the socket URL is published for other stacks to read. */
 export const getSocketUrlSsmParam = (stackPrefix: string) => `/${stackPrefix}/socket-url`;
@@ -25,12 +28,12 @@ export class EcsSocketStack extends Stack {
     vpcStack: VpcStack,
     db: DatabaseStack,
     apiServiceStack: any,
-    socketServerRepo: ecr.IRepository,
+    socketServerRepo: ecr.IRepository | undefined,
     turnServerStack: TurnServerStack,
     voiceAgentEndpoint: string | undefined,
     stackPrefix: string,
     dynamoTableName: string,
-    cloudFrontWafArn: string,
+    cloudFrontWafArn: string | undefined,
     props?: StackProps
   ) {
     super(scope, id, props);
@@ -40,6 +43,15 @@ export class EcsSocketStack extends Stack {
       ssm.StringParameter.valueForStringParameter(this, `/${stackPrefix}/voiceAgentArn`);
 
     const vpc = vpcStack.vpc;
+    const frontSubnets = vpcStack.frontPrivateSubnets;
+    const empathSocketUrl = frontSubnets ? getEmpathSocketUrl(this.node) : undefined;
+    const socketSubnets: ec2.SubnetSelection = frontSubnets
+      ? { subnets: frontSubnets }
+      : { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
+    const useAssets = this.node.tryGetContext("imageSource") === "asset";
+    if (!useAssets && !socketServerRepo) {
+      throw new Error('EcsSocketStack requires a socket server ECR repository unless "imageSource" is "asset".');
+    }
 
     // 1) ECS cluster
     const cluster = new ecs.Cluster(this, "SocketCluster", { vpc });
@@ -153,24 +165,52 @@ export class EcsSocketStack extends Stack {
       executionRole: taskRole, // ← should be a separate, minimal execution role
     });
 
-    // 3) Network Load Balancer on TCP 80 (created before container so SELF_URL can reference it)
-    // CloudFront VPC Origin requires the NLB to have a security group.
-    const nlbSg = new ec2.SecurityGroup(this, "SocketNLBSG", {
+    const alb = frontSubnets ? new elbv2.ApplicationLoadBalancer(this, "SocketALB", {
       vpc,
-      allowAllOutbound: true,
-    });
-    nlbSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "CloudFront VPC Origin inbound");
+      internetFacing: false,
+      vpcSubnets: socketSubnets,
+      idleTimeout: Duration.seconds(600),
+    }) : undefined;
+    if (alb) {
+      const albSg = alb.connections.securityGroups[0];
+      const albIngressCidr = this.node.tryGetContext("albIngressCidr") ?? "10.0.0.0/8";
+      albSg.addIngressRule(ec2.Peer.ipv4(albIngressCidr), ec2.Port.tcp(80), "Allow HTTP from the external TLS network");
+      if (albIngressCidr !== vpcStack.vpcCidrString) {
+        albSg.addIngressRule(ec2.Peer.ipv4(vpcStack.vpcCidrString), ec2.Port.tcp(80), "Allow HTTP from the VPC");
+      }
+    }
+
+    // CloudFront VPC Origin requires a security group; the Empath NLB uses the
+    // downstream ALB's ingress rules, including for preserved client IPs.
+    let nlbSg: ec2.SecurityGroup | undefined;
+    if (!alb) {
+      nlbSg = new ec2.SecurityGroup(this, "SocketNLBSG", {
+        vpc,
+        allowAllOutbound: true,
+      });
+      nlbSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "CloudFront VPC Origin inbound");
+    }
 
     const nlb = new elbv2.NetworkLoadBalancer(this, "SocketNLBInternal", {
       vpc,
       internetFacing: false,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-      securityGroups: [nlbSg],
+      vpcSubnets: socketSubnets,
+      securityGroups: nlbSg ? [nlbSg] : undefined,
     });
+
+    if (useAssets) {
+      const voiceAgentImage = new ecrAssets.DockerImageAsset(this, "VoiceAgentImage", {
+        directory: "voice-agent",
+        platform: ecrAssets.Platform.LINUX_ARM64,
+      });
+      new CfnOutput(this, "VoiceAgentImageUri", { value: voiceAgentImage.imageUri });
+    }
 
     // 4) Container listening on port 80
     taskDef.addContainer("SocketContainer", {
-      image: ecs.ContainerImage.fromEcrRepository(socketServerRepo, "latest"),
+      image: useAssets
+        ? ecs.ContainerImage.fromAsset("socket-server", { platform: ecrAssets.Platform.LINUX_AMD64 })
+        : ecs.ContainerImage.fromEcrRepository(socketServerRepo!, "latest"),
       portMappings: [{ containerPort: 80 }],
       logging: ecs.LogDrivers.awsLogs({
         streamPrefix: "Socket",
@@ -178,7 +218,7 @@ export class EcsSocketStack extends Stack {
       }),
       environment: {
         NODE_ENV: "production",
-        SELF_URL: `http://${nlb.loadBalancerDnsName}`,
+        SELF_URL: `http://${(alb ?? nlb).loadBalancerDnsName}`,
         SM_DB_CREDENTIALS: db.secretPathUser.secretName,
         SM_COGNITO_CREDENTIALS: apiServiceStack.secret.secretName,
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
@@ -208,6 +248,7 @@ export class EcsSocketStack extends Stack {
       description: "Security group for ECS socket service",
       allowAllOutbound: true,
     });
+    // Keep the ingress rule in this stack so Database never depends on Socket.
     const importedDbSg = ec2.SecurityGroup.fromSecurityGroupId(
       this,
       `${id}-imported-db-sg`,
@@ -223,10 +264,44 @@ export class EcsSocketStack extends Stack {
       cluster,
       taskDefinition: taskDef,
       desiredCount: 1, // Single task — textStreamSockets map is in-memory, requires all traffic on one container
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      vpcSubnets: socketSubnets,
       securityGroups: [socketServiceSg],
       circuitBreaker: { enable: true, rollback: true },
     });
+
+    if (alb && frontSubnets && empathSocketUrl) {
+      const httpListener = alb.addListener("HttpListener", {
+        port: 80,
+        protocol: elbv2.ApplicationProtocol.HTTP,
+        open: false,
+      });
+      // Adding the ECS target also grants the ALB's security group access to the service.
+      httpListener.addTargets("AlbEcsTargets", {
+        port: 80,
+        targets: [service],
+        healthCheck: { path: "/health" },
+      });
+      const tcpListener = nlb.addListener("TcpListener", {
+        port: 80,
+        protocol: elbv2.Protocol.TCP,
+        tcpIdleTimeout: Duration.seconds(600),
+      });
+      tcpListener.addTargets("NlbAlbTarget", {
+        port: 80,
+        targets: [new elbv2targets.AlbListenerTarget(httpListener)],
+        healthCheck: { protocol: elbv2.Protocol.HTTP, path: "/health" },
+      });
+
+      new CfnOutput(this, "ApplicationLoadBalancerDnsName", { value: alb.loadBalancerDnsName });
+      new CfnOutput(this, "ApplicationLoadBalancerArn", { value: alb.loadBalancerArn });
+      new CfnOutput(this, "NetworkLoadBalancerDnsName", { value: nlb.loadBalancerDnsName });
+      new CfnOutput(this, "NetworkLoadBalancerArn", { value: nlb.loadBalancerArn });
+      new CfnOutput(this, "FrontSubnetIds", { value: Fn.join(",", frontSubnets.map((subnet) => subnet.subnetId)) });
+
+      this.socketUrl = empathSocketUrl;
+      this.publishSocketUrl(stackPrefix, "WebSocket server URL with external TLS termination");
+      return;
+    }
 
     // 5.1) Allow the internal NLB to reach the service on port 80 (VPC traffic only)
     service.connections.allowFrom(
@@ -272,23 +347,12 @@ export class EcsSocketStack extends Stack {
         originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       },
-      webAclId: cloudFrontWafArn,
+      webAclId: getBooleanContext(this.node, "enableCloudFrontWaf", true) ? cloudFrontWafArn : undefined,
     });
 
     // 8) Output CloudFront URL
     this.socketUrl = `wss://${distro.domainName}`;
-
-    // Publish to SSM so other stacks can read without a cross-stack export dependency.
-    new ssm.StringParameter(this, "SocketUrlParam", {
-      parameterName: getSocketUrlSsmParam(stackPrefix),
-      stringValue: this.socketUrl,
-      description: "WebSocket server URL via CloudFront + NLB",
-    });
-
-    new CfnOutput(this, "SocketUrl", {
-      value: this.socketUrl,
-      description: "WebSocket server URL via CloudFront + NLB",
-    });
+    this.publishSocketUrl(stackPrefix, "WebSocket server URL via CloudFront + NLB");
 
     // TEMPORARY: Keep the old cross-stack export alive until Amplify's deployed
     // template no longer references it. After a successful --all deploy, remove this.
@@ -296,6 +360,19 @@ export class EcsSocketStack extends Stack {
       value: distro.domainName,
       exportName: `${Stack.of(this).stackName}:ExportsOutputFnGetAttSocketDistro6CB9A510DomainName3741F4F7`,
     });
-    
+  }
+
+  private publishSocketUrl(stackPrefix: string, description: string) {
+    // Publish to SSM so other stacks can read without a cross-stack export dependency.
+    new ssm.StringParameter(this, "SocketUrlParam", {
+      parameterName: getSocketUrlSsmParam(stackPrefix),
+      stringValue: this.socketUrl,
+      description,
+    });
+
+    new CfnOutput(this, "SocketUrl", {
+      value: this.socketUrl,
+      description,
+    });
   }
 }

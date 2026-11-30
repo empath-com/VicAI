@@ -1,0 +1,101 @@
+name: Deploy VicAI
+
+# Manual only. A human triggers this; it never runs on push or schedule.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-vicai
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: cdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: cdk/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # Configure required reviewers on this environment.
+    environment: vicai
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: cdk/package-lock.json
+
+      # The socket server and lambdas build natively (amd64); the voice agent is arm64.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Install
+        working-directory: cdk
+        run: npm ci
+
+      - name: Write deploy env file and verify target
+        working-directory: cdk
+        env:
+          VICAI_DEPLOY_ENV: ${{ secrets.VICAI_DEPLOY_ENV }}
+          VICAI_DEPLOY_ACCOUNT_ID: ${{ secrets.VICAI_DEPLOY_ACCOUNT_ID }}
+        run: |
+          umask 077
+          export VICAI_ENV_FILE="$RUNNER_TEMP/vicai-deploy.env"
+          printf '%s\n' "$VICAI_DEPLOY_ENV" > "$VICAI_ENV_FILE"
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import { loadConfig } from "./scripts/lib/config.mjs";
+            const config = loadConfig(process.cwd(), { envFile: process.env.VICAI_ENV_FILE, ci: true });
+            console.log(`::add-mask::${config.account}`);
+            if (config.context.existingVpcId) console.log(`::add-mask::${config.context.existingVpcId}`);
+            if (config.account !== process.env.VICAI_DEPLOY_ACCOUNT_ID) {
+              throw new Error("Deploy account does not match VICAI_DEPLOY_ACCOUNT_ID.");
+            }
+            appendFileSync(process.env.GITHUB_ENV, `AWS_REGION=${config.region}\n`);
+          '
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.VICAI_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.VICAI_DEPLOY_ACCOUNT_ID }}
+          role-duration-seconds: 10800
+          mask-aws-account-id: true
+
+      - name: Deploy
+        working-directory: cdk
+        run: node scripts/deploy.mjs deploy --env-file "$RUNNER_TEMP/vicai-deploy.env" --ci
+
+      - name: Remove deploy env file
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/vicai-deploy.env"

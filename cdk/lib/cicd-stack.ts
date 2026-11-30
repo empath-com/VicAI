@@ -5,6 +5,7 @@ import * as codebuild from "aws-cdk-lib/aws-codebuild";
 import * as codepipeline from "aws-cdk-lib/aws-codepipeline";
 import * as codepipeline_actions from "aws-cdk-lib/aws-codepipeline-actions";
 import * as iam from "aws-cdk-lib/aws-iam";
+import * as codeconnections from "aws-cdk-lib/aws-codeconnections";
 
 interface LambdaConfig {
   name: string;           // Module name (e.g., "textGeneration")
@@ -29,6 +30,14 @@ export class CICDStack extends cdk.Stack {
     super(scope, id, props);
 
     const envName = props.environmentName ?? "dev";
+    const useCodeConnections =
+      this.node.tryGetContext("cicdSource") === "codeconnections";
+    // With codeconnections an unchanged module is skipped successfully (SKIP_BUILD=1)
+    // instead of failing the pipeline; the legacy PAT source keeps its exit-1 behaviour.
+    const skipWhenUnchanged = (commands: string[]): string[] =>
+      useCodeConnections
+        ? commands.map((c) => `[ "$SKIP_BUILD" = "1" ] || ${c}`)
+        : commands;
 
     // Create a common role for all CodeBuild projects
     const codeBuildRole = new iam.Role(this, "DockerBuildRole", {
@@ -118,27 +127,59 @@ export class CICDStack extends cdk.Stack {
     // --- End CodeStar Connections ---
 
     // TEMPORARY: GitHub PAT-based source action
-    const githubToken = cdk.SecretValue.secretsManager(
-      "github-personal-access-token",
-      { jsonField: "my-github-token" }
-    );
+    this.connectionArn = ""; // Placeholder — set when cicdSource=codeconnections
 
-    this.connectionArn = ""; // Placeholder — will be set when switching back to CodeStar Connections
+    if (useCodeConnections) {
+      // Connection names are limited to 32 characters. Authorize it once in the AWS Console after deploy.
+      const githubConnection = new codeconnections.CfnConnection(
+        this,
+        "GitHubConnection",
+        {
+          connectionName: `${id.substring(0, 20)}-github-conn`,
+          providerType: "GitHub",
+        }
+      );
+      this.connectionArn = githubConnection.attrConnectionArn;
+      new cdk.CfnOutput(this, "GitHubConnectionArn", {
+        value: githubConnection.attrConnectionArn,
+        description:
+          "ARN of the GitHub connection. After deployment, authorize this connection in the AWS Console.",
+      });
+      pipeline.addStage({
+        stageName: "Source",
+        actions: [
+          new codepipeline_actions.CodeStarConnectionsSourceAction({
+            actionName: "GitHub",
+            owner: username,
+            repo: props.githubRepo,
+            branch: props.githubBranch ?? "main",
+            connectionArn: githubConnection.attrConnectionArn,
+            output: sourceOutput,
+            triggerOnPush: true,
+          }),
+        ],
+      });
+    } else {
+      const githubToken = cdk.SecretValue.secretsManager(
+        "github-personal-access-token",
+        { jsonField: "my-github-token" }
+      );
 
-    pipeline.addStage({
-      stageName: "Source",
-      actions: [
-        new codepipeline_actions.GitHubSourceAction({
-          actionName: "GitHub",
-          owner: username,
-          repo: props.githubRepo,
-          branch: props.githubBranch ?? "main",
-          oauthToken: githubToken,
-          output: sourceOutput,
-          trigger: codepipeline_actions.GitHubTrigger.WEBHOOK,
-        }),
-      ],
-    });
+      pipeline.addStage({
+        stageName: "Source",
+        actions: [
+          new codepipeline_actions.GitHubSourceAction({
+            actionName: "GitHub",
+            owner: username,
+            repo: props.githubRepo,
+            branch: props.githubBranch ?? "main",
+            oauthToken: githubToken,
+            output: sourceOutput,
+            trigger: codepipeline_actions.GitHubTrigger.WEBHOOK,
+          }),
+        ],
+      });
+    }
 
     // Create build actions for each Lambda function
     const buildActions: codepipeline_actions.CodeBuildAction[] = [];
@@ -212,19 +253,60 @@ export class CICDStack extends cdk.Stack {
                   "IMAGE_TAG=${MODULE_NAME}-${ENVIRONMENT}-${COMMIT_HASH}",
                   "export DOCKER_HOST=unix:///var/run/docker.sock",
                   "chmod +x $CODEBUILD_SRC_DIR/cdk/scripts/check_and_build.sh",
-                  '$CODEBUILD_SRC_DIR/cdk/scripts/check_and_build.sh || { echo "Skipping build due to no changes"; exit 1; }',
+                  ...(useCodeConnections
+                    ? [
+                        "SKIP_BUILD=0",
+                        `"$CODEBUILD_SRC_DIR/cdk/scripts/check_and_build.sh" || {
+                          rc=$?
+                          if [ "$rc" -ne 1 ]; then
+                            echo "check_and_build.sh failed (exit $rc)"
+                            exit "$rc"
+                          fi
+                          echo "Skipping build due to no changes"
+                          SKIP_BUILD=1
+                        }`,
+                      ]
+                    : [
+                        '$CODEBUILD_SRC_DIR/cdk/scripts/check_and_build.sh || { echo "Skipping build due to no changes"; exit 1; }',
+                      ]),
                 ],
               },
               build: {
-                commands: [
+                commands: skipWhenUnchanged([
                   'echo "Building Docker image..."',
                   `docker build --build-arg REGISTRY=public.ecr.aws/docker/library/ -t $REPOSITORY_URI:$IMAGE_TAG $CODEBUILD_SRC_DIR/${lambdaConfig.sourceDir} -f $CODEBUILD_SRC_DIR/${lambdaConfig.sourceDir}/Dockerfile`,
-                ],
+                ]),
               },
               post_build: {
-                commands: [
+                commands: skipWhenUnchanged([
+                  ...(useCodeConnections ? ['test "$CODEBUILD_BUILD_SUCCEEDING" = "1"'] : []),
                   'echo "Pushing image with commit tag for scanning..."',
                   "docker push $REPOSITORY_URI:$IMAGE_TAG",
+                  ...(useCodeConnections ? [
+                    'echo "Waiting for vulnerability scan results..."',
+                    `bash -c '
+                      for i in $(seq 1 20); do
+                        if RESULT=$(aws ecr describe-image-scan-findings \
+                          --repository-name "$REPO_NAME" \
+                          --image-id "imageTag=$IMAGE_TAG" \
+                          --no-paginate \
+                          --query "[imageScanStatus.status, type(imageScanFindings.findingSeverityCounts), imageScanFindings.findingSeverityCounts.CRITICAL]" \
+                          --output text); then
+                          read -r STATUS COUNTS_TYPE CRITICAL <<< "$RESULT"
+                          if [[ "$STATUS" == COMPLETE || "$STATUS" == ACTIVE ]]; then
+                            if [[ "$COUNTS_TYPE" == object && ( "$CRITICAL" == 0 || "$CRITICAL" == None ) ]]; then
+                              exit 0
+                            fi
+                            echo "Critical findings or missing scan counts; blocking image promotion."
+                            exit 1
+                          fi
+                        fi
+                        sleep 15
+                      done
+                      echo "Could not verify an ECR scan in COMPLETE or ACTIVE status; blocking image promotion."
+                      exit 1
+                    '`,
+                  ] : [
                   'echo "Waiting for vulnerability scan to complete..."',
                   `bash -c '
                     SCAN_COMPLETE=false
@@ -261,6 +343,7 @@ export class CICDStack extends cdk.Stack {
                       echo "No critical vulnerabilities found. Promoting to latest."
                     fi
                   '`,
+                  ]),
                   'echo "Scan passed. Tagging and pushing as latest..."',
                   "docker tag $REPOSITORY_URI:$IMAGE_TAG $REPOSITORY_URI:latest",
                   "docker push $REPOSITORY_URI:latest",
@@ -308,7 +391,7 @@ export class CICDStack extends cdk.Stack {
                       echo "Lambda function $LAMBDA_FUNCTION_NAME does not exist yet. Skipping update."
                     fi
                   '`,
-                ],
+                ]),
               },
             },
           }),

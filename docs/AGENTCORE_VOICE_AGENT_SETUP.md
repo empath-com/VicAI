@@ -29,6 +29,15 @@ The Patient Interaction Practice Tool voice feature uses **Amazon Bedrock AgentC
 
 The voice agent container itself is built and pushed to ECR by the CI/CD pipeline (`cdk/voice-agent/`), but the **AgentCore runtime** that hosts it must be created and configured in the AWS Console. The CDK deployment then references the AgentCore runtime ARN so the socket server knows where to route voice traffic.
 
+### VicAI (asset images, existing VPC)
+
+Follow the console steps below with these substitutions:
+
+- Use the `VoiceAgentImageUri` output of `<StackPrefix>-EcsSocket`, not a pipeline `:latest` tag. The URI changes when the voice agent asset changes; update the AgentCore runtime to use the new URI after deploy.
+- Create the runtime in the stack's region. Select `EXISTING_VPC_ID` and the `<SUBNET_PREFIX>-back-*` subnets.
+- The runtime execution role needs ECR pull access to the CDK bootstrap asset repository used by `VoiceAgentImageUri`.
+- Set `SM_DB_CREDENTIALS` to `<StackPrefix>-Database/userCredentials/rdsDbCredential`. For `RDS_PROXY_ENDPOINT`, find `<StackPrefix>-Database-proxy` in **RDS > Proxies** and copy its endpoint; there is no CloudFormation output for it.
+
 ---
 
 ## 2. Architecture: How AgentCore Fits In
@@ -148,8 +157,8 @@ Add the following environment variables:
 | `AWS_REGION` | Your deployment region (e.g. `ca-central-1`) | Used for KVS, Secrets Manager, and RDS connections |
 | `AWS_DEFAULT_REGION` | Same as `AWS_REGION` | Boto3 fallback when the primary region env var is not picked up |
 | `BEDROCK_REGION` | `us-east-1` | Nova Sonic 2.0 is only available in us-east-1, regardless of your deployment region |
-| `SM_DB_CREDENTIALS` | The Secrets Manager secret name for the RDS **user** credentials (the secret clients use to connect to RDS) | Go to **Secrets Manager** in the console and find the secret named `{StackPrefix}/userCredentials/rdsDbCredential` (described as "Secrets for clients to connect to RDS"), created by the Database stack. Copy the **secret name** (not the ARN). ⚠️ Use the `userCredentials` secret — **not** the admin secret at `{StackPrefix}/credentials/rdsDbCredential` and **not** the `TableCreator` secret. |
-| `RDS_PROXY_ENDPOINT` | The RDS Proxy endpoint for the user proxy | Found in the Database stack CloudFormation outputs, or in the **RDS** console under **Proxies**. It will look something like `{StackPrefix}-database-userproxy-....rds.amazonaws.com`. |
+| `SM_DB_CREDENTIALS` | `<StackPrefix>-Database/userCredentials/rdsDbCredential` | Copy the **secret name**, not the ARN, from Secrets Manager. Use the `userCredentials` secret, not `<StackPrefix>-Database/credentials/rdsDbCredential` or the `TableCreator` secret. |
+| `RDS_PROXY_ENDPOINT` | Endpoint of `<StackPrefix>-Database-proxy` | Copy the endpoint in **RDS > Proxies**; it is not a CloudFormation output. |
 | `TABLE_NAME` | `{StackPrefix}-Api-DynamoDB-Conversation-Table` | The DynamoDB table used to persist conversation history. All other services read this from CDK-managed config — the voice agent must have it set manually here since it runs outside CDK. |
 
 These match the environment variables that were previously defined in the now-removed `VoiceAgentStack`. Without them, the voice agent will fail to connect to the database or reach Nova Sonic in the correct region.

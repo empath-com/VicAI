@@ -4,6 +4,7 @@ import * as ssm from "aws-cdk-lib/aws-ssm";
 import { Construct } from "constructs";
 import { ApiServiceStack } from "./api-service-stack";
 import { getSocketUrlSsmParam } from "./ecs-socket-stack";
+import { getStringArrayContext } from "./context-helpers";
 
 
 export class AmplifyStack extends cdk.Stack {
@@ -63,6 +64,9 @@ export class AmplifyStack extends cdk.Stack {
       accessToken: githubToken.unsafeUnwrap(), // TEMPORARY: Using PAT instead of CodeStar Connection
       platform: "WEB",
       environmentVariables: [
+        ...(this.node.tryGetContext("amplifyBranches") !== undefined
+          ? [{ name: "AMPLIFY_MONOREPO_APP_ROOT", value: "frontend" }]
+          : []),
         { name: "VITE_AWS_REGION", value: this.region },
         { name: "VITE_COGNITO_USER_POOL_ID", value: apiStack.getUserPoolId() },
         { name: "VITE_COGNITO_USER_POOL_CLIENT_ID", value: apiStack.getUserPoolClientId() },
@@ -109,17 +113,26 @@ applications:
     // --- End CodeStar property overrides ---
 
     // Set up branches
-    const mainBranch = new amplify.CfnBranch(this, `${id}-mainBranch`, {
-      appId: amplifyApp.attrAppId,
-      branchName: "main",
-      enableAutoBuild: true,
-    });
-
-    const chatPlayground = new amplify.CfnBranch(this, `${id}-chatplaygroundBranch`, {
-      appId: amplifyApp.attrAppId,
-      branchName: "chat-playground",
-      enableAutoBuild: true,
-    });
+    // Default (amplifyBranches unset) keeps the original main + chat-playground branches and logical IDs.
+    const configuredBranches = getStringArrayContext(this.node, "amplifyBranches", []);
+    const legacyBranchIds: { [branch: string]: string } = {
+      main: `${id}-mainBranch`,
+      "chat-playground": `${id}-chatplaygroundBranch`,
+    };
+    const branchNames = configuredBranches.length
+      ? configuredBranches
+      : ["main", "chat-playground"];
+    for (const branchName of branchNames) {
+      new amplify.CfnBranch(
+        this,
+        legacyBranchIds[branchName] ?? `${id}-${branchName.replace(/[^A-Za-z0-9-]/g, "-")}-Branch`,
+        {
+          appId: amplifyApp.attrAppId,
+          branchName,
+          enableAutoBuild: true,
+        }
+      );
+    }
 
     // Custom domain — maps the verified SES domain to the main branch.
     // Amplify provisions an SSL certificate and creates the required DNS records

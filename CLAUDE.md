@@ -11,6 +11,7 @@ VicAI supports healthcare students practicing patient interactions, instructors 
 - **Model calls:** `cdk/data_ingestion/` indexes documents for retrieval; `cdk/text_generation/src/helpers/chat.py` handles chat, matching and debriefs. `cdk/socket-server/server.js` serves the ECS socket connection for text streaming and proxies voice to the separately configured AgentCore runtime under `cdk/voice-agent/`. See [the source trace](docs/VOICE_PATH_INVENTORY.md) and `docs/AGENTCORE_VOICE_AGENT_SETUP.md`.
 - **Infrastructure:** `cdk/bin/cdk.ts` composes stacks in `cdk/lib/`. Follow `vpc-stack.ts` for networking, `database-stack.ts` for RDS, `ecs-socket-stack.ts` for socket hosting, `cicd-stack.ts` for image pipelines and `amplify-stack.ts` for frontend hosting. Stack names alone do not prove a feature is in use.
 - **Reference:** `legacy/ec/` is read-only until Phase 8. Its package scripts, routes, tests and deployment examples are not instructions for this fork.
+- **EC history:** Use `git log 9dde047 -- <path inside EC>`: `git log --follow -- legacy/ec/...` shows nothing because the import is a merge.
 
 ## Target layout (planned in MERGE_PROPOSAL.md)
 

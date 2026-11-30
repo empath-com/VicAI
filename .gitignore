@@ -44,6 +44,10 @@ __pycache__/
 coverage/
 tools/
 
+# Per-profile CDK deploy settings
+cdk/.env.*
+!cdk/.env.example
+
 # Secrets / keys
 *.pem
 *.key

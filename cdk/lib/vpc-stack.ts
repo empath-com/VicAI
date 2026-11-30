@@ -1,12 +1,17 @@
-import { Stack, StackProps } from "aws-cdk-lib";
+import { Fn, Stack, StackProps, Tags } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
-import { Fn } from "aws-cdk-lib";
+import * as events from "aws-cdk-lib/aws-events";
+import * as targets from "aws-cdk-lib/aws-events-targets";
+import * as iam from "aws-cdk-lib/aws-iam";
+import { AwsCustomResource, AwsCustomResourcePolicy, AwsSdkCall, PhysicalResourceId } from "aws-cdk-lib/custom-resources";
+import { getBooleanContext, getEmpathSocketUrl, getStringArrayContext } from "./context-helpers";
 
 export class VpcStack extends Stack {
   public readonly vpc: ec2.Vpc;
   public readonly vpcCidrString: string;
   public readonly privateSubnetsCidrStrings: string[];
+  public readonly frontPrivateSubnets?: ec2.ISubnet[];
 
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
@@ -16,8 +21,130 @@ export class VpcStack extends Stack {
     // All keys are optional; defaults preserve current behavior.
     const existingVpcId: string =
       this.node.tryGetContext("existingVpcId") ?? "";
+    const subnetPrefix: string = this.node.tryGetContext("subnetPrefix") ?? "";
 
-    if (existingVpcId !== "") {
+    if (subnetPrefix.trim() !== "") {
+      const existingVpcCidr: string = this.node.tryGetContext("existingVpcCidr") ?? "";
+      if (!existingVpcId.trim()) {
+        throw new Error('Empath network mode requires CDK context "existingVpcId".');
+      }
+      if (!existingVpcCidr.trim()) {
+        throw new Error('Empath network mode requires CDK context "existingVpcCidr".');
+      }
+      getEmpathSocketUrl(this.node);
+
+      const azs = getStringArrayContext(this.node, "subnetAzs", ["a", "b"]);
+      if (azs.length < 2 || new Set(azs).size !== azs.length || azs.some((az) => !/^[a-z]$/.test(az))) {
+        throw new Error('Empath network mode requires "subnetAzs" to contain at least two distinct AZ letters.');
+      }
+      const availabilityZones = azs.map((az) => `${this.region}${az}`);
+
+      const lookup = (lookupId: string, action: string, filters: { Name: string; Values: string[] }[], field: string) => {
+        const call: AwsSdkCall = {
+          service: "EC2",
+          action,
+          parameters: { Filters: [{ Name: "vpc-id", Values: [existingVpcId] }, ...filters] },
+          physicalResourceId: PhysicalResourceId.fromResponse(field),
+          outputPaths: [field],
+        };
+        // CDK uses onUpdate for Create too. A missing result fails the lookup;
+        // changed filters re-run it, but replacing a subnet under the same tag does not.
+        return new AwsCustomResource(this, lookupId, {
+          onUpdate: call,
+          // EC2 Describe APIs do not support resource-level permissions.
+          policy: AwsCustomResourcePolicy.fromSdkCalls({ resources: AwsCustomResourcePolicy.ANY_RESOURCE }),
+          installLatestAwsSdk: false,
+        }).getResponseField(field);
+      };
+      const findSubnet = (tier: "back" | "front", zone: string) =>
+        lookup(`${tier === "back" ? "Backend" : "Front"}SubnetLookup-${zone}`, "describeSubnets", [
+          { Name: "tag:Name", Values: [`${subnetPrefix}-${tier}-${zone}`] },
+          { Name: "availability-zone", Values: [zone] },
+        ], "Subnets.0.SubnetId");
+
+      const privateSubnetIds = availabilityZones.map((zone) => findSubnet("back", zone));
+      const privateSubnetRouteTableIds = availabilityZones.map((zone, i) =>
+        lookup(`BackendRouteTableLookup-${zone}`, "describeRouteTables", [
+          { Name: "association.subnet-id", Values: [privateSubnetIds[i]] },
+        ], "RouteTables.0.RouteTableId"),
+      );
+      this.frontPrivateSubnets = availabilityZones.map((zone) =>
+        ec2.Subnet.fromSubnetAttributes(this, `FrontSubnet-${zone}`, {
+          subnetId: findSubnet("front", zone),
+          availabilityZone: zone,
+        }),
+      );
+
+      this.vpcCidrString = existingVpcCidr;
+      this.privateSubnetsCidrStrings = [];
+      this.vpc = ec2.Vpc.fromVpcAttributes(this, `${id}-Vpc`, {
+        vpcId: existingVpcId,
+        vpcCidrBlock: existingVpcCidr,
+        availabilityZones,
+        privateSubnetIds,
+        privateSubnetRouteTableIds,
+      }) as ec2.Vpc;
+
+      if (!getBooleanContext(this.node, "skipVpcEndpoints", false)) {
+        const endpointSecurityGroup = new ec2.SecurityGroup(this, `${id}-EndpointSecurityGroup`, {
+          vpc: this.vpc,
+          description: "Security group for VPC endpoints",
+          allowAllOutbound: false,
+        });
+        const vpcPeer = ec2.Peer.ipv4(this.vpcCidrString);
+        endpointSecurityGroup.addIngressRule(vpcPeer, ec2.Port.tcp(443), "Allow HTTPS from VPC");
+        endpointSecurityGroup.addEgressRule(vpcPeer, ec2.Port.tcp(443), "Allow HTTPS egress to VPC");
+
+        const endpointOptions = {
+          subnets: { subnets: this.vpc.privateSubnets },
+          privateDnsEnabled: true,
+          securityGroups: [endpointSecurityGroup],
+          open: false,
+        };
+        this.vpc.addInterfaceEndpoint("SSM Endpoint", {
+          ...endpointOptions,
+          service: ec2.InterfaceVpcEndpointAwsService.SSM,
+        });
+        this.vpc.addInterfaceEndpoint("Secrets Manager Endpoint", {
+          ...endpointOptions,
+          service: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
+        });
+        this.vpc.addInterfaceEndpoint("Cognito IDP Endpoint", {
+          ...endpointOptions,
+          service: new ec2.InterfaceVpcEndpointService(`com.amazonaws.${this.region}.cognito-idp`, 443),
+        });
+      }
+      this.vpc.addFlowLog(`${id}-vpcFlowLog`);
+
+      if (getBooleanContext(this.node, "enableBastion", true)) {
+        const bastionSg = new ec2.SecurityGroup(this, `${id}-BastionSg`, {
+          vpc: this.vpc,
+          description: "Bastion host - SSM Session Manager only, no inbound ports required",
+        });
+        const bastion = new ec2.Instance(this, `${id}-Bastion`, {
+          vpc: this.vpc,
+          instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.NANO),
+          machineImage: ec2.MachineImage.latestAmazonLinux2023({ cpuType: ec2.AmazonLinuxCpuType.ARM_64 }),
+          securityGroup: bastionSg,
+          vpcSubnets: { subnets: [this.vpc.privateSubnets[1]] },
+          ssmSessionPermissions: true,
+        });
+        Tags.of(bastion).add("Name", "bastion");
+        const stopBastionRule = new events.Rule(this, `${id}-StopBastionNightly`, {
+          schedule: events.Schedule.cron({ hour: "8", minute: "0" }),
+          description: "Stop bastion host nightly at 08:00 UTC",
+        });
+        stopBastionRule.addTarget(new targets.AwsApi({
+          service: "EC2",
+          action: "stopInstances",
+          parameters: { InstanceIds: [bastion.instanceId] },
+          policyStatement: new iam.PolicyStatement({
+            actions: ["ec2:StopInstances"],
+            resources: [`arn:${this.partition}:ec2:${this.region}:${this.account}:instance/${bastion.instanceId}`],
+          }),
+        }));
+      }
+    } else if (existingVpcId !== "") {
       const AWSControlTowerStackSet: string =
         this.node.tryGetContext("controlTowerStackSet") ??
         "StackSet-AWSControlTowerBP-VPC-ACCOUNT-FACTORY-V1-df80d055-f27d-4b9a-917f-f0db2da2ad91";
@@ -134,8 +261,7 @@ export class VpcStack extends Stack {
         );
       }
 
-      const skipVpcEndpoints: boolean =
-        (this.node.tryGetContext("skipVpcEndpoints") ?? false) === true;
+      const skipVpcEndpoints = getBooleanContext(this.node, "skipVpcEndpoints", false);
 
       if (!skipVpcEndpoints) {
         // Add interface endpoints for private subnets

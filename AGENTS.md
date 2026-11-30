@@ -2,6 +2,8 @@
 
 VicAI is a fork of GENRx2. Keep the GENRx2 repository name, code identifiers, APIs and patient-facing behaviour. The EC import is source material for a phased merge, not a second application to build.
 
+For EC history, use `git log 9dde047 -- <path inside EC>`: `git log --follow -- legacy/ec/...` shows nothing because the import is a merge.
+
 ## Operating rules
 
 - Never deploy from an agent, including through a wrapper, CI trigger or release script. The owner runs deployments. For Phase 0, do not call AWS, including for CDK lookups or a diff.

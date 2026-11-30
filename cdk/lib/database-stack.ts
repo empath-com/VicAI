@@ -109,7 +109,13 @@ export class DatabaseStack extends Stack {
         // Add CIDR ranges of private subnets to inbound rules of RDS
         this.dbSecurityGroup = this.dbInstance.connections.securityGroups[0];
         const dbSecurityGroup = this.dbSecurityGroup;
-        if (vpcStack.privateSubnetsCidrStrings && vpcStack.privateSubnetsCidrStrings.length > 0) {
+        if (vpcStack.frontPrivateSubnets) {
+            dbSecurityGroup.addIngressRule(
+                ec2.Peer.ipv4(vpcStack.vpcCidrString),
+                ec2.Port.tcp(5432),
+                "Allow PostgreSQL traffic from the VPC"
+            );
+        } else if (vpcStack.privateSubnetsCidrStrings && vpcStack.privateSubnetsCidrStrings.length > 0) {
             vpcStack.privateSubnetsCidrStrings.forEach((cidr) => {
                 dbSecurityGroup.addIngressRule(
                     ec2.Peer.ipv4(cidr),

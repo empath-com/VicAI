@@ -34,6 +34,7 @@ import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ses from "aws-cdk-lib/aws-ses";
 import * as route53 from "aws-cdk-lib/aws-route53";
+import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 
 export class ApiServiceStack extends cdk.Stack {
   private readonly api: apigateway.SpecRestApi;
@@ -78,6 +79,10 @@ export class ApiServiceStack extends cdk.Stack {
 
     const stackPrefix = this.node.tryGetContext("StackPrefix") ?? "PIPT";
 
+    const useImageAssets = this.node.tryGetContext("imageSource") === "asset";
+    const frontendOrigin: string | undefined =
+      this.node.tryGetContext("frontendOrigin") || undefined;
+
     this.layerList = {};
     this.dynamoTableName = `${id}-DynamoDB-Conversation-Table`;
 
@@ -88,6 +93,7 @@ export class ApiServiceStack extends cdk.Stack {
       "http://localhost:5173",
       "http://localhost:5174",
       ...(sesVerifiedDomain ? [`https://${sesVerifiedDomain}`, `https://www.${sesVerifiedDomain}`] : []),
+      ...(frontendOrigin ? [frontendOrigin] : []),
     ];
 
     // Comma-separated string for Lambda/ECS environment variables
@@ -1397,6 +1403,8 @@ export class ApiServiceStack extends cdk.Stack {
      * Waits for Docker images to exist in ECR before creating Lambda functions.
      * This prevents race conditions on first deploy when CodePipeline hasn't built images yet.
      */
+    // Not needed with imageSource=asset: images are pushed by `cdk deploy` before the stack updates.
+    if (!useImageAssets) {
     const imageWaiterFunction = new lambda.Function(this, `${id}-EcrImageWaiter`, {
       runtime: lambda.Runtime.NODEJS_22_X,
       code: lambda.Code.fromAsset("lambda/ecrImageWaiter"),
@@ -1461,6 +1469,7 @@ export class ApiServiceStack extends cdk.Stack {
         },
       });
     }
+    }
 
     /**
      *
@@ -1470,7 +1479,11 @@ export class ApiServiceStack extends cdk.Stack {
       this,
       `${id}-TextGenLambdaDockerFunction`,
       {
-        code: lambda.DockerImageCode.fromEcr(textGenRepo!),
+        code: useImageAssets
+          ? lambda.DockerImageCode.fromImageAsset("text_generation", {
+              platform: ecrAssets.Platform.LINUX_AMD64,
+            })
+          : lambda.DockerImageCode.fromEcr(textGenRepo!),
         memorySize: 1024,
         timeout: cdk.Duration.seconds(300),
         reservedConcurrentExecutions: 25,
@@ -1833,7 +1846,11 @@ export class ApiServiceStack extends cdk.Stack {
       this,
       `${id}-DataIngestLambdaDockerFunction`,
       {
-        code: lambda.DockerImageCode.fromEcr(dataIngestRepo!),
+        code: useImageAssets
+          ? lambda.DockerImageCode.fromImageAsset("data_ingestion", {
+              platform: ecrAssets.Platform.LINUX_AMD64,
+            })
+          : lambda.DockerImageCode.fromEcr(dataIngestRepo!),
         memorySize: 3008,
         timeout: cdk.Duration.seconds(900),
         reservedConcurrentExecutions: 10,
