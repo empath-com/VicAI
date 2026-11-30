@@ -1,5 +1,6 @@
 import { Stack, StackProps, CfnOutput, Duration, Fn } from "aws-cdk-lib";
 import { Construct } from "constructs";
+import * as agentcore from "aws-cdk-lib/aws-bedrockagentcore";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as elbv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
@@ -38,8 +39,11 @@ export class EcsSocketStack extends Stack {
   ) {
     super(scope, id, props);
 
-    // Resolve voice agent ARN: use explicit value if provided, otherwise read from SSM
-    const resolvedVoiceAgentEndpoint = voiceAgentEndpoint ||
+    const enableVoiceAgent = getBooleanContext(this.node, "enableVoiceAgent", false);
+    if (enableVoiceAgent && (voiceAgentEndpoint !== undefined || this.node.tryGetContext("voiceAgentArn") !== undefined)) {
+      throw new Error('enableVoiceAgent cannot be combined with "voiceAgentArn".');
+    }
+    const resolvedVoiceAgentEndpoint = enableVoiceAgent ? undefined : voiceAgentEndpoint ||
       ssm.StringParameter.valueForStringParameter(this, `/${stackPrefix}/voiceAgentArn`);
 
     const vpc = vpcStack.vpc;
@@ -49,6 +53,9 @@ export class EcsSocketStack extends Stack {
       ? { subnets: frontSubnets }
       : { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
     const useAssets = this.node.tryGetContext("imageSource") === "asset";
+    if (enableVoiceAgent && (!useAssets || !frontSubnets)) {
+      throw new Error('enableVoiceAgent requires imageSource="asset" and Empath network mode.');
+    }
     if (!useAssets && !socketServerRepo) {
       throw new Error('EcsSocketStack requires a socket server ECR repository unless "imageSource" is "asset".');
     }
@@ -79,6 +86,8 @@ export class EcsSocketStack extends Stack {
               ],
               resources: ["*"],
             }),
+            // With enableVoiceAgent the grant is scoped to the stack's own runtime below.
+            ...(enableVoiceAgent ? [] : [
             new iam.PolicyStatement({
               effect: iam.Effect.ALLOW,
               actions: [
@@ -87,6 +96,7 @@ export class EcsSocketStack extends Stack {
               ],
               resources: ["*"],
             }),
+            ]),
             new iam.PolicyStatement({
               effect: iam.Effect.ALLOW,
               actions: ["sts:AssumeRole", "sts:GetCallerIdentity"],
@@ -198,16 +208,18 @@ export class EcsSocketStack extends Stack {
       securityGroups: nlbSg ? [nlbSg] : undefined,
     });
 
-    if (useAssets) {
-      const voiceAgentImage = new ecrAssets.DockerImageAsset(this, "VoiceAgentImage", {
+    const voiceAgentImage = useAssets
+      ? new ecrAssets.DockerImageAsset(this, "VoiceAgentImage", {
         directory: "voice-agent",
         platform: ecrAssets.Platform.LINUX_ARM64,
-      });
+      })
+      : undefined;
+    if (voiceAgentImage) {
       new CfnOutput(this, "VoiceAgentImageUri", { value: voiceAgentImage.imageUri });
     }
 
     // 4) Container listening on port 80
-    taskDef.addContainer("SocketContainer", {
+    const socketContainer = taskDef.addContainer("SocketContainer", {
       image: useAssets
         ? ecs.ContainerImage.fromAsset("socket-server", { platform: ecrAssets.Platform.LINUX_AMD64 })
         : ecs.ContainerImage.fromEcrRepository(socketServerRepo!, "latest"),
@@ -259,6 +271,22 @@ export class EcsSocketStack extends Stack {
       ec2.Port.tcp(5432),
       "Allow ECS socket service to access RDS Proxy"
     );
+
+    if (enableVoiceAgent && voiceAgentImage) {
+      const runtime = this.createVoiceAgentRuntime(
+        stackPrefix, voiceAgentImage, vpc.privateSubnets, socketServiceSg, db, dynamoTableName,
+      );
+      taskRole.addToPolicy(new iam.PolicyStatement({
+        actions: [
+          "bedrock-agentcore:InvokeAgentRuntime",
+          "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStream",
+        ],
+        // AgentCore authorizes both the runtime and the endpoint being invoked.
+        resources: [runtime.attrAgentRuntimeArn, `${runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
+      }));
+      socketContainer.addEnvironment("VOICE_AGENT_ENDPOINT", runtime.attrAgentRuntimeArn);
+      new CfnOutput(this, "VoiceAgentRuntimeArn", { value: runtime.attrAgentRuntimeArn });
+    }
 
     const service = new ecs.FargateService(this, "SocketService", {
       cluster,
@@ -360,6 +388,86 @@ export class EcsSocketStack extends Stack {
       value: distro.domainName,
       exportName: `${Stack.of(this).stackName}:ExportsOutputFnGetAttSocketDistro6CB9A510DomainName3741F4F7`,
     });
+  }
+
+  private createVoiceAgentRuntime(
+    stackPrefix: string,
+    image: ecrAssets.DockerImageAsset,
+    subnets: ec2.ISubnet[],
+    securityGroup: ec2.ISecurityGroup,
+    db: DatabaseStack,
+    tableName: string,
+  ) {
+    const suffix = "_voice_agent";
+    const normalized = stackPrefix.replace(/[^A-Za-z0-9_]/g, "_");
+    const safePrefix = /^[A-Za-z]/.test(normalized) ? normalized : `v${normalized}`;
+    const name = `${safePrefix.slice(0, 48 - suffix.length)}${suffix}`;
+    const bedrock = `arn:${this.partition}:bedrock:us-east-1`;
+    const logsArn = `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:/aws/bedrock-agentcore/runtimes/*`;
+    const role = new iam.Role(this, "VoiceAgentRuntimeRole", {
+      assumedBy: new iam.ServicePrincipal("bedrock-agentcore.amazonaws.com", {
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          // Account-wide, as AWS documents: the runtime ID does not exist yet when AgentCore first assumes the role.
+          ArnLike: { "aws:SourceArn": `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:*` },
+        },
+      }),
+    });
+    for (const statement of [
+      { actions: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents"], resources: [logsArn] },
+      { actions: ["logs:DescribeLogGroups"], resources: [`arn:${this.partition}:logs:${this.region}:${this.account}:log-group:*`] },
+      {
+        // GetWorkloadAccessTokenForUserId is omitted: it trusts caller-supplied user IDs and is not used here.
+        actions: ["bedrock-agentcore:GetWorkloadAccessToken", "bedrock-agentcore:GetWorkloadAccessTokenForJWT"],
+        resources: [
+          `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:workload-identity-directory/default`,
+          `arn:${this.partition}:bedrock-agentcore:${this.region}:${this.account}:workload-identity-directory/default/workload-identity/${name}-*`,
+        ],
+      },
+      { actions: ["xray:PutTraceSegments", "xray:PutTelemetryRecords", "xray:GetSamplingRules", "xray:GetSamplingTargets"], resources: ["*"] },
+      {
+        actions: ["cloudwatch:PutMetricData"],
+        resources: ["*"],
+        conditions: { StringEquals: { "cloudwatch:namespace": "bedrock-agentcore" } },
+      },
+      { actions: ["secretsmanager:GetSecretValue"], resources: [db.secretPathUser.secretArn] },
+      {
+        // DynamoDBChatMessageHistory reads and rewrites the item for the current session.
+        actions: ["dynamodb:GetItem", "dynamodb:PutItem"],
+        resources: [`arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${tableName}`],
+      },
+      {
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithBidirectionalStream"],
+        resources: [`${bedrock}::foundation-model/amazon.nova-2-sonic-v1:0`],
+      },
+    ]) {
+      role.addToPolicy(new iam.PolicyStatement(statement));
+    }
+    const pull = image.repository.grantPull(role);
+    const runtime = new agentcore.CfnRuntime(this, "VoiceAgentRuntime", {
+      agentRuntimeName: name,
+      agentRuntimeArtifact: { containerConfiguration: { containerUri: image.imageUri } },
+      roleArn: role.roleArn,
+      protocolConfiguration: "HTTP",
+      networkConfiguration: {
+        networkMode: "VPC",
+        networkModeConfig: {
+          subnets: subnets.map(({ subnetId }) => subnetId),
+          securityGroups: [securityGroup.securityGroupId],
+        },
+      },
+      environmentVariables: {
+        AWS_REGION: this.region,
+        AWS_DEFAULT_REGION: this.region,
+        BEDROCK_REGION: "us-east-1",
+        SM_DB_CREDENTIALS: db.secretPathUser.secretName,
+        RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
+        TABLE_NAME: tableName,
+      },
+    });
+    // grantPull and the runtime permissions share the role's default policy.
+    pull.applyBefore(runtime);
+    return runtime;
   }
 
   private publishSocketUrl(stackPrefix: string, description: string) {

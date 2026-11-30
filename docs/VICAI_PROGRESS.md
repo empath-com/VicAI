@@ -25,7 +25,7 @@ Baseline: GENRx2 on `main`. [MERGE_PROPOSAL.md](../MERGE_PROPOSAL.md) defines th
 4. [x] Trace the active and dormant voice paths in [VOICE_PATH_INVENTORY.md](VOICE_PATH_INVENTORY.md); leave transport removal to Phase 5.
 5. [x] Adapt the root [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md) with separate current and target maps. EC workflows are not part of this step.
 
-- [x] Phase exit, run locally 2026-11-30 (Windows, Node 24). CDK `npm run build` and `npm test`: pass, 272 test runs in 11 suites (TypeScript suites also run as compiled `.js`, so the count includes duplicates). Frontend `npm run build`: pass. CDK synth: pass.
+- [x] Phase exit, run locally 2026-11-30 (Windows, Node 24). CDK `npm run build` and `npm test`: pass, 318 test runs in 11 suites (TypeScript suites also run as compiled `.js`, so the count includes duplicates). Frontend `npm run build`: pass. CDK synth: pass.
   - Pre-existing, not introduced here: frontend lint reports 247 errors in `src/`; the frontend has no test files, so `npm test` exits 1; all 54 root pytest tests skip without the Python runtime dependencies installed.
 
 ## Today: VicAI deployable
@@ -36,8 +36,9 @@ Baseline: GENRx2 on `main`. [MERGE_PROPOSAL.md](../MERGE_PROPOSAL.md) defines th
 - [x] All four container images build locally (text generation, data ingestion, socket server amd64; voice agent arm64).
 - [x] Copilot reviews: deploy tooling (GPT-6.2 Astra), infrastructure (GPT-6.1 Sol), behaviour and Phase 0 (Gemini 4 Neon); fixes applied, then a final review by Claude.
 - [x] Read-only preflight against the target account: VPC, CIDR, subnets, routes and Lambda concurrency pass.
-- [ ] Owner: one-time account setup (preflight still fails on these): CDK bootstrap in both regions, RDS service-linked role, three secrets, four SSM parameters. See [VICAI_DEPLOYMENT.md](VICAI_DEPLOYMENT.md).
-- [ ] Owner: after the first deploy, create the AgentCore runtime from `VoiceAgentImageUri` and point external DNS/TLS at the NLB.
+- [ ] Owner: one-time account setup (preflight still fails on these): CDK bootstrap in both regions, RDS service-linked role, three secrets, three SSM parameters (a fourth, `voiceAgentArn`, only without `ENABLE_VOICE_AGENT`). See [VICAI_DEPLOYMENT.md](VICAI_DEPLOYMENT.md).
+- [x] AgentCore runtime created by CDK when `ENABLE_VOICE_AGENT=true`; `local-env` configures the local website against staging. Both locally verified only; reviewed by Gemini 4 Neon and GPT-6.1 Sol.
+- [ ] Owner: after the first deploy, point external DNS/TLS at the NLB.
 - [ ] Owner only: run the single command and verify sign-in, text streaming, mic/audio round trip, transcript persistence, question matching and completion/debrief in VicAI. Agents made read-only AWS calls only; nothing has been deployed. During testing the deploy action was invoked and refused by its own guards before CDK ran; no stacks exist in either region.
 
 ## Decisions log
@@ -49,12 +50,15 @@ Baseline: GENRx2 on `main`. [MERGE_PROPOSAL.md](../MERGE_PROPOSAL.md) defines th
 | 2026-11-30 | Pull forward only Phase 1 items needed for a single-command deployment. | Gate VicAI-specific infrastructure behind explicit CDK context keys; keep defaults compatible. Do not mark the construct split or Phase 1 accepted on this basis. |
 | 2026-11-30 | Select VicAI deployment settings by AWS profile using dotenv. | Keep per-account files private; require an explicit profile or env file, and verify the caller's account before any AWS-backed command. |
 | 2026-11-30 | Preserve the imported source and working voice configuration. | `legacy/ec/` is reference-only until Phase 8. Removal of TURN/WebRTC needs a Phase 5 decision; removal of AgentCore additionally needs a replacement that passes parity. |
+| 2026-11-30 | Prefer opt-in CDK management of the VicAI AgentCore voice runtime; keep the manual fallback. | `ENABLE_VOICE_AGENT=true` uses asset images and Empath backend subnets without an SSM ARN. The Canada Central AZ ID list still needs owner confirmation. |
 
 ## Known issues left in place (no feature changes)
 
 - Text generation CORS matches exact origins only, so direct calls from the default `amplifyapp.com` domain fail; `FRONTEND_ORIGIN` must be the site address.
 - GENRx2's existing (PAT) pipeline reads the wrong ECR scan field and never blocks on critical findings. Fixed only for `CICD_SOURCE=codeconnections`.
 - EC history contains a removed socket-server private key (already public on EC's origin); rotate it if still in use before pushing this import.
+- Voice guardrails are inactive: the voice agent only screens text when `BEDROCK_GUARDRAIL_ID` is set, which the GENRx2 setup never does, and it looks in `us-east-1` while the guardrail is created in the stack's region. Text chat is not affected.
+- The voice agent copies its temporary AWS credentials into environment variables at session start, so a runtime instance reused past their expiry could fail until recycled.
 - With the optional pipeline on, it can update Lambda code outside CDK, as in Empath.
 
 ## Owner questions / blockers

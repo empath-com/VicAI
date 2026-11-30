@@ -13,6 +13,7 @@
     "diff": "node scripts/deploy.mjs diff",
     "synth": "node scripts/deploy.mjs synth",
     "preflight": "node scripts/deploy.mjs preflight",
+    "local-env": "node scripts/deploy.mjs local-env",
     "bootstrap": "node scripts/deploy.mjs bootstrap"
   },
   "devDependencies": {

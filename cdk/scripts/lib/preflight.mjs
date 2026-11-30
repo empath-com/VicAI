@@ -7,6 +7,10 @@ const DROP_AWS = /^(?:AWS_ENDPOINT_URL.*|AWS_CONTAINER_CREDENTIALS_.*|AWS_(?:CON
 // (text generation 25 + data ingestion 10).
 const LAMBDA_MIN_UNRESERVED = 100;
 const LAMBDA_RESERVED_BY_STACK = 35;
+const AGENTCORE_VPC_AZ_IDS = {
+  // docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html, checked 2026-11-30
+  "ca-central-1": ["cac1-az1", "cac1-az2", "cac1-az4"],
+};
 
 export function buildChildEnv(baseEnv, { account, region, ci = false, offline = false, extra = {} }) {
   const env = { ...baseEnv };
@@ -142,6 +146,8 @@ export function runPreflight({ run, env, config, ci = false }) {
   };
   const wafEnabled = !(isBoolish(ctx.enableCloudFrontWaf) && !toBool(ctx.enableCloudFrontWaf));
   const skipEndpoints = isBoolish(ctx.skipVpcEndpoints) && toBool(ctx.skipVpcEndpoints);
+  const enableVoiceAgent = toBool(ctx.enableVoiceAgent);
+  const agentCoreAzIds = AGENTCORE_VPC_AZ_IDS[config.region];
 
   const branch = ctx.githubBranch ?? "main";
   if (!contextArray(ctx.amplifyBranches, [branch]).includes(branch)) {
@@ -189,7 +195,11 @@ export function runPreflight({ run, env, config, ci = false }) {
   }
 
   const voiceParam = `/${prefix}/voiceAgentArn`;
-  guard(`SSM ${voiceParam}`, () => {
+  if (enableVoiceAgent) {
+    if (!agentCoreAzIds) {
+      add("warn", `AgentCore VPC AZ IDs in ${config.region}`, "No support table entry for this region; verify backend AZ IDs before deploying.");
+    }
+  } else guard(`SSM ${voiceParam}`, () => {
     const r = aws.call(["ssm", "get-parameter", "--name", voiceParam, "--query", "Parameter.Value"]);
     if (!r.ok || typeof r.data !== "string") {
       add("fail", `SSM parameter ${voiceParam} is readable`, "could not read the runtime ARN");
@@ -234,6 +244,12 @@ export function runPreflight({ run, env, config, ci = false }) {
             return;
           }
           const subnet = subnets[0];
+          if (enableVoiceAgent && tier === "back" && agentCoreAzIds) {
+            const azId = subnet.AvailabilityZoneId;
+            const supported = agentCoreAzIds.includes(azId);
+            add(supported ? "ok" : "fail", `Backend subnet ${name} has a supported AgentCore AZ ID`,
+              supported ? azId : `got ${azId ?? "(missing)"}; expected one of ${agentCoreAzIds.join(", ")}`);
+          }
           if (ctx.existingVpcCidr && !cidrContains(ctx.existingVpcCidr, subnet.CidrBlock)) {
             add("fail", `Subnet ${name} inside existingVpcCidr`, `subnet CIDR ${subnet.CidrBlock} is outside ${ctx.existingVpcCidr}`);
             return;

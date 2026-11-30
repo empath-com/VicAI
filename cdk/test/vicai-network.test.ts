@@ -51,9 +51,16 @@ test("Empath imports tagged subnets and adds only interface endpoints and bastio
   template.hasResourceProperties("AWS::Events::Rule", { ScheduleExpression: "cron(0 8 * * ? *)" });
 });
 
-test("Empath uses internal front-subnet load balancers and publishes the external socket URL", () => {
+function socketFixture(extraContext: Record<string, unknown>, endpoint?: string, prefix = "VicAI", empath = true) {
   const app = new App({
-    context: { ...context, skipVpcEndpoints: "true", enableBastion: "false", albIngressCidr: "172.20.0.0/16" },
+    context: {
+      ...(empath ? context : {
+        availabilityZones: [`${region}a`, `${region}b`, `${region}c`],
+        existingPublicSubnetId: Fn.importValue("ExistingPublicSubnet"),
+      }),
+      skipVpcEndpoints: "true", enableBastion: "false", albIngressCidr: "172.20.0.0/16",
+      ...extraContext,
+    },
   });
   const vpc = new VpcStack(app, "Network", { env });
   const db = new DatabaseStack(app, "Database", vpc, { env });
@@ -78,8 +85,13 @@ test("Empath uses internal front-subnet load balancers and publishes the externa
   const repo = Repository.fromRepositoryName(dependencies, "Repo", "socket");
   const socket = new EcsSocketStack(
     app, "Socket", vpc, db, api, repo, turn as TurnServerStack,
-    "test-runtime", "VicAI", "test-table", undefined, { env },
+    endpoint, prefix, "test-table", undefined, { env },
   );
+  return { app, vpc, db, socket };
+}
+
+test("Empath uses internal front-subnet load balancers and publishes the external socket URL", () => {
+  const { app, vpc, db, socket } = socketFixture({}, "test-runtime");
   // Synthesize the whole assembly so cross-stack references are checked as well.
   const assembly = app.synth();
   expect(assembly.getStackArtifact(socket.artifactId).dependencies.map(({ id }) => id)).toContain(db.artifactId);
@@ -89,6 +101,12 @@ test("Empath uses internal front-subnet load balancers and publishes the externa
   vpcTemplate.resourceCountIs("AWS::EC2::Instance", 0);
 
   const template = Template.fromStack(socket);
+  template.resourceCountIs("AWS::BedrockAgentCore::Runtime", 0);
+  template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+    ContainerDefinitions: Match.arrayWith([Match.objectLike({ Environment: Match.arrayWith([
+      { Name: "VOICE_AGENT_ENDPOINT", Value: "test-runtime" },
+    ]) })]),
+  });
   template.resourceCountIs("AWS::CloudFront::Distribution", 0);
   template.resourceCountIs("AWS::CloudFront::VpcOrigin", 0);
   template.resourceCountIs("AWS::ElasticLoadBalancingV2::LoadBalancer", 2);
@@ -157,6 +175,113 @@ test("Empath uses internal front-subnet load balancers and publishes the externa
     FromPort: 5432,
     ToPort: 5432,
   });
+});
+
+test("automatic voice runtime uses the backend subnets and scoped execution role without a stack cycle", () => {
+  const prefix = "VicAI-staging-with-a-deliberately-long-prefix";
+  const { app, vpc, db, socket } = socketFixture(
+    { imageSource: "asset", enableVoiceAgent: "true", skipVpcEndpoints: false }, undefined, prefix,
+  );
+  const assembly = app.synth();
+  const deps = (stack: Stack) => assembly.getStackArtifact(stack.artifactId).dependencies.map(({ id }) => id);
+  expect(deps(socket)).toEqual(expect.arrayContaining([db.artifactId, vpc.artifactId]));
+  expect(deps(db)).not.toContain(socket.artifactId);
+  expect(deps(vpc)).not.toContain(socket.artifactId);
+
+  const template = Template.fromStack(socket);
+  const json = template.toJSON();
+  const [runtimeId] = Object.keys(template.findResources("AWS::BedrockAgentCore::Runtime"));
+  const [sg] = Object.keys(template.findResources("AWS::EC2::SecurityGroup", {
+    Properties: { GroupDescription: "Security group for ECS socket service" },
+  }));
+  const arn = { "Fn::GetAtt": [runtimeId, "AgentRuntimeArn"] };
+  template.resourceCountIs("AWS::BedrockAgentCore::Runtime", 1);
+  template.hasOutput("VoiceAgentRuntimeArn", { Value: arn });
+  template.hasResourceProperties("AWS::ECS::TaskDefinition", {
+    ContainerDefinitions: Match.arrayWith([Match.objectLike({ Environment: Match.arrayWith([
+      { Name: "VOICE_AGENT_ENDPOINT", Value: arn },
+    ]) })]),
+  });
+  expect(JSON.stringify(json)).not.toContain(`/${prefix}/voiceAgentArn`);
+
+  const runtime = json.Resources[runtimeId];
+  const roleId = runtime.Properties.RoleArn["Fn::GetAtt"][0];
+  expect(runtime.DeletionPolicy).not.toBe("Retain");
+  expect(runtime.Properties).toEqual(expect.objectContaining({
+    AgentRuntimeName: "VicAI_staging_with_a_deliberately_lo_voice_agent",
+    AgentRuntimeArtifact: { ContainerConfiguration: { ContainerUri: json.Outputs.VoiceAgentImageUri.Value } },
+    ProtocolConfiguration: "HTTP",
+    NetworkConfiguration: {
+      NetworkMode: "VPC",
+      NetworkModeConfig: {
+        Subnets: socket.resolve(vpc.vpc.privateSubnets.map(({ subnetId }) => subnetId)),
+        SecurityGroups: [{ "Fn::GetAtt": [sg, "GroupId"] }],
+      },
+    },
+    EnvironmentVariables: {
+      AWS_REGION: region, AWS_DEFAULT_REGION: region, BEDROCK_REGION: "us-east-1",
+      SM_DB_CREDENTIALS: socket.resolve(db.secretPathUser.secretName),
+      RDS_PROXY_ENDPOINT: socket.resolve(db.rdsProxyEndpoint),
+      TABLE_NAME: "test-table",
+    },
+  }));
+  const role = json.Resources[roleId].Properties;
+  expect(role.ManagedPolicyArns).toBeUndefined();
+  expect(role.AssumeRolePolicyDocument.Statement).toEqual([expect.objectContaining({
+    Principal: { Service: "bedrock-agentcore.amazonaws.com" },
+    Condition: {
+      StringEquals: { "aws:SourceAccount": socket.resolve(socket.account) },
+      ArnLike: { "aws:SourceArn": socket.resolve(`arn:${socket.partition}:bedrock-agentcore:${region}:${socket.account}:*`) },
+    },
+  })]);
+  const [policyId] = Object.keys(template.findResources("AWS::IAM::Policy", { Properties: {
+    Roles: [{ Ref: roleId }],
+  } }));
+  expect(runtime.DependsOn).toContain(policyId);
+  const policy = json.Resources[policyId].Properties.PolicyDocument.Statement;
+  const scoped = (action: string, resource: unknown, condition?: unknown) => {
+    const matches = policy.filter((s: { Action: string | string[] }) => [s.Action].flat().includes(action));
+    expect(matches).toEqual([expect.objectContaining({ Resource: resource, ...(condition ? { Condition: condition } : {}) })]);
+  };
+  const arnPrefix = `arn:${socket.partition}`;
+  scoped("secretsmanager:GetSecretValue", socket.resolve(db.secretPathUser.secretArn));
+  for (const action of ["dynamodb:GetItem", "dynamodb:PutItem"]) {
+    scoped(action, socket.resolve(`${arnPrefix}:dynamodb:${region}:${socket.account}:table/test-table`));
+  }
+  for (const action of ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithBidirectionalStream"]) {
+    scoped(action, socket.resolve(`${arnPrefix}:bedrock:us-east-1::foundation-model/amazon.nova-2-sonic-v1:0`));
+  }
+  expect(JSON.stringify(policy)).not.toContain("ApplyGuardrail");
+  const invokeAgent = Object.values<any>(json.Resources)
+    .flatMap((r) => [
+      ...(r.Type === "AWS::IAM::Policy" ? r.Properties.PolicyDocument.Statement : []),
+      ...(r.Type === "AWS::IAM::Role" ? (r.Properties.Policies ?? []).flatMap((p: any) => p.PolicyDocument.Statement) : []),
+    ])
+    .filter((s: any) => JSON.stringify(s.Action).includes("InvokeAgentRuntime"));
+  expect(invokeAgent).toHaveLength(1);
+  expect(invokeAgent[0].Resource).toEqual([arn, { "Fn::Join": ["", [arn, "/runtime-endpoint/*"]] }]);
+  scoped("logs:PutLogEvents", socket.resolve(`${arnPrefix}:logs:${region}:${socket.account}:log-group:/aws/bedrock-agentcore/runtimes/*`));
+  scoped("xray:PutTraceSegments", "*");
+  scoped("cloudwatch:PutMetricData", "*", { StringEquals: { "cloudwatch:namespace": "bedrock-agentcore" } });
+  const ecrPull = policy.find((s: { Action: string | string[] }) => [s.Action].flat().includes("ecr:BatchGetImage"));
+  expect(JSON.stringify(ecrPull.Resource)).toMatch(/:repository\/.*cdk-hnb659fds-container-assets-/);
+  scoped("ecr:GetAuthorizationToken", "*");
+});
+
+test("manual SSM fallback synthesizes identically with no voice flag or with explicit false", () => {
+  const normal = Template.fromStack(socketFixture({ imageSource: "asset" }).socket).toJSON();
+  const off = Template.fromStack(socketFixture({ imageSource: "asset", enableVoiceAgent: false }).socket).toJSON();
+  expect(JSON.stringify(normal)).toBe(JSON.stringify(off));
+  expect(JSON.stringify(normal)).toContain("/VicAI/voiceAgentArn");
+  expect(normal.Outputs.VoiceAgentRuntimeArn).toBeUndefined();
+});
+
+test.each([
+  [{ enableVoiceAgent: true, imageSource: "ecr" }, true, /imageSource="asset"/],
+  [{ enableVoiceAgent: true, imageSource: "asset" }, false, /Empath network mode/],
+  [{ enableVoiceAgent: true, imageSource: "asset", voiceAgentArn: "" }, true, /voiceAgentArn/],
+] as const)("rejects incompatible automatic voice configuration (%j)", (ctx, empath, error) => {
+  expect(() => socketFixture(ctx, undefined, "VicAI", empath)).toThrow(error);
 });
 
 test.each(["existingVpcId", "existingVpcCidr", "socketUrl"] as const)(

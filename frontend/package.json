@@ -9,8 +9,8 @@
     "lint": "eslint .",
     "test": "vitest --run",
     "preview": "vite preview",
-    "setup": "node -e \"console.log('Run: ../scripts/get-cdk-outputs.ps1 (Windows) or ../scripts/get-cdk-outputs.sh (Mac/Linux)')\"",
-    "check-env": "node -e \"const fs = require('fs'); if (!fs.existsSync('.env')) { console.error('❌ .env file not found! Run npm run setup'); process.exit(1); } else { console.log('✅ .env file exists'); }\""
+    "setup": "node -e \"console.log('Run: cd ../cdk && npm run local-env -- --profile <profile>')\"",
+    "check-env": "node -e \"const fs = require('fs'); if (!fs.existsSync('.env') && !fs.existsSync('.env.local')) { console.error('❌ .env file not found! Run npm run setup'); process.exit(1); } else { console.log('✅ .env file exists'); }\""
   },
   "dependencies": {
     "@radix-ui/react-accordion": "^1.2.12",

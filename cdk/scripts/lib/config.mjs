@@ -11,7 +11,7 @@ const PLACEHOLDER_PATTERNS = [
   /x{4,}/i,
 ];
 
-export const ACTIONS = ["deploy", "diff", "synth", "preflight", "bootstrap"];
+export const ACTIONS = ["deploy", "diff", "synth", "preflight", "bootstrap", "local-env"];
 const MUTATING_ACTIONS = new Set(["deploy", "bootstrap"]);
 
 export function isMutating(action) {
@@ -47,7 +47,8 @@ const CDK_ARG_ALLOWLIST = {
   deploy: /^(?:--no-rollback|--concurrency=[1-8]|--verbose)$/,
   diff: /^(?:--verbose|--strict|--no-change-set)$/,
 };
-const USAGE = `Usage: node scripts/deploy.mjs <${ACTIONS.join("|")}> (--profile <name> | --env-file <path>) [--ci] [--no-frontend] [-- <CDK args for deploy/diff>]`;
+const USAGE = `Usage: node scripts/deploy.mjs <${ACTIONS.join("|")}> (--profile <name> | --env-file <path>) [--ci] [--no-frontend] [-- <CDK args for deploy/diff>]
+local-env options: [--force] [--tunnel [--port <local-port>]]`;
 
 export function parseArgs(argv, { npmProfile, listEnvFiles = () => [] } = {}) {
   const args = { action: undefined, profile: undefined, envFile: undefined, ci: false, noFrontend: false, extraCdkArgs: [] };
@@ -65,7 +66,15 @@ export function parseArgs(argv, { npmProfile, listEnvFiles = () => [] } = {}) {
       const key = option === "--profile" ? "profile" : "envFile";
       if (args[key] !== undefined) throw new Error(`${option} can only be specified once.`);
       args[key] = value;
-    } else if (a === "--ci") args.ci = true;
+    } else if (option === "--port") {
+      const value = a === option ? rest.shift() : a.slice(option.length + 1);
+      if (args.port !== undefined || !/^[1-9]\d{0,4}$/.test(value ?? "") || Number(value) > 65535) {
+        throw new Error("--port must be specified once at most and be an integer from 1 to 65535.");
+      }
+      args.port = Number(value);
+    } else if (a === "--tunnel") args.tunnel = true;
+    else if (a === "--force") args.force = true;
+    else if (a === "--ci") args.ci = true;
     else if (a === "--no-frontend") args.noFrontend = true;
     else if (!args.action && !a.startsWith("-")) args.action = a;
     else if (npmProfile === "true" && !args.profile && ACTIONS.includes(args.action) && PROFILE_NAME.test(a) && !a.startsWith("-")) {
@@ -80,6 +89,12 @@ export function parseArgs(argv, { npmProfile, listEnvFiles = () => [] } = {}) {
     throw new Error(`${USAGE}\nAvailable .env.* files in cdk: ${listEnvFiles().join(", ") || "(none)"}`);
   }
   if (!ACTIONS.includes(args.action)) throw new Error(USAGE);
+  if (args.action === "local-env") {
+    if (args.ci || args.noFrontend) throw new Error("local-env does not accept --ci or --no-frontend.");
+    if (args.port !== undefined && !args.tunnel) throw new Error("--port requires --tunnel.");
+  } else if (args.tunnel || args.force || args.port !== undefined) {
+    throw new Error("--tunnel, --force and --port are only allowed for local-env.");
+  }
   if (args.profile && !PROFILE_NAME.test(args.profile)) {
     throw new Error("--profile must contain only letters, digits, hyphens and underscores.");
   }
@@ -115,12 +130,13 @@ const CONTEXT_KEYS = {
   ENABLE_BASTION: "enableBastion",
   ENABLE_CLOUDFRONT_WAF: "enableCloudFrontWaf",
   ENABLE_CICD: "enableCicd",
+  ENABLE_VOICE_AGENT: "enableVoiceAgent",
   IMAGE_SOURCE: "imageSource",
   CICD_SOURCE: "cicdSource",
   AMPLIFY_BRANCHES: "amplifyBranches",
 };
 const BOOLEAN_KEYS = new Set([
-  "SKIP_VPC_ENDPOINTS", "ENABLE_BASTION", "ENABLE_CLOUDFRONT_WAF", "ENABLE_CICD", "DOCKER_BUILDKIT",
+  "SKIP_VPC_ENDPOINTS", "ENABLE_BASTION", "ENABLE_CLOUDFRONT_WAF", "ENABLE_CICD", "ENABLE_VOICE_AGENT", "DOCKER_BUILDKIT",
 ]);
 const ALLOWED_KEYS = new Set([
   "AWS_ACCOUNT_ID", "AWS_REGION", "AWS_PROFILE_NAME", "DOCKER_BUILDKIT", ...Object.keys(CONTEXT_KEYS),
@@ -203,6 +219,9 @@ export function validateConfig(config, { ci = false } = {}) {
   if (!["codeconnections", "pat"].includes(ctx.cicdSource)) errors.push("CICD_SOURCE must be codeconnections or pat.");
   if (ctx.enableCicd === false && ctx.imageSource !== "asset") {
     errors.push("ENABLE_CICD=false requires IMAGE_SOURCE=asset.");
+  }
+  if (ctx.enableVoiceAgent && (ctx.imageSource !== "asset" || !ctx.subnetPrefix)) {
+    errors.push("ENABLE_VOICE_AGENT=true requires IMAGE_SOURCE=asset and Empath network mode (SUBNET_PREFIX).");
   }
   if (ctx.frontendOrigin && !isHttpsOrigin(ctx.frontendOrigin)) {
     errors.push("FRONTEND_ORIGIN must be an https origin with no path, query or fragment.");

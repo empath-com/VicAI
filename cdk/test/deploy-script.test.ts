@@ -32,6 +32,17 @@ AWS_REGION=${region}
 STACK_PREFIX=VicAI
 GITHUB_REPO=GENRx2
 `;
+const empathEnv = "EXISTING_VPC_ID=vpc-fixture\nEXISTING_VPC_CIDR=10.0.0.0/16\n" +
+  "SUBNET_PREFIX=vicai\nSOCKET_URL=wss://socket.invalid\n";
+const viteEnv = {
+  VITE_AWS_REGION: region,
+  VITE_COGNITO_USER_POOL_ID: `${region}_TestPool`,
+  VITE_COGNITO_USER_POOL_CLIENT_ID: "testclient",
+  VITE_IDENTITY_POOL_ID: `${region}:a1b2c3d4-e5f6-4012-9123-123456789abc`,
+  VITE_API_ENDPOINT: "https://api.invalid/staging/",
+  VITE_SOCKET_URL: "wss://socket.invalid",
+  VITE_APPSYNC_GRAPHQL_URL: "https://graphql.invalid/graphql",
+};
 
 // Runs main() with a fake spawn; every call is recorded.
 const mainScenario = `
@@ -40,11 +51,23 @@ const mainScenario = `
   const calls = [];
   const logs = [];
   const files = [];
+  const writes = [];
+  const removedTempDirs = [];
+  const localEnvFs = {
+    readFileSync: (file) => file.endsWith(".gitignore") ? (input.ignoreContents ?? ".env.local\\n") : input.existingLocal,
+    lstatSync: () => input.existingLocal === undefined ? undefined : { isFile: () => !input.localSymlink },
+    writeFileSync: (file, text, opts) => writes.push({ file, text, opts }),
+    mkdtempSync: (prefix) => prefix + "temporary",
+    renameSync: (from, to) => writes.push({ from, to }),
+    existsSync: () => false,
+    rmdirSync: (dir) => removedTempDirs.push(dir),
+  };
   const run = (cmd, args, opts) => {
     const call = { cmd, args, env: opts.env, cwd: opts.cwd };
     calls.push(call);
     const filter = (name) => args.find((arg) => arg.startsWith(name))?.slice(name.length);
     let response = {};
+    if (cmd === "git") return { status: input.notIgnored ? 1 : 0 };
     if (args[1] === "bootstrap") {
       call.emptyDir = readdirSync(opts.cwd).length === 0;
       return { status: input.bootstrapStatus ?? 0 };
@@ -57,7 +80,11 @@ const mainScenario = `
     if (args[1] === "get-parameter" && args.includes("/VicAI/voiceAgentArn")) response = input.voiceArn ?? "placeholder";
     if (args[1] === "describe-vpcs") response = { Vpcs: [{ CidrBlockAssociationSet: [{ CidrBlock: "10.0.0.0/16" }] }] };
     if (args[1] === "describe-subnets") {
-      response = { Subnets: [{ SubnetId: filter("Name=tag:Name,Values="), CidrBlock: "10.0.1.0/24" }] };
+      const name = filter("Name=tag:Name,Values=");
+      response = { Subnets: [{
+        SubnetId: name, CidrBlock: "10.0.1.0/24",
+        AvailabilityZoneId: name.includes("-front-") ? "cac1-az3" : (input.backendAzId ?? "cac1-az4"),
+      }] };
     }
     if (args[1] === "describe-route-tables") {
       const subnet = filter("Name=association.subnet-id,Values=");
@@ -74,6 +101,15 @@ const mainScenario = `
     if (args[1] === "describe-stacks" && args.includes("VicAI-Amplify") && !input.noAppId) {
       response = [{ OutputKey: "AmplifyAppId", OutputValue: "app" }];
     }
+    if (args[1] === "get-app") response = input.viteEnv;
+    if (input.argv[0] === "local-env" && args[1] === "describe-stacks" && args.includes("VicAI-EcsSocket")) {
+      response = [{ OutputKey: "NetworkLoadBalancerDnsName", OutputValue: "internal-nlb.elb.invalid" }];
+    }
+    if (args[1] === "describe-instances") {
+      response = { Reservations: [{ Instances: input.noBastion ? [] : [{
+        InstanceId: "i-abcdef123456789ab", State: { Name: input.bastionState ?? "running" },
+      }] }] };
+    }
     if (args[1] === "start-job") {
       if (args.includes(input.failedRelease)) return { status: 1, stderr: "release failed" };
       response = { jobSummary: { jobId: "job-test" } };
@@ -88,9 +124,11 @@ const mainScenario = `
     nodePath: "node",
     listEnvFiles: () => [".env.example", ".env.vicai-staging"],
     readFile: (file) => { files.push(file); return input.text; },
+    localEnvFs,
   });
   const bootstrap = calls.find(({ args }) => args[1] === "bootstrap");
-  return { code, calls, logs, files, devNull, tmpDir: tmpdir(), bootstrapDirRemoved: bootstrap && !existsSync(bootstrap.cwd) };
+  return { code, calls, logs, files, writes, removedTempDirs, devNull, tmpDir: tmpdir(),
+    bootstrapDirRemoved: bootstrap && !existsSync(bootstrap.cwd) };
 `;
 
 describe("deploy script config validation", () => {
@@ -109,6 +147,9 @@ describe("deploy script config validation", () => {
     ["FRONTEND_ORIGIN=https://ui.invalid/path", /FRONTEND_ORIGIN/],
     ["AMPLIFY_BRANCHES=main,REPLACE_ME", /Placeholder/],
     ["ENABLE_CICD=false\nIMAGE_SOURCE=ecr", /requires IMAGE_SOURCE=asset/],
+    ["ENABLE_VOICE_AGENT=yes", /must be true or false/],
+    ["ENABLE_VOICE_AGENT=true", /requires IMAGE_SOURCE=asset and Empath network mode/],
+    [`${empathEnv}ENABLE_VOICE_AGENT=true\nIMAGE_SOURCE=ecr`, /requires IMAGE_SOURCE=asset and Empath network mode/],
     ["IMAGE_SOURCE=invalid", /IMAGE_SOURCE must be/],
     ["CICD_SOURCE=invalid", /CICD_SOURCE must be/],
   ])("rejects invalid dotenv data (%s) before spawning anything", (line, error) => {
@@ -119,6 +160,105 @@ describe("deploy script config validation", () => {
     expect(calls).toEqual([]);
     expect(logs.join("\n")).toMatch(error);
     expect(logs.join("\n")).not.toContain("never-log-this");
+  });
+
+  describe("automatic voice preflight", () => {
+    it.each([
+      ["ca-central-1", "cac1-az4", 0, /\[ OK \].*Backend subnet .*supported AgentCore AZ ID/],
+      ["ca-central-1", "cac1-az3", 1, /\[FAIL\].*Backend subnet .*got cac1-az3/],
+      ["us-west-2", "usw2-az1", 0, /\[WARN\].*No support table entry/],
+    ] as const)("checks backend AZ IDs for %s / %s", (testRegion, backendAzId, expectedCode, message) => {
+      const { code, calls, logs } = runScenario(mainScenario, {
+        argv: ["preflight", "--profile", profile], callerAccount: account, env: {}, backendAzId,
+        text: baseEnvFile.replace(region, testRegion) + empathEnv + "ENABLE_VOICE_AGENT=true\n",
+      });
+      expect(code).toBe(expectedCode);
+      expect(logs.join("\n")).toMatch(message);
+      expect(calls.some(({ args }: { args: string[] }) => args.includes("/VicAI/voiceAgentArn"))).toBe(false);
+    });
+  });
+
+  describe("local-env", () => {
+    const local = (extra: object = {}, flags: string[] = []) => runScenario(mainScenario, {
+      argv: ["local-env", "--profile", profile, ...flags], callerAccount: account, env: {},
+      text: baseEnvFile, viteEnv, ...extra,
+    });
+
+    it("verifies the account first, then writes only the seven app variables without logging values", () => {
+      const { code, calls, logs, writes } = local({ viteEnv: { ...viteEnv, VITE_UNEXPECTED: "never-write" } });
+      expect(code).toBe(0);
+      expect(calls.filter(({ cmd }: { cmd: string }) => cmd === "aws").map(({ args }: { args: string[] }) => args.slice(0, 2)))
+        .toEqual([["sts", "get-caller-identity"], ["cloudformation", "describe-stacks"], ["amplify", "get-app"]]);
+      expect(calls[3].args).toEqual(expect.arrayContaining(["--app-id", "app", "--profile", profile, "--region", region]));
+      expect(writes).toHaveLength(1);
+      expect(writes[0].file).toMatch(/frontend[\\/]\.env\.local$/);
+      const [header, ...lines] = writes[0].text.trimEnd().split("\n");
+      expect(header).toBe("# Generated by VicAI local-env. Do not edit.");
+      expect(Object.fromEntries(lines.map((line: string) => line.split("=")))).toEqual(viteEnv);
+      for (const value of Object.values(viteEnv)) expect(logs.join("\n")).not.toContain(value);
+      const blocked = local({ callerAccount: otherAccount });
+      expect(blocked.code).toBe(1);
+      expect(blocked.calls).toHaveLength(1);
+      expect(blocked.writes).toEqual([]);
+    });
+
+    it.each([
+      [{ notIgnored: true }, /untracked and ignored/],
+      [{ ignoreContents: "" }, /untracked and ignored/],
+      [{ existingLocal: "# handwritten" }, /use --force/],
+      [{ existingLocal: "", localSymlink: true }, /not a regular file/],
+      [{ viteEnv: { ...viteEnv, VITE_API_ENDPOINT: "https://bad.invalid/${never-log}" } }, /valid VITE_API_ENDPOINT/],
+      [{ viteEnv: { ...viteEnv, VITE_IDENTITY_POOL_ID: undefined } }, /valid VITE_IDENTITY_POOL_ID/],
+    ] as const)("does not write unsafe or invalid inputs (%j)", (extra, message) => {
+      const { code, logs, writes } = local(extra);
+      expect(code).toBe(1);
+      expect(writes).toEqual([]);
+      expect(logs.join("\n")).toMatch(message);
+      expect(logs.join("\n")).not.toContain("never-log");
+    });
+
+    it.each([
+      ["# handwritten", ["--force"]],
+      ["# Generated by VicAI local-env. Do not edit.\r\n", []],
+    ] as const)("replaces an authorized existing file (%j)", (existingLocal, flags) => {
+      const { code, writes, removedTempDirs } = local({ existingLocal }, [...flags]);
+      expect(code).toBe(0);
+      expect(writes[1].to).toMatch(/frontend[\\/]\.env\.local$/);
+      expect(removedTempDirs).toHaveLength(1);
+    });
+
+    it.each([
+      ["running", [], 8080],
+      ["stopped", ["--port", "8020"], 8020],
+    ] as const)("prints but does not execute the tunnel commands for a %s bastion", (bastionState, flags, port) => {
+      const { code, calls, writes, logs } = local({ bastionState }, ["--tunnel", ...flags]);
+      expect(code).toBe(0);
+      expect(writes[0].text).toContain(`VITE_SOCKET_URL=ws://localhost:${port}\n`);
+      const bastion = calls.find(({ args }: { args: string[] }) => args.includes("describe-instances"));
+      expect(bastion.args).toEqual(expect.arrayContaining([
+        "Name=tag:Name,Values=bastion", "Name=tag:aws:cloudformation:stack-name,Values=VicAI-VpcStack",
+      ]));
+      expect(logs).toContain(`VicAI bastion state: ${bastionState}.`);
+      const start = `aws ec2 start-instances --instance-ids i-abcdef123456789ab --profile ${profile} --region ${region}`;
+      if (bastionState === "stopped") expect(logs).toContain(start);
+      else expect(logs).not.toContain(start);
+      expect(logs).toContain("aws ssm start-session --target i-abcdef123456789ab " +
+        "--document-name AWS-StartPortForwardingSessionToRemoteHost " +
+        `--parameters "host=internal-nlb.elb.invalid,portNumber=80,localPortNumber=${port}" --profile ${profile} --region ${region}`);
+      expect(calls.some(({ args }: { args: string[] }) => args.includes("start-instances") || args.includes("start-session"))).toBe(false);
+    });
+
+    it("refuses a tunnel without a bastion or a valid port", () => {
+      const missing = local({ noBastion: true }, ["--tunnel"]);
+      expect(missing.code).toBe(1);
+      expect(missing.logs.join("\n")).toMatch(/exactly one VicAI bastion/);
+      expect(missing.writes).toEqual([]);
+      for (const flags of [["--tunnel", "--port", "65536"], ["--port", "8020"]]) {
+        const invalid = local({}, flags);
+        expect(invalid.code).toBe(1);
+        expect(invalid.calls).toEqual([]);
+      }
+    });
   });
 
   it("JSON-encodes non-string context values for -c", () => {

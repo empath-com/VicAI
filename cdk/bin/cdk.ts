@@ -127,8 +127,8 @@ const turnServerStack = new TurnServerStack(
 
 // Voice agent is hosted on Bedrock AgentCore — pass the runtime ARN
 // to the socket-server so it can connect via SigV4-signed WebSocket.
-// Priority: 1) -c voiceAgentArn="..." context override  2) SSM parameter /{StackPrefix}/voiceAgentArn
-const voiceAgentArn = app.node.tryGetContext("voiceAgentArn") || "";
+// In manual mode use the context override, then the SSM parameter fallback.
+const voiceAgentArn = app.node.tryGetContext("voiceAgentArn");
 
 const ecsSocketStack = new EcsSocketStack(
   app,

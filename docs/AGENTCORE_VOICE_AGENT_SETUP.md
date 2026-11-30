@@ -27,11 +27,13 @@
 
 The Patient Interaction Practice Tool voice feature uses **Amazon Bedrock AgentCore** to host the voice agent container. Both text and voice chat flow through the ECS Socket.IO server — this unified WebSocket approach replaced the earlier Lambda + AppSync design for text chat, giving both modalities consistent low-latency streaming and a single connection point for the frontend. Voice additionally requires a connection from the socket server to the AgentCore runtime for bidirectional audio streaming with Nova Sonic 2.0. AgentCore provides the managed runtime for this: it hosts the container, handles health checks, and exposes a SigV4-authenticated WebSocket endpoint that the socket server connects to.
 
-The voice agent container itself is built and pushed to ECR by the CI/CD pipeline (`cdk/voice-agent/`), but the **AgentCore runtime** that hosts it must be created and configured in the AWS Console. The CDK deployment then references the AgentCore runtime ARN so the socket server knows where to route voice traffic.
+The voice agent image is built from `cdk/voice-agent/`. For a manual deployment, create the **AgentCore runtime** in the AWS Console and give its ARN to CDK so the socket server can route voice traffic. VicAI can instead manage both the image and runtime in CDK.
 
 ### VicAI (asset images, existing VPC)
 
-Follow the console steps below with these substitutions:
+Prefer the [automatic VicAI setup](./VICAI_DEPLOYMENT.md#5-voice-agent-agentcore): set `ENABLE_VOICE_AGENT=true` with asset images and Empath network settings. CDK supplies the runtime ARN to the socket task and outputs `VoiceAgentRuntimeArn`; the console steps, ARN override and SSM parameter are not needed. Preflight checks backend AZ IDs where a support list is available.
+
+For manual hosting (`ENABLE_VOICE_AGENT` unset or false), follow the console steps below with these substitutions:
 
 - Use the `VoiceAgentImageUri` output of `<StackPrefix>-EcsSocket`, not a pipeline `:latest` tag. The URI changes when the voice agent asset changes; update the AgentCore runtime to use the new URI after deploy.
 - Create the runtime in the stack's region. Select `EXISTING_VPC_ID` and the `<SUBNET_PREFIX>-back-*` subnets.
@@ -179,7 +181,7 @@ Once the agent is hosted, you will likely see a popup or notification asking you
    - `AmazonDynamoDBFullAccess_v2` (for conversation history in DynamoDB)
    - `AWSSecretsManagerClientReadOnlyAccess` (for reading RDS credentials from Secrets Manager)
 
-These two policies, combined with the default `AmazonBedrockAgentCoreRuntimeExecutionPolicy`, cover all the permissions the voice agent needs and nothing more.
+These managed policies grant broader access than the voice agent needs. The automatic VicAI route instead grants DynamoDB access to the conversation table and Secrets Manager access to the database user secret only.
 
 ---
 
@@ -195,6 +197,8 @@ The socket server needs the AgentCore runtime ARN to construct the SigV4-signed 
 4. Under **Agent and tool details**, you will find the **Runtime ARN**. Copy this value.
 
 ### 5.2 Passing the ARN to the CDK Deployment
+
+> **VicAI:** do not use the commands in this section. They bypass the account check and the VicAI network settings. Use [VICAI_DEPLOYMENT.md](./VICAI_DEPLOYMENT.md) instead.
 
 There are two ways to pass the ARN. Both work, but SSM is cleaner for ongoing use.
 
@@ -236,6 +240,8 @@ The `EcsSocketStack` falls back to reading `/{StackPrefix}/voiceAgentArn` from S
 
 ## 6. Updating the Voice Agent After Code Changes
 
+For automatic VicAI hosting, the next CDK deployment updates the runtime from the new asset. The remaining steps are for manually hosted runtimes.
+
 When you push code changes to `cdk/voice-agent/`, the CI/CD pipeline builds a new Docker image and pushes it to ECR. However, AgentCore does not automatically pick up the new image. You need to manually trigger an update so the runtime uses the latest container.
 
 This also applies if the voice agent behavior is not updating after a redeploy, or if something else caused the ECR image to change (e.g. a new CodePipeline run).
@@ -269,7 +275,7 @@ Connecting to AgentCore WebSocket: wss://bedrock-agentcore...
 AgentCore WebSocket connected (session: ...)
 ```
 
-If you see `VOICE_AGENT_ENDPOINT` is empty in the logs, the ARN was not passed correctly. Verify the CDK context value or SSM parameter.
+If you see `VOICE_AGENT_ENDPOINT` is empty in the logs, the ARN was not passed correctly. Verify the `VoiceAgentRuntimeArn` output in automatic mode, or the CDK context value or SSM parameter in manual mode.
 
 ### Test a voice session
 

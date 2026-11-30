@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { contextArgs, isMutating, listEnvFiles, loadConfig, parseArgs } from "./config.mjs";
+import { runLocalEnv } from "./local-env.mjs";
 import {
   assertAccount,
   buildChildEnv,
@@ -104,6 +105,11 @@ export async function main(argv, deps = {}) {
     // Every remaining action talks to AWS: confirm the account first, never default to another one.
     const identity = getIdentity({ run, env, config, ci });
     assertAccount(identity, config);
+    if (action === "local-env") {
+      log("Verified the configured AWS account.");
+      runLocalEnv({ run, env, config, args, cdkDir, log, io: deps.localEnvFs });
+      return 0;
+    }
     log(`Verified AWS account ${identity.account} (${config.region}).`);
 
     if (action === "diff") {

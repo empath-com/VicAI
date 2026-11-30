@@ -69,7 +69,7 @@ In the Systems Manager Parameter Store console, create:
 | `/<StackPrefix>/CloudFrontPublicKey` | String | Public PEM corresponding to the signing key. Delete the local PEM files after storing both keys. |
 | `pipt-owner-name` | String | GitHub owner. |
 | `/<StackPrefix>/AllowedEmailDomains` | SecureString | Comma-separated allowed email domains. Set this in the console, not in shell history. |
-| `/<StackPrefix>/voiceAgentArn` | String | Initially `placeholder`. |
+| `/<StackPrefix>/voiceAgentArn` | String | Manual voice setup only; initially `placeholder`. Omit with `ENABLE_VOICE_AGENT=true`. |
 
 Create the RDS service-linked role once per account (skip if it already exists). The deploy principal needs permission to create IAM roles during CDK bootstrap. Bootstrap targets the configured region, plus `us-east-1` when CloudFront WAF is enabled.
 
@@ -108,7 +108,11 @@ Preflight checks Docker, CDK bootstrap, required Secrets Manager and SSM entries
 
 ## 5. Voice agent (AgentCore)
 
-The voice agent image is built as an arm64 asset. After the first deploy:
+**Automatic (recommended for VicAI):** Set `ENABLE_VOICE_AGENT=true` in the deployment configuration, with `IMAGE_SOURCE=asset` and the Empath network settings (`SUBNET_PREFIX`). CDK deploys the arm64 asset as a Bedrock AgentCore runtime in the backend subnets and sets the socket task's endpoint directly. Read `VoiceAgentRuntimeArn` from `<StackPrefix>-EcsSocket`. Do not pass `voiceAgentArn` or create the SSM parameter for this mode. Subsequent deploys update the runtime when the image changes.
+
+Automatic preflight checks the actual backend subnet AZ IDs (not their account-specific letters). The `ca-central-1` list (`cac1-az1`, `cac1-az2`, `cac1-az4`) is **TO BE CONFIRMED**; preflight warns for regions that have no list. Verify Nova Sonic model access in `us-east-1` regardless of the runtime region.
+
+**Manual (default):** Omit `ENABLE_VOICE_AGENT` or set it to `false`. The voice image is still built as an arm64 asset. After the first deploy:
 
 1. Read the `VoiceAgentImageUri` output of `<StackPrefix>-EcsSocket`.
 2. Create the AgentCore runtime from that image following [the VicAI AgentCore setup](./AGENTCORE_VOICE_AGENT_SETUP.md#vicai-asset-images-existing-vpc).
@@ -132,6 +136,25 @@ npm run deploy -- --profile vicai-stg
 
 With `SUBNET_PREFIX` (EC's network) the socket server sits behind an internal ALB/NLB and TLS terminates externally. Configure the external TLS endpoint for the confirmed `SOCKET_URL` host to forward to the NLB DNS name printed by deploy (`NetworkLoadBalancerDnsName`). Amplify reads the URL from SSM, so if it changes, redeploy and re-run the Amplify release.
 
+### Local testing against staging
+
+From `cdk/`, use the staging profile to copy the deployed Amplify app's seven frontend settings:
+
+```bash
+npm run local-env -- --profile vicai-stg
+```
+
+The command verifies the AWS account first and only reads from AWS. It writes ignored `frontend/.env.local` without printing the values. A hand-written file is protected unless you explicitly add `--force`. From `frontend/`, run `npm run dev` and open `http://localhost:5173`. The API and socket server already allow that origin in CORS.
+
+If staging's external socket URL is unreachable, use the VicAI bastion to forward the socket connection only:
+
+```bash
+npm run local-env -- --profile vicai-stg --tunnel
+# Optional: add --port 8020 to replace the default local port 8080.
+```
+
+The script writes a localhost WebSocket URL and prints the AWS CLI command for an SSM session to the internal NLB on port 80. It shows the bastion state and prints a start command if stopped; it executes neither command. Install the Session Manager plugin and use a profile permitted to start the session. If stopped, start the bastion and wait until it is online in Session Manager, then run the printed session command and keep it open while testing. The ALB security group allows HTTP from the VPC CIDR, including the bastion. API, Cognito, and AppSync still point to staging; use a staging account and test data.
+
 ## 7. Amplify and GitHub
 
 Amplify uses the `github-personal-access-token` secret and automatically builds configured branches on push. The comma-separated branches in `AMPLIFY_BRANCHES` must exist in the GitHub repo; the list defaults to just `GITHUB_BRANCH`. If the GitHub token changes, update the secret and redeploy. Set `FRONTEND_ORIGIN` to add an extra HTTPS origin (no path or trailing slash) to API CORS.
@@ -153,8 +176,8 @@ The verify job runs `npm ci`, `npm run build` and `npm test` with read-only repo
 - All stacks `CREATE_COMPLETE` / `UPDATE_COMPLETE`; `<StackPrefix>-Amplify` outputs `AmplifyAppId`.
 - Amplify jobs for each branch succeed; the app URL loads and sign-in works.
 - The `SOCKET_URL` host accepts TLS and a chat connects through the NLB.
-- Lambda `TextGen` and `DataIngest` run the intended image; DB migrations ran (DBFlow stack).
-- Voice agent ARN parameter is no longer `placeholder`.
+- Lambda `TextGen` and `DataIngest` run the intended image; DB migrations ran (DBFlow stack). The Api stack already creates the embedding bucket and passes its name to ingestion as `EMBEDDING_BUCKET_NAME`; no manual bucket is needed.
+- Automatic voice: `VoiceAgentRuntimeArn` is present and the runtime is active. Manual voice: the ARN parameter is no longer `placeholder`.
 
 ## 10. Rollback
 
