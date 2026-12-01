@@ -36,10 +36,13 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 - [x] All four container images build locally (text generation, data ingestion, socket server amd64; voice agent arm64).
 - [x] Copilot reviews: deploy tooling (GPT-6.2 Astra), infrastructure (GPT-6.1 Sol), behaviour and Phase 0 (Gemini 4 Neon); fixes applied, then a final review by Claude.
 - [x] Read-only preflight against the target account: VPC, CIDR, subnets, routes and Lambda concurrency pass.
-- [ ] Owner: one-time account setup (preflight still fails on these): CDK bootstrap in both regions, RDS service-linked role, three secrets, three SSM parameters (a fourth, `voiceAgentArn`, only without `ENABLE_VOICE_AGENT`). See [VICAI_DEPLOYMENT.md](VICAI_DEPLOYMENT.md).
+- [x] One-time staging account setup (agent-run with owner approval; the owner created the GitHub token secret). Preflight at `0d84c1c4`: 0 failures, 3 expected warnings about VPC endpoints.
 - [x] AgentCore runtime created by CDK when `ENABLE_VOICE_AGENT=true`; `local-env` configures the local website against staging. Both locally verified only; reviewed by Gemini 4 Neon and GPT-6.1 Sol.
 - [ ] Owner: after the first deploy, point external DNS/TLS at the NLB.
-- [ ] Owner only: run the single command and verify sign-in, text streaming, mic/audio round trip, transcript persistence, question matching and completion/debrief in VicAI. Agents made read-only AWS calls only; nothing has been deployed. During testing the deploy action was invoked and refused by its own guards before CDK ran; no stacks exist in either region.
+- [x] Staging backend, agent-run 2026-11-30 under the owner's exception, revision `0d84c1c4`, `--no-frontend`: 7 of 8 stacks created (all but Amplify). Read-only checks: migrations completed, database and proxy available, socket service 1/1 and healthy, AgentCore runtime `READY`, bastion online in SSM, new flow log delivering. Earlier attempts: one stopped before creating stacks (stale static keys, fixed in `409064ea`); one failed on organization policy.
+- [x] Local testing path: SSM tunnel to the socket `/health` and Socket.IO polling handshake pass; API CORS preflight passes; local site serves. `frontend/.env.local` was written from stack outputs because `local-env` needs the Amplify app.
+- [ ] Amplify: app creation refused by GitHub (403 listing repository webhooks with the stored token). Update the token, then redeploy; CDK replaces the rolled-back stack. Deploy exits 1 until then.
+- [ ] Not yet tested: sign-in, text streaming, Bedrock model calls, mic/audio round trip, transcript persistence, question matching, completion/debrief.
 
 ## Decisions log
 
@@ -51,6 +54,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | 2026-11-30 | Select VicAI deployment settings by AWS profile using dotenv. | Keep per-account files private; require an explicit profile or env file, and verify the caller's account before any AWS-backed command. |
 | 2026-11-30 | Owner permits agent deploys to VicAI staging "for now", without the frontend. Target repository is `empath-com/VicAI`. | Exception recorded in AGENTS.md; production, Empath and GENRx remain off limits. |
 | 2026-11-30 | Preserve the imported source and working voice configuration. | `legacy/ec/` is reference-only until Phase 8. Removal of TURN/WebRTC needs a Phase 5 decision; removal of AgentCore additionally needs a replacement that passes parity. |
+| 2026-11-30 | Owner approved deleting the one failed VPC stack (protection disabled for it only) and retaining flow logs. | One-time exception; no standing permission to destroy stacks. |
 | 2026-11-30 | Prefer opt-in CDK management of the VicAI AgentCore voice runtime; keep the manual fallback. | `ENABLE_VOICE_AGENT=true` uses asset images and Empath backend subnets without an SSM ARN. The Canada Central AZ ID list still needs owner confirmation. |
 
 ## Known issues left in place (no feature changes)
@@ -61,6 +65,8 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 - Voice guardrails are inactive: the voice agent only screens text when `BEDROCK_GUARDRAIL_ID` is set, which the GENRx2 setup never does, and it looks in `us-east-1` while the guardrail is created in the stack's region. Text chat is not affected.
 - The voice agent copies its temporary AWS credentials into environment variables at session start, so a runtime instance reused past their expiry could fail until recycled.
 - With the optional pipeline on, it can update Lambda code outside CDK, as in Empath.
+
+- The organization denies creating VPC endpoints and deleting flow logs. VicAI staging uses `SKIP_VPC_ENDPOINTS=true`; its flow log is retained (`0d84c1c4`). One orphaned flow log and its log group from the failed attempt need removal by the cloud team. Preflight does not detect such policies.
 
 ## Owner questions / blockers
 
