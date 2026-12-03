@@ -8,7 +8,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 |---|---|---|
 | 0 | Import, tooling isolation, inventory and guides | Complete, with pre-existing gaps noted below |
 | 1 | CDK restructure and CI/CD integration | Complete for the owner's scope: restructure and idle mode verified offline and by a live staging diff; CI/CD connections deferred by the owner |
-| 2 | Schema union, data and Cognito user migration | Pending |
+| 2 | Schema union, data and Cognito user migration | Built and tested locally; no data or user migration run (owner instruction); migrations 004–006 apply on the next deploy |
 | 3 | Role Lambdas on a shared request pipeline | Pending |
 | 4 | Split Python generation helpers and prompts | Pending |
 | 4A | Model catalogue, selection persistence and routing | Pending |
@@ -46,6 +46,16 @@ Owner scope, 2026-12-02: complete Phase 1 with Copilot workers, but keep the one
   - Purpose-specific model parameters (`EMPATHY_MODEL_PARAM` etc.), Polly and extra invoke permissions: move to Phases 3 and 4A with their first consumer, to avoid unused permissions.
   - `VITE_SIMULATED_ROLE`/`VITE_PRACTITIONER_ROLE`: never present in GENRx2.
   - `TurnServerStack` and the voice-agent pipeline entry stay until the Phase 5 transport decision.
+
+## Phase 2 checklist
+
+Owner scope, 2026-12-02: set up the user migration scripts but do not migrate any users or data.
+
+- [x] Schema union migrations 004–006 (`cbb43bec`): EC empathy and lifecycle columns, EC prompt-history and conversation-analytics tables keyed by `chat_id`, nullable model/voice selection fields and evaluation run provenance. Existing GENRx2 personas backfilled to `voice_llm` / `nova-2-sonic`; base, sample and debrief model keys stay NULL so the deployed defaults apply; existing groups get `claude-haiku-5-5` as empathy judge. Verified with `node cdk/scripts/test-migrations.mjs` (Postgres 16 container): up from empty, down to 003, up again, backfills, constraints and grants. They run automatically on the next deploy of the DBFlow stack.
+- [x] EC data migration scripts (`9052ac14`, `cdk/scripts/ec-migration/`): restore EC data into `ec_legacy`, copy in one transaction with UUIDs preserved, verify counts, references and mapped values. Preflight aborts on email/key conflicts, NULL sender flags and unresolvable enrollments; database statement timeouts are lifted per session. Reviewed by Gemini 4 Neon (two high findings fixed). `test-local.sh` passes against two throwaway containers with synthetic data. **Not run against any real database.**
+- [x] Cognito user migration trigger (`b5866d93`), off unless `EC_USER_POOL_ID`/`EC_USER_POOL_CLIENT_ID`/`EC_USER_POOL_REGION` are set; cross-account forgotten-password lookups through an optional `EC_MIGRATION_ROLE_ARN`; `cognito_sub` backfill on sign-in within Cognito's time limit; browser password-flow retry only when built with `VITE_EC_MIGRATION_SIGNIN=true`. Reviewed by GPT-6.1 Sol (five findings fixed). With the keys unset, templates are unchanged. **Not enabled.** See [EC_USER_MIGRATION.md](EC_USER_MIGRATION.md).
+- [ ] Owner decisions before a real migration: EC pool account and role, migration window, `docs/dbschema.png` regeneration, S3 object copy and re-ingestion.
+- Note: `simulation_groups.analytics_enabled` defaults to true as the proposal specifies, so existing GENRx2 groups will produce analytics jobs once Phase 3/4 wire analytics into conclude.
 
 ## Today: VicAI deployable
 
