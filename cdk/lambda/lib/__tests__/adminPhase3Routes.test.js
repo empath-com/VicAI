@@ -1,0 +1,149 @@
+jest.mock("postgres", () => jest.fn(), { virtual: true });
+jest.mock("@aws-sdk/client-secrets-manager", () => ({ SecretsManagerClient: jest.fn() }), { virtual: true });
+jest.mock("@aws-sdk/client-s3", () => ({ S3Client: jest.fn() }), { virtual: true });
+jest.mock("@aws-sdk/client-cognito-identity-provider", () => ({
+  CognitoIdentityProviderClient: jest.fn(),
+}), { virtual: true });
+
+const mockSsm = jest.fn();
+const mockBedrock = jest.fn();
+jest.mock("@aws-sdk/client-ssm", () => ({
+  SSMClient: jest.fn(() => ({ send: mockSsm })),
+  GetParameterCommand: jest.fn((input) => input),
+}), { virtual: true });
+jest.mock("@aws-sdk/client-bedrock-runtime", () => ({
+  BedrockRuntimeClient: jest.fn(() => ({ send: mockBedrock })),
+  ConverseCommand: jest.fn((input) => input),
+}), { virtual: true });
+
+const { createReplay } = require("./equivalence/replay");
+const { createRoleRequestHandler } = require("../shared/requestPipeline");
+const { routeDomains } = require("../../adminFunction/routes/domains");
+const { validateAndNormalizeSql } = require("../../adminFunction/analytics/scopedAnalytics");
+
+const orgId = "00000000-0000-4000-8000-000000000001";
+const groupId = "00000000-0000-4000-8000-000000000002";
+const org = [{ organization_id: orgId }];
+const admin = [{ roles: ["admin"] }];
+const student = [{ roles: ["student"] }];
+const stats = [
+  ["active_students_count", "active_students", "u.last_sign_in"],
+  ["completed_exercises_count", "completed_students", "si.last_accessed"],
+  ["active_students_trend", null, "u.last_sign_in"],
+  ["completed_exercises_trend", null, "si.last_accessed"],
+];
+const analytics = "POST /admin/ai_analytics_query";
+const question = { question: "How many chats are there?" };
+
+function setup(script) {
+  const replay = createReplay(script, []);
+  replay.sql.begin = jest.fn(async (_, useTransaction) => useTransaction(replay.sql));
+  const handler = createRoleRequestHandler({ role: "admin", routeDomains, getDbConnection: async () => replay.sql });
+  return {
+    ...replay,
+    async call(route, { query = null, body = null, groups = [] } = {}) {
+      const [httpMethod, resource] = route.split(" ");
+      const res = await handler({
+        httpMethod, resource, queryStringParameters: query, body: JSON.stringify(body),
+        headers: { Origin: "https://learner.example.test" },
+        requestContext: { authorizer: { email: "admin@example.test", cognitoGroups: JSON.stringify(groups) } },
+      }, {});
+      replay.verify();
+      return { status: res.statusCode, body: JSON.parse(res.body) };
+    },
+  };
+}
+
+beforeEach(() => {
+  jest.spyOn(console, "log").mockImplementation(() => {});
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  mockSsm.mockReset();
+  mockBedrock.mockReset();
+});
+afterEach(() => jest.restoreAllMocks());
+
+test.each(stats)("%s counts distinct students from scoped non-preview enrollments", async (name, field, date) => {
+  const rows = field ? [{ count: 2 }] : [{ day: "2026-02-01", count: 2 }];
+  const replay = setup([admin, org, rows]);
+  expect(await replay.call(`GET /admin/${name}`, { query: { days: "7", simulation_group_id: groupId } }))
+    .toEqual({ status: 200, body: field ? { [field]: 2 } : rows });
+  const query = replay.queries[2];
+  expect(query.params).toEqual([orgId, orgId, 6, groupId]);
+  expect(query.text).toContain("u.organization_id = $1 AND sg.organization_id = $2 AND e.enrollment_type <> 'preview'");
+  expect(query.text).toContain(`AND ${date} >= CURRENT_DATE`);
+  expect(query.text).toContain("AND e.simulation_group_id = $4");
+  expect(query.text).toContain("COUNT(DISTINCT u.user_id)");
+  if (!field) expect(query.text).toContain("GROUP BY day ORDER BY day");
+  if (name.startsWith("completed")) expect(query.text).toContain("AND si.is_completed = TRUE");
+});
+
+test.each([...stats.map(([name]) => `GET /admin/${name}`), analytics])("%s rejects non-admins", async (route) => {
+  const replay = setup([student]);
+  expect(await replay.call(route, { body: question })).toEqual({
+    status: 403, body: { error: "Forbidden: insufficient role" },
+  });
+  expect(mockSsm).not.toHaveBeenCalled();
+});
+
+test.each([
+  ...stats.map(([name]) => `GET /admin/${name}`),
+  analytics,
+  "GET /admin/empathy_prompts", "POST /admin/update_empathy_prompt", "POST /admin/restore_empathy_prompt",
+])("%s denies Cognito bootstrap admins without organization membership", async (route) => {
+  const replay = setup([[], []]);
+  expect(await replay.call(route, { body: { ...question, prompt_content: "Prompt" }, groups: ["admin"] })).toEqual({
+    status: 403, body: { error: "Forbidden: organization membership required" },
+  });
+  expect(mockSsm).not.toHaveBeenCalled();
+});
+
+test("body-based empathy restore defaults an unrecognized tool to the CARE snapshot", async () => {
+  const replay = setup([admin, org, []]);
+  expect(await replay.call("POST /admin/restore_empathy_prompt", {
+    body: { prompt_content: "Prompt", empathy_tool: "unsupported" },
+  })).toEqual({ status: 200, body: { message: "Empathy prompt restored successfully" } });
+  expect(replay.queries[2].params).toEqual([orgId, "Prompt", "CARE", "submit_empathy_evaluation", "strict", "1"]);
+});
+
+test.each([
+  "DELETE FROM users",
+  "WITH a_data AS (UPDATE users SET user_id = 'x' RETURNING *) SELECT * FROM a_data",
+  "SELECT * INTO a_copy FROM users",
+  "CREATE TABLE a_copy (a_id int)",
+  "SELECT 1; SELECT 2", "SELECT 1;",
+  "/* explanatory */ SELECT 1", "SELECT * FROM users -- ignore", "SELECT 1 /* nested */",
+  "SELECT * FROM public.users", "SELECT user_email FROM users", "SELECT pg_sleep(30)",
+  "SELECT * FROM pg_catalog.pg_roles", "SELECT * FROM users) OFFSET (1",
+])("rejects unsafe model SQL: %s", (text) => {
+  expect(() => validateAndNormalizeSql(text)).toThrow();
+});
+
+test("uses the deployment model and applies the cap outside the model's limit", async () => {
+  jest.replaceProperty(process, "env", {
+    ...process.env, BEDROCK_LLM_PARAM: "/Example/BedrockLLMId", ANALYTICS_BEDROCK_REGION: "us-east-1",
+  });
+  mockSsm.mockResolvedValue({ Parameter: { Value: "deployment-model" } });
+  mockBedrock.mockResolvedValue({ output: { message: { content: [{ text: JSON.stringify({
+    sql: "WITH a_counts AS (SELECT COUNT(*) AS a_count FROM chats GROUP BY status) SELECT * FROM a_counts LIMIT 500",
+    chartType: "table",
+  }) }] } } });
+  const rows = Array.from({ length: 500 }, (_, i) => ({ a_count: i }));
+  const replay = setup([admin, org, [], [], [], rows]);
+  const reply = await replay.call(analytics, { body: { ...question, modelId: "ignored" } });
+  expect(mockSsm).toHaveBeenCalledWith({ Name: "/Example/BedrockLLMId" });
+  expect(require("@aws-sdk/client-bedrock-runtime").BedrockRuntimeClient).toHaveBeenCalledWith({ region: "us-east-1" });
+  expect(mockBedrock).toHaveBeenCalledWith(expect.objectContaining({ modelId: "deployment-model" }));
+  const schema = mockBedrock.mock.calls[0][0].system[0].text;
+  expect(schema).toContain("conversation_metric_counts (chat_id, metric_key, metric_count)");
+  expect(schema).not.toMatch(/access_code|token_limit|user_email|analysis_payload/);
+  expect(replay.sql.begin).toHaveBeenCalledWith("read only", expect.any(Function));
+  expect(replay.queries[2].text).toBe("SET LOCAL statement_timeout = '3000ms'");
+  expect(replay.queries[3].text).toBe("SET LOCAL search_path = pg_catalog, pg_temp");
+  const executed = replay.queries.at(-1);
+  expect(executed.text).toContain("e.enrollment_type <> 'preview'");
+  expect(executed.text).toContain('limit 500) AS scoped_result LIMIT $4');
+  expect(executed.params).toEqual([orgId, orgId, orgId, 200]);
+  expect(reply.status).toBe(200);
+  expect(reply.body.question).toBe(question.question);
+  expect(reply.body.rows).toEqual(rows.slice(0, 200));
+});

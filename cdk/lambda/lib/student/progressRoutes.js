@@ -150,6 +150,69 @@ const routes = {
       });
     }
   },
+
+  "POST /student/record_session_activity": async ({ event, sqlConnection, response, userEmailAttribute, logger, verifySessionOwnership }) => {
+    const { session_id: sessionId, simulation_group_id: simulationGroupId } =
+      event.queryStringParameters || {};
+    if (!sessionId || !simulationGroupId) {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "session_id and simulation_group_id are required" });
+      return;
+    }
+
+    let activeSeconds;
+    try {
+      activeSeconds = Number(JSON.parse(event.body || "{}").active_seconds);
+    } catch {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "Request body must be valid JSON" });
+      return;
+    }
+    // EC clamps one report to a heartbeat-sized interval so a client cannot inflate duration.
+    if (!Number.isInteger(activeSeconds) || activeSeconds < 1 || activeSeconds > 120) {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "active_seconds must be an integer from 1 to 120" });
+      return;
+    }
+
+    try {
+      // Only the owner records activity; there is no admin bypass for duration accounting.
+      const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
+      if (!ownership.authorized) {
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden" });
+        return;
+      }
+
+      const updated = await sqlConnection`
+        UPDATE "chats" c
+        SET active_duration_seconds = c.active_duration_seconds + ${activeSeconds},
+            last_activity_at = CURRENT_TIMESTAMP,
+            last_accessed = CURRENT_TIMESTAMP
+        FROM "student_interactions" si
+        JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+        JOIN "users" u ON e.user_id = u.user_id
+        WHERE c.chat_id = ${sessionId}
+          AND c.student_interaction_id = si.student_interaction_id
+          AND u.user_email = ${userEmailAttribute}
+          AND e.simulation_group_id = ${simulationGroupId}
+          AND c.status = 'active'
+        RETURNING c.chat_id AS session_id, c.active_duration_seconds, c.last_activity_at;
+      `;
+
+      if (!updated.length) {
+        response.statusCode = 404;
+        response.body = JSON.stringify({ error: "Active session not found" });
+        return;
+      }
+      response.statusCode = 200;
+      response.body = JSON.stringify(updated[0]);
+    } catch (err) {
+      response.statusCode = 500;
+      logger.error("Operation failed", { error: err.message, stack: err.stack });
+      response.body = JSON.stringify({ error: "Internal server error" });
+    }
+  },
 };
 
 module.exports = routes;

@@ -100,6 +100,7 @@ interface RoleLambdasProps {
   postgres: lambda.LayerVersion;
   lambdaRole: iam.Role;
   embeddingStorageBucket: s3.Bucket;
+  bedrockLLMParameter: ssm.StringParameter;
 }
 
 export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
@@ -114,6 +115,7 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     postgres,
     lambdaRole,
     embeddingStorageBucket,
+    bedrockLLMParameter,
   } = props;
 
   const lambdaStudentFunction = new lambda.Function(
@@ -184,6 +186,8 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     .defaultChild as lambda.CfnFunction;
   cfnLambda_Instructor.overrideLogicalId("instructorFunction");
 
+  // Match text_generation/src/helpers/chat.py's source region for the default profile.
+  const analyticsBedrockRegion = "us-east-1";
   const lambdaAdminFunction = new lambda.Function(
     stack,
     `${id}-adminFunction`,
@@ -207,6 +211,8 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
         USER_POOL_ID: userPool.userPoolId,
         EMBEDDING_STORAGE_BUCKET: embeddingStorageBucket.bucketName,
         ALLOWED_ORIGINS: allowedOriginsEnv,
+        BEDROCK_LLM_PARAM: bedrockLLMParameter.parameterName,
+        ANALYTICS_BEDROCK_REGION: analyticsBedrockRegion,
       },
       functionName: `${id}-adminFunction`,
       memorySize: 256,
@@ -226,6 +232,23 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
   const cfnLambda_Admin = lambdaAdminFunction.node
     .defaultChild as lambda.CfnFunction;
   cfnLambda_Admin.overrideLogicalId("adminFunction");
+
+  // This execution role is shared by the role Lambdas. Grant only the admin route's
+  // parameter and the deployment default model/profile, not the text generation role's other capabilities.
+  lambdaAdminFunction.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["ssm:GetParameter"],
+    resources: [bedrockLLMParameter.parameterArn],
+  }));
+  const analyticsProfile = `arn:${stack.partition}:bedrock:${analyticsBedrockRegion}:${stack.account}:inference-profile/us.anthropic.claude-sonnet-4-6`;
+  lambdaAdminFunction.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: [analyticsProfile],
+  }));
+  lambdaAdminFunction.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: [`arn:${stack.partition}:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6`],
+    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": analyticsProfile } },
+  }));
 
   return { lambdaStudentFunction, lambdaAdminFunction };
 }

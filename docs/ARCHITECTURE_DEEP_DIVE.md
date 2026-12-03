@@ -87,6 +87,8 @@ Amazon API Gateway (REST) routes requests to Lambda entry points per role: `stud
 
 For Phase 3 route moves, run `npx jest equivalence` from `cdk/`. The suite replays the live handlers against the frozen monoliths and compares responses, SQL and SDK calls, including cold-start database initialization. Keep each route's validation and error body in the route itself. Initialization and handler-wide role lookup failures stay outside the route error boundary and reject the Lambda invocation. The role and sign-up Lambda assets exclude `__tests__` at every depth.
 
+The admin stats and AI analytics handlers require a database organization membership, even for Cognito bootstrap admins, and exclude preview enrollments. AI analytics reads the deployment's `BedrockLLMId` parameter at runtime and sends the question and allowlisted schema, not database rows, to Bedrock. PostgreSQL executes the validated query against scoped projections in a read-only transaction with a three-second statement timeout and an outer 200-row limit. The new routes require the separate OpenAPI merge before API Gateway exposes them. Admin empathy prompt history is organization-local; updating or restoring a prompt appends an entry with the selected tool's schema snapshot.
+
 ### Real-time Streaming
 
 Both text chat and voice flow through a Socket.IO server running on ECS Fargate. The frontend establishes a single WebSocket connection (via CloudFront → NLB → ECS) for all real-time communication. For text chat, the Socket.IO server invokes the Text Generation Lambda and streams response tokens back to the client. This unified WebSocket approach replaced an earlier AppSync-based design, providing consistent low-latency streaming and a single connection point for both modalities.

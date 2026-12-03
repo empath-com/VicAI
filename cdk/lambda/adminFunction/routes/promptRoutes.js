@@ -1,3 +1,24 @@
+const { requireOrganization } = require("./organizationScope");
+
+const empathySchemas = new Map([
+  ["CARE", ["submit_empathy_evaluation", "strict"]],
+  ["CARE_RELAXED", ["submit_empathy_evaluation_relaxed", "relaxed"]],
+  ["PRISM", ["submit_prism_evaluation", "strict"]],
+  ["PRISM_RELAXED", ["submit_prism_evaluation_relaxed", "relaxed"]],
+  ["NURSE", ["submit_nurse_evaluation", "strict"]],
+  ["NURSE_RELAXED", ["submit_nurse_evaluation_relaxed", "relaxed"]],
+]);
+
+async function insertEmpathyPrompt(sql, organizationId, content, requestedTool) {
+  const tool = empathySchemas.has(requestedTool) ? requestedTool : "CARE";
+  const [identifier, variant] = empathySchemas.get(tool);
+  await sql`
+    INSERT INTO "empathy_prompt_history"
+      (organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version)
+    VALUES (${organizationId}, ${content}, ${tool}, ${identifier}, ${variant}, ${"1"});
+  `;
+}
+
 module.exports = {
   async "GET /admin/system_prompts"({ sqlConnection: sqlConnectionTableCreator, response, logger }) {
     try {
@@ -124,28 +145,22 @@ module.exports = {
     }
   },
 
-  async "GET /admin/empathy_prompts"({ sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/empathy_prompts"(ctx) {
+    const { sqlConnection: sql, response, logger } = ctx;
     try {
-      // Get the latest empathy prompt from history table
-      const latestPrompt = await sqlConnectionTableCreator`
-            SELECT prompt_content, created_at
-            FROM "empathy_prompt_history"
-            ORDER BY created_at DESC
-            LIMIT 1;
-          `;
-
-      // Get prompt history excluding the latest one
-      const promptHistory = await sqlConnectionTableCreator`
-            SELECT history_id, prompt_content, created_at
-            FROM "empathy_prompt_history"
-            ORDER BY created_at DESC
-            OFFSET 1;
-          `;
-
-      response.body = JSON.stringify({
-        current_prompt: latestPrompt[0]?.prompt_content || "",
-        history: promptHistory,
-      });
+      const organizationId = await requireOrganization(ctx);
+      if (!organizationId) return;
+      const [current, ...history] = await sql`
+        SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at
+        FROM "empathy_prompt_history"
+        WHERE organization_id = ${organizationId}
+        ORDER BY created_at DESC NULLS LAST, history_id DESC;
+      `;
+      return {
+        current_prompt: current?.prompt_content || "",
+        current_empathy_tool: current?.empathy_tool || "CARE",
+        history,
+      };
     } catch (err) {
       response.statusCode = 500;
       logger.error("Operation failed", { error: err.message, stack: err.stack });
@@ -153,21 +168,20 @@ module.exports = {
     }
   },
 
-  async "POST /admin/update_empathy_prompt"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/update_empathy_prompt"(ctx) {
+    const { event, sqlConnection: sql, response, logger } = ctx;
     if (event.body) {
       try {
-        const { prompt_content } = JSON.parse(event.body);
+        const { prompt_content, empathy_tool } = JSON.parse(event.body);
         if (!prompt_content || !prompt_content.trim()) {
           response.statusCode = 400;
           response.body = "prompt_content is required";
           return;
         }
 
-        // Insert new prompt into history
-        await sqlConnectionTableCreator`
-              INSERT INTO "empathy_prompt_history" (prompt_content)
-              VALUES (${prompt_content});
-            `;
+        const organizationId = await requireOrganization(ctx);
+        if (!organizationId) return;
+        await insertEmpathyPrompt(sql, organizationId, prompt_content, empathy_tool);
 
         response.body = JSON.stringify({
           message: "Empathy prompt updated successfully",
@@ -183,7 +197,8 @@ module.exports = {
     }
   },
 
-  async "POST /admin/restore_empathy_prompt"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/restore_empathy_prompt"(ctx) {
+    const { event, sqlConnection: sql, response, logger } = ctx;
     try {
       const historyId =
         event.queryStringParameters &&
@@ -192,11 +207,12 @@ module.exports = {
           : null;
 
       if (historyId) {
-        // Fetch the prompt_content for the given history_id and insert as new active prompt
-        const rows = await sqlConnectionTableCreator`
-              SELECT prompt_content
+        const organizationId = await requireOrganization(ctx);
+        if (!organizationId) return;
+        const rows = await sql`
+              SELECT prompt_content, empathy_tool
               FROM "empathy_prompt_history"
-              WHERE history_id = ${historyId}
+              WHERE history_id = ${historyId} AND organization_id = ${organizationId}
               LIMIT 1;
             `;
 
@@ -209,10 +225,7 @@ module.exports = {
           return;
         }
 
-        await sqlConnectionTableCreator`
-              INSERT INTO "empathy_prompt_history" (prompt_content)
-              VALUES (${fromHistory});
-            `;
+        await insertEmpathyPrompt(sql, organizationId, fromHistory, rows[0].empathy_tool);
 
         response.body = JSON.stringify({
           message: "Empathy prompt restored successfully",
@@ -222,17 +235,16 @@ module.exports = {
 
       // Fallback: body-based restore
       if (event.body) {
-        const { prompt_content } = JSON.parse(event.body);
+        const { prompt_content, empathy_tool } = JSON.parse(event.body);
         if (!prompt_content || !prompt_content.trim()) {
           response.statusCode = 400;
           response.body = "prompt_content is required";
           return;
         }
 
-        await sqlConnectionTableCreator`
-              INSERT INTO "empathy_prompt_history" (prompt_content)
-              VALUES (${prompt_content});
-            `;
+        const organizationId = await requireOrganization(ctx);
+        if (!organizationId) return;
+        await insertEmpathyPrompt(sql, organizationId, prompt_content, empathy_tool);
 
         response.body = JSON.stringify({
           message: "Empathy prompt restored successfully",

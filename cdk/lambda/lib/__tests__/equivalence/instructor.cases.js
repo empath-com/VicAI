@@ -189,6 +189,24 @@ const happyPaths = [
     query: groupPersonaQuery,
     body: { ...patientBody, voice_enabled: false, voice_id: "tiffany" },
     sql: [[], [], []],
+    // Live route also reads the stored prompts and records replaced ones in persona_prompt_history.
+    intentionalChange: {
+      sql: [[], [{ persona_prompt: "Old text prompt", voice_persona_prompt: "Old voice prompt" }], [], [], [], []],
+      queries: [
+        ['SELECT * FROM "personas" WHERE simulation_group_id = $1 AND persona_name = $2 AND persona_id != $3;',
+          [groupId, patientBody.persona_name, personaId]],
+        ['SELECT persona_prompt, voice_persona_prompt FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
+          [personaId, groupId]],
+        ['UPDATE "personas" SET persona_name = $1, persona_age = $2, persona_gender = $3, persona_prompt = $4, voice_enabled = $5, voice_id = $6, voice_persona_prompt = $7 WHERE persona_id = $8;',
+          [patientBody.persona_name, patientBody.persona_age, patientBody.persona_gender, patientBody.persona_prompt,
+            false, "tiffany", patientBody.voice_persona_prompt, personaId]],
+        ...[["text", "Old text prompt"], ["voice", "Old voice prompt"]].map(([kind, content]) => [
+          'INSERT INTO "persona_prompt_history" (persona_id, prompt_kind, prompt_content, modified_by) VALUES ( $1, $2, $3, (SELECT user_id FROM "users" WHERE user_email = $4) );',
+          [personaId, kind, content, instructorEmail]]),
+        ['INSERT INTO "user_engagement_log" ( log_id, user_id, simulation_group_id, persona_id, enrollment_id, timestamp, engagement_type ) VALUES ( uuid_generate_v4(), (SELECT user_id FROM "users" WHERE user_email = $1), $2, $3, NULL, CURRENT_TIMESTAMP, \'instructor_edited_patient\' );',
+          [instructorEmail, groupId, personaId]],
+      ],
+    },
   },
   {
     route: "PUT /instructor/prompt",

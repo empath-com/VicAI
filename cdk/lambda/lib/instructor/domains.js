@@ -13,6 +13,9 @@ const routesByDomain = {
   analytics: require("./analyticsRoutes"),
   debrief: require("./debriefRoutes"),
   media: require("./mediaRoutes"),
+  personaTools: require("./personaRoutes"),
+  empathy: require("./empathyRoutes"),
+  conversationAnalytics: require("./conversationAnalyticsRoutes"),
 };
 
 const routeDomains = Object.entries(routesByDomain).map(([domain, routes]) => ({

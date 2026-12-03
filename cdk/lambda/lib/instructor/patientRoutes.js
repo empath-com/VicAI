@@ -244,6 +244,13 @@ module.exports = {
             return;
           }
 
+          // Capture the stored prompts so replaced content can be kept in history.
+          const currentPersona = await sqlConnection`
+                        SELECT persona_prompt, voice_persona_prompt FROM "personas"
+                        WHERE persona_id = ${persona_id}
+                        AND simulation_group_id = ${simulation_group_id};
+                    `;
+
           // Update the patient details in the patients table
           await sqlConnection`
                         UPDATE "personas"
@@ -257,6 +264,24 @@ module.exports = {
                             voice_persona_prompt = ${voice_persona_prompt !== undefined ? voice_persona_prompt : null}
                         WHERE persona_id = ${persona_id};
                     `;
+
+          const previous = currentPersona[0];
+          const nextVoicePrompt = voice_persona_prompt !== undefined ? voice_persona_prompt : null;
+          const replaced = [
+            ["text", previous?.persona_prompt, persona_prompt],
+            ["voice", previous?.voice_persona_prompt, nextVoicePrompt],
+          ].filter(([, before, after]) => before && before !== after);
+          for (const [prompt_kind, before] of replaced) {
+            await sqlConnection`
+                        INSERT INTO "persona_prompt_history" (persona_id, prompt_kind, prompt_content, modified_by)
+                        VALUES (
+                            ${persona_id},
+                            ${prompt_kind},
+                            ${before},
+                            (SELECT user_id FROM "users" WHERE user_email = ${instructor_email})
+                        );
+                    `;
+          }
 
           // Insert into User Engagement Log
           await sqlConnection`

@@ -13,6 +13,7 @@ const debriefRoutes = require("./debriefRoutes.js");
 const mediaRoutes = require("./mediaRoutes.js");
 const feedbackRoutes = require("./feedbackRoutes.js");
 const voiceRoutes = require("./voiceRoutes.js");
+const empathyRoutes = require("./empathyRoutes.js");
 
 const routeDomains = [
   { domain: "user", routes: createDomainRoutes("user", userRoutes) },
@@ -28,6 +29,6 @@ const routeDomains = [
   { domain: "media", routes: createDomainRoutes("media", mediaRoutes) },
   { domain: "feedback", routes: createDomainRoutes("feedback", feedbackRoutes) },
   { domain: "voice", routes: createDomainRoutes("voice", voiceRoutes) },
-];
+    { domain: "empathy", routes: createDomainRoutes("empathy", empathyRoutes) },];
 
 module.exports = { routeDomains };

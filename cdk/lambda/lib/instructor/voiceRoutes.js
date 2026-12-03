@@ -1,4 +1,42 @@
+const { VoiceInputError, listPollyVoices, synthesizeVoiceSample } = require("./pollyVoices");
+
 module.exports = {
+  "GET /instructor/polly_voices": async ({ response, logger }) => {
+    try {
+      response.statusCode = 200;
+      response.body = JSON.stringify({ voices: await listPollyVoices() });
+    } catch (err) {
+      response.statusCode = 500;
+      logger.error("Operation failed", { error: err.message, stack: err.stack });
+      response.body = JSON.stringify({ error: "Internal server error" });
+    }
+  },
+
+  "POST /instructor/voice_sample": async ({ event, response, logger }) => {
+    let voiceId;
+    try {
+      ({ voice_id: voiceId } = JSON.parse(event.body || "{}"));
+    } catch {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "Request body must be valid JSON" });
+      return;
+    }
+
+    try {
+      response.statusCode = 200;
+      response.body = JSON.stringify(await synthesizeVoiceSample(voiceId));
+    } catch (err) {
+      if (err instanceof VoiceInputError) {
+        response.statusCode = 400;
+        response.body = JSON.stringify({ error: err.message });
+        return;
+      }
+      response.statusCode = 500;
+      logger.error("Operation failed", { error: err.message, stack: err.stack });
+      response.body = JSON.stringify({ error: "Internal server error" });
+    }
+  },
+
   "POST /instructor/update_voice_settings": async ({ event, sqlConnection, response, logger }) => {
     if (
       event.queryStringParameters != null &&

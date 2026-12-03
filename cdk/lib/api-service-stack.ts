@@ -115,15 +115,16 @@ export class ApiServiceStack extends cdk.Stack {
     const apiLambdaSg = createApiLambdaSecurityGroup(this, { id, db, vpcStack });
     const lambdaProps = { id, db, vpcStack, apiLambdaSg };
     const apiLambdaProps = { ...lambdaProps, api, allowedOriginsEnv };
+    const modelParameters = createModelParameters(this, { id, dynamoTableName });
     const { lambdaStudentFunction, lambdaAdminFunction } = createRoleLambdas(this, {
       ...apiLambdaProps, lambdaRole, userPool, postgres, embeddingStorageBucket,
+      bedrockLLMParameter: modelParameters.bedrockLLMParameter,
     });
     createCognitoTriggers(this, { ...lambdaProps, stackPrefix, userPool, postgres });
     createAuthorizerLambdas(this, { id, userPool, appClient, joseLayer, lambdaRole });
 
     const conversationTable = createConversationTable(this, { id, dynamoTableName });
     createServiceAlarms(this, { id, dynamoTableName });
-    const modelParameters = createModelParameters(this, { id, dynamoTableName });
     const appSyncApi = createAppSyncApi(this, { userPool });
     this.appSyncApi = appSyncApi;
     const guardrailId = createGuardrail(this, { id });

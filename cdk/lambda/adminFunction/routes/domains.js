@@ -5,6 +5,8 @@ const domains = {
   group: require("./groupRoutes"),
   user: require("./userRoutes"),
   prompt: require("./promptRoutes"),
+  stats: require("./statsRoutes"),
+  analytics: require("./aiAnalyticsRoutes"),
   bank: require("./bankRoutes"),
   threshold: require("./thresholdRoutes"),
   issue: require("./issueRoutes"),

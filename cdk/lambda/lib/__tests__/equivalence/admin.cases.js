@@ -97,6 +97,19 @@ const activity = {
 const systemPrompt = "Respond in character and use only the assigned patient history.";
 const oldSystemPrompt = "Answer as the patient described in the scenario.";
 const empathyPrompt = "Give specific feedback about how the learner acknowledged concerns.";
+const empathyOrgQuery = ['SELECT organization_id FROM "users" WHERE user_email = $1;', ["learner@example.test"]];
+const empathyListQuery = [
+  'SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at FROM "empathy_prompt_history" WHERE organization_id = $1 ORDER BY created_at DESC NULLS LAST, history_id DESC;',
+  [organization_id],
+];
+const empathyRestoreQuery = [
+  'SELECT prompt_content, empathy_tool FROM "empathy_prompt_history" WHERE history_id = $1 AND organization_id = $2 LIMIT 1;',
+  [history_id, organization_id],
+];
+const empathyInsert = (content, tool, identifier, variant) => [
+  'INSERT INTO "empathy_prompt_history" (organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version) VALUES ($1, $2, $3, $4, $5, $6);',
+  [organization_id, content, tool, identifier, variant, "1"],
+];
 const oldEmpathyPrompt = "Summarize how the learner responded to the patient's concerns.";
 
 const happyPaths = [
@@ -232,16 +245,36 @@ const happyPaths = [
       [{ prompt_content: empathyPrompt, created_at }],
       [{ history_id, prompt_content: oldEmpathyPrompt, created_at: previous }],
     ],
+    intentionalChange: {
+      sql: [[{ organization_id }], [
+        { prompt_content: empathyPrompt, empathy_tool: "PRISM", created_at },
+        { history_id, prompt_content: oldEmpathyPrompt, created_at: previous,
+          empathy_tool: "CARE", schema_identifier: "submit_empathy_evaluation", schema_variant: "strict", schema_version: "1" },
+      ]],
+      queries: [empathyOrgQuery, empathyListQuery],
+      body: { current_prompt: empathyPrompt, current_empathy_tool: "PRISM", history: [
+        { history_id, prompt_content: oldEmpathyPrompt, created_at: previous,
+          empathy_tool: "CARE", schema_identifier: "submit_empathy_evaluation", schema_variant: "strict", schema_version: "1" },
+      ] },
+    },
   },
   {
     route: "POST /admin/update_empathy_prompt",
-    body: { prompt_content: empathyPrompt },
+    body: { prompt_content: empathyPrompt, empathy_tool: "NURSE_RELAXED" },
     sql: [[]],
+    intentionalChange: {
+      sql: [[{ organization_id }], []],
+      queries: [empathyOrgQuery, empathyInsert(empathyPrompt, "NURSE_RELAXED", "submit_nurse_evaluation_relaxed", "relaxed")],
+    },
   },
   {
     route: "POST /admin/restore_empathy_prompt",
     query: { history_id },
     sql: [[{ prompt_content: oldEmpathyPrompt }], []],
+    intentionalChange: {
+      sql: [[{ organization_id }], [{ prompt_content: oldEmpathyPrompt, empathy_tool: "PRISM" }], []],
+      queries: [empathyOrgQuery, empathyRestoreQuery, empathyInsert(oldEmpathyPrompt, "PRISM", "submit_prism_evaluation", "strict")],
+    },
   },
   {
     route: "GET /admin/organizations",
@@ -553,11 +586,19 @@ const secondaryPaths = [
   secondary("POST /admin/update_all_token_limits", "token limit below minimum", 400, {
     body: { token_limit: 999 }, rawBody: true,
   }),
-  secondary("GET /admin/empathy_prompts", "empty prompt history", 200, { sql: [[], []] }),
+  secondary("GET /admin/empathy_prompts", "empty prompt history", 200, {
+    sql: [[], []],
+    intentionalChange: {
+      sql: [[{ organization_id }], []], queries: [empathyOrgQuery, empathyListQuery],
+      body: { current_prompt: "", current_empathy_tool: "CARE", history: [] },
+    },
+  }),
   secondary("POST /admin/update_empathy_prompt", "blank prompt content", 400, {
     body: { prompt_content: " " }, rawBody: true,
   }),
-  noRows("POST /admin/restore_empathy_prompt", "history entry not found", 404),
+  secondary("POST /admin/restore_empathy_prompt", "history entry not found in caller organization", 404, {
+    sql: [[]], intentionalChange: { sql: [[{ organization_id }], []], queries: [empathyOrgQuery, empathyRestoreQuery] },
+  }),
   noRows("GET /admin/organizations", "no organizations"),
   noRows("GET /admin/organization", "organization not found", 404),
   secondary("POST /admin/create_organization", "malformed JSON in request body", 500, {

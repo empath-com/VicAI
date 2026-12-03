@@ -386,6 +386,16 @@ export function createCognitoRoles(stack: cdk.Stack, props: CognitoRolesProps) {
     })
   );
 
+  // Instructor voice preview (Polly has no resource-level permissions for these actions).
+  // lambdaRole is shared by student, instructor, admin and file-operation Lambdas, so all of them receive it.
+  lambdaRole.addToPolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["polly:DescribeVoices", "polly:SynthesizeSpeech"],
+      resources: ["*"],
+    })
+  );
+
   // Attach roles to the identity pool
   new cognito.CfnIdentityPoolRoleAttachment(stack, `${id}-IdentityPoolRoles`, {
     identityPoolId: identityPool.ref,

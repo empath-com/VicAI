@@ -217,8 +217,17 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
   test.each(cases.map((testCase) => ({ name: "happy path", ...testCase })))("$route $name", async (testCase) => {
     const [expected] = await run(legacy, role, [testCase]);
     expect(expected.statusCode).toBe(testCase.status ?? 200);
-    const [actual] = await run(live, role, [testCase]);
-    expect(actual).toStrictEqual(expected);
+    const { intentionalChange } = testCase;
+    const [actual] = await run(live, role, [intentionalChange ? { ...testCase, sql: intentionalChange.sql } : testCase]);
+    if (!intentionalChange) {
+      expect(actual).toStrictEqual(expected);
+    } else {
+      const { body = expected.body, queries } = intentionalChange;
+      expect(actual).toStrictEqual({
+        ...expected, body,
+        sql: [...expected.sql.slice(0, 1), ...queries.map(([text, params]) => structuredClone({ text, params, helpers: [] }))],
+      });
+    }
   });
 
   const unknown = { route: `GET /${role}/unknown`, status: 400 };

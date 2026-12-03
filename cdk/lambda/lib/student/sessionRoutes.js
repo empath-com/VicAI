@@ -306,6 +306,61 @@ const routes = {
       });
     }
   },
+
+  "PUT /student/update_chat_name": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+    const sessionId = event.queryStringParameters?.session_id;
+    if (!sessionId) {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "session_id query parameter is required" });
+      return;
+    }
+
+    let body;
+    try {
+      body = JSON.parse(event.body || "{}");
+    } catch {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "Request body must be valid JSON" });
+      return;
+    }
+    // session_name is EC's field name for the same value.
+    const rawName = body.chat_name ?? body.session_name;
+    const chatName = typeof rawName === "string" ? rawName.trim() : "";
+    if (!chatName) {
+      response.statusCode = 400;
+      response.body = JSON.stringify({ error: "chat_name is required" });
+      return;
+    }
+
+    try {
+      if (!(await isAdmin(sqlConnection, userEmailAttribute))) {
+        const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
+        if (!ownership.authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
+      }
+
+      const updated = await sqlConnection`
+        UPDATE "chats"
+        SET chat_name = ${chatName}
+        WHERE chat_id = ${sessionId}
+        RETURNING chat_id, student_interaction_id, chat_name, last_accessed, status;
+      `;
+      if (!updated.length) {
+        response.statusCode = 404;
+        response.body = JSON.stringify({ error: "Session not found" });
+        return;
+      }
+      response.statusCode = 200;
+      response.body = JSON.stringify(updated[0]);
+    } catch (err) {
+      response.statusCode = 500;
+      logger.error("Operation failed", { error: err.message, stack: err.stack });
+      response.body = JSON.stringify({ error: "Internal server error" });
+    }
+  },
 };
 
 module.exports = routes;
