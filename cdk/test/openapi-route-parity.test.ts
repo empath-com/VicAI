@@ -67,30 +67,12 @@ function loadOperations(): Operation[] {
 }
 
 // Existing drift between the OpenAPI file and the routers, recorded so the test stays
-// green without editing existing paths. Each list must match exactly: fixing an entry
-// makes the test fail until it is removed here.
+// green. Each list must match exactly: fixing an entry makes the test fail until it is
+// removed here. None remain.
 const knownDrift: Record<Role, { openApiWithoutRoute: string[]; routeWithoutOpenApi: string[] }> = {
-  student: {
-    // Renamed to /student/update_chat_name by the route modules; nothing in the frontend calls this path.
-    openApiWithoutRoute: ["PUT /student/update_session_name"],
-    routeWithoutOpenApi: [],
-  },
-  instructor: {
-    // OpenAPI routes these /admin paths to the instructor Lambda, which has no /admin routes
-    // (the instructor equivalents live under /instructor/...).
-    openApiWithoutRoute: [
-      "GET /admin/dtp_coverage",
-      "GET /admin/recommendation_coverage",
-      "GET /admin/patient_dtp_analytics",
-      "GET /admin/patient_recommendation_analytics",
-    ],
-    // OpenAPI integrates these with the admin Lambda instead of the instructor Lambda.
-    routeWithoutOpenApi: ["PUT /instructor/generate_access_code", "GET /instructor/get_access_code"],
-  },
-  admin: {
-    openApiWithoutRoute: ["PUT /instructor/generate_access_code", "GET /instructor/get_access_code"],
-    routeWithoutOpenApi: [],
-  },
+  student: { openApiWithoutRoute: [], routeWithoutOpenApi: [] },
+  instructor: { openApiWithoutRoute: [], routeWithoutOpenApi: [] },
+  admin: { openApiWithoutRoute: [], routeWithoutOpenApi: [] },
 };
 
 // Present in the routers, deliberately not exposed in the GENRx2 baseline.

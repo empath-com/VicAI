@@ -37,6 +37,11 @@ const editGroupOwnershipQuery = [
   "SELECT 1 FROM users u WHERE u.user_email = $1 AND ( EXISTS ( SELECT 1 FROM simulation_groups sg WHERE sg.simulation_group_id = $2 AND sg.created_by = u.user_id ) OR EXISTS ( SELECT 1 FROM group_instructors gi WHERE gi.simulation_group_id = $3 AND gi.user_id = u.user_id ) OR EXISTS ( SELECT 1 FROM enrollments e WHERE e.simulation_group_id = $4 AND e.user_id = u.user_id AND e.enrollment_type = 'instructor' ) );",
   [instructorEmail, groupId, groupId, groupId],
 ];
+// Math.random is pinned to 0.5 by the harness, so every generated character is "S".
+const ACCESS_CODE_UPDATE = [
+  'UPDATE "simulation_groups" SET group_access_code = $1 WHERE simulation_group_id = $2 RETURNING *;',
+  ["SSSS-SSSS-SSSS-SSSS", groupId],
+];
 const editPersonaMembershipQuery = [
   'SELECT persona_prompt, voice_persona_prompt FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
   [personaId, groupId],
@@ -295,6 +300,12 @@ const happyPaths = [
     route: "PUT /instructor/generate_access_code",
     query: groupQuery,
     sql: [[group]],
+    // Live route checks group ownership first. The frozen copy had no check, but GENRx2
+    // routed this path to the admin Lambda, so neither version was reachable.
+    intentionalChange: {
+      sql: [authorized, [group]],
+      queries: [editGroupOwnershipQuery, ACCESS_CODE_UPDATE],
+    },
   },
   {
     route: "GET /instructor/get_access_code",
@@ -745,7 +756,9 @@ const secondaryPaths = [
     query: { ...groupQuery, type: "system" }, sql: [[]],
   }],
   ["GET view_student_messages", "student lookup returns no user", 404, { sql: [[]] }],
-  ["PUT generate_access_code", "still succeeds when update returns no group", 200, { sql: [[]] }],
+  ["PUT generate_access_code", "still succeeds when update returns no group", 200, {
+    sql: [[]], intentionalChange: { sql: [authorized, []], queries: [editGroupOwnershipQuery, ACCESS_CODE_UPDATE] },
+  }],
   ["GET get_access_code", "database admin bypasses ownership check", 200, {
     roles: ["admin"], sql: [[{ group_access_code: group.group_access_code }]],
   }],

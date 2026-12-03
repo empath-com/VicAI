@@ -469,42 +469,6 @@ curl -X DELETE "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/
 
 ---
 
-### Update Session Name
-
-Update the name of an existing session.
-
-**Endpoint:** `PUT /student/update_session_name`
-
-**Query Parameters:**
-
-- `session_id` (string, required): ID of the session to update
-
-**Request Body:**
-
-```json
-{
-  "session_name": "Updated Session Name"
-}
-```
-
-**Parameters:**
-
-- `session_name` (string, required): New name for the session
-
-**Response:** `200 OK`
-
-**Example (cURL):**
-
-```bash
-curl -X PUT "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/update_session_name?session_id=uuid" \
-  -H "Authorization: eyJraWQiOiJ..." \
-  -H "Content-Type: application/json" \
-  -d '{"session_name": "Updated Session Name"}'
-```
-
-
----
-
 ## Messaging
 
 ### Create Message

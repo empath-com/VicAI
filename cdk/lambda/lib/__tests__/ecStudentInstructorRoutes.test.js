@@ -310,6 +310,17 @@ describe("instructor prompt history, edit_patient and voices", () => {
     }
   });
 
+  test.each([
+    ["an instructor who does not own the group", "instructor", "simulation_groups sg WHERE sg.simulation_group_id"],
+    ["an admin outside the group's organization", "admin", "JOIN users u ON u.organization_id = sg.organization_id"],
+  ])("generate_access_code denies %s without writing", async (_reason, role, checkSql) => {
+    const replay = setup("instructor", [[{ roles: [role] }], denied]);
+    expect(await replay.call("PUT /instructor/generate_access_code", { query: { simulation_group_id: ids.group } }))
+      .toEqual({ status: 403, body: { error: "Forbidden: you do not own this resource" } });
+    expect(replay.queries[1].text).toContain(checkSql);
+    expect(replay.queries.some(({ text }) => text.startsWith("UPDATE"))).toBe(false);
+  });
+
   test("polly_voices returns sorted voices and voice_sample returns base64 audio", async () => {
     mockPolly.mockResolvedValueOnce({
       Voices: [
