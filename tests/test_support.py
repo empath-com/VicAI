@@ -1,71 +1,16 @@
 """
-Shared test helpers — re-exports from conftest for use in test modules.
-
-Since conftest.py cannot be imported directly as a module in pytest,
-this module provides access to the target functions and custom strategies.
+Shared test helpers and custom strategies. Pytest loads stubs via conftest.
 """
-import sys
-import os
-
-# Ensure path is set up
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_HELPERS_PATH = os.path.join(_REPO_ROOT, "cdk", "text_generation", "src", "helpers")
-_SRC_PATH = os.path.join(_REPO_ROOT, "cdk", "text_generation", "src")
-
-if _HELPERS_PATH not in sys.path:
-    sys.path.insert(0, _HELPERS_PATH)
-if _SRC_PATH not in sys.path:
-    sys.path.insert(0, _SRC_PATH)
-
-# Import target functions
-try:
-    # Mock unavailable dependencies before importing chat.py
-    import types
-    _mock_modules = [
-        "psycopg", "boto3", "langchain_aws", "langchain_core",
-        "langchain_core.prompts", "langchain_core.runnables",
-        "langchain_core.runnables.history", "langchain_core.messages",
-        "langchain_classic", "langchain_classic.chains",
-        "langchain_classic.chains.combine_documents",
-        "langchain_community", "langchain_community.chat_message_histories",
-        "pydantic",
-    ]
-    for mod_name in _mock_modules:
-        if mod_name not in sys.modules:
-            mock_mod = types.ModuleType(mod_name)
-            # Add common attributes that chat.py expects
-            mock_mod.BaseModel = type("BaseModel", (), {})
-            mock_mod.Field = lambda **kwargs: None
-            mock_mod.ChatBedrock = type("ChatBedrock", (), {})
-            mock_mod.ChatPromptTemplate = type("ChatPromptTemplate", (), {})
-            mock_mod.MessagesPlaceholder = type("MessagesPlaceholder", (), {})
-            mock_mod.create_stuff_documents_chain = lambda *a, **kw: None
-            mock_mod.create_retrieval_chain = lambda *a, **kw: None
-            mock_mod.RunnableWithMessageHistory = type("RunnableWithMessageHistory", (), {})
-            mock_mod.DynamoDBChatMessageHistory = type("DynamoDBChatMessageHistory", (), {})
-            sys.modules[mod_name] = mock_mod
-
-    from chat import (
-        compute_cosine_similarity,
-        greedy_match_assignment,
-        match_submissions,
-        are_clinically_contradictory,
-        compute_section_scores,
-        compute_overall_score,
-        validate_debrief_output,
-        SUBMISSION_MATCH_THRESHOLD,
-    )
-    CHAT_AVAILABLE = True
-except ImportError as e:
-    CHAT_AVAILABLE = False
-    compute_cosine_similarity = None
-    greedy_match_assignment = None
-    match_submissions = None
-    are_clinically_contradictory = None
-    compute_section_scores = None
-    compute_overall_score = None
-    validate_debrief_output = None
-    SUBMISSION_MATCH_THRESHOLD = 0.55
+from chat import (
+    compute_cosine_similarity,
+    greedy_match_assignment,
+    match_submissions,
+    are_clinically_contradictory,
+    compute_section_scores,
+    compute_overall_score,
+    validate_debrief_output,
+    SUBMISSION_MATCH_THRESHOLD,
+)
 
 # Import MockEmbeddingsModel and strategies
 import math

@@ -195,7 +195,9 @@ sequenceDiagram
 
 ## Semantic Matching
 
-The platform uses embedding-based cosine similarity to evaluate student performance in real time. There are three types of semantic matching, all implemented in `cdk/text_generation/src/helpers/chat.py`.
+The platform uses embedding-based cosine similarity to evaluate student performance in real time. In `cdk/text_generation/src/helpers/`, `matching.py` owns key-question matching and the DynamoDB caches, `submissions.py` compares submissions and evaluates rationales, and `debrief.py` scores and assembles the results. `chat.py` re-exports the former API; new callers import directly from the owning helper.
+
+To run the offline text-generation tests from the repository root, install `tests/requirements-dev.txt` in a development virtual environment and run `python -m pytest`. The suite stubs AWS and other runtime integrations and checks the helper split against the frozen pre-split source.
 
 ### Key Question Matching (Real-Time, Per-Message)
 

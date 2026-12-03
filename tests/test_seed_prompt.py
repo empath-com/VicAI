@@ -1,7 +1,7 @@
 """Unit tests for seed_prompt utility."""
 
 import pytest
-from seed_prompt import seed_prompt
+from helpers.seed_prompt import seed_prompt
 
 
 DEFAULT_PROMPT = "This is the default prompt."

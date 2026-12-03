@@ -1,5 +1,5 @@
 """
-Shared test configuration, fixtures, Hypothesis profiles, and skip markers.
+Shared test configuration, dependency stubs, fixtures, and Hypothesis profiles.
 
 This conftest.py sets up the sys.path so that tests can import from
 cdk/text_generation/src/helpers/ and provides shared fixtures used
@@ -10,6 +10,8 @@ import os
 import math
 import hashlib
 import struct
+from importlib.machinery import ModuleSpec
+from types import ModuleType
 import pytest
 from hypothesis import settings, HealthCheck
 
@@ -29,66 +31,63 @@ if _TESTS_PATH not in sys.path:
     sys.path.insert(0, _TESTS_PATH)
 
 # ---------------------------------------------------------------------------
-# Graceful import of chat.py — skip all tests if dependencies are missing
+# Offline dependencies for text-generation helpers and the Lambda entry point
 # ---------------------------------------------------------------------------
-try:
-    # Mock unavailable dependencies before importing chat.py
-    import types as _types
-    _mock_modules = [
-        "psycopg", "boto3", "langchain_aws", "langchain_core",
-        "langchain_core.prompts", "langchain_core.runnables",
-        "langchain_core.runnables.history", "langchain_core.messages",
-        "langchain_classic", "langchain_classic.chains",
-        "langchain_classic.chains.combine_documents",
-        "langchain_community", "langchain_community.chat_message_histories",
-        "pydantic",
-    ]
-    for _mod_name in _mock_modules:
-        if _mod_name not in sys.modules:
-            _mock_mod = _types.ModuleType(_mod_name)
-            _mock_mod.BaseModel = type("BaseModel", (), {})
-            _mock_mod.Field = lambda **kwargs: None
-            _mock_mod.ChatBedrock = type("ChatBedrock", (), {})
-            _mock_mod.ChatPromptTemplate = type("ChatPromptTemplate", (), {})
-            _mock_mod.MessagesPlaceholder = type("MessagesPlaceholder", (), {})
-            _mock_mod.create_stuff_documents_chain = lambda *a, **kw: None
-            _mock_mod.create_retrieval_chain = lambda *a, **kw: None
-            _mock_mod.RunnableWithMessageHistory = type("RunnableWithMessageHistory", (), {})
-            _mock_mod.DynamoDBChatMessageHistory = type("DynamoDBChatMessageHistory", (), {})
-            sys.modules[_mod_name] = _mock_mod
+def _stub_module(name, *, package=False, classes="", **exports):
+    module = ModuleType(name)
+    module.__spec__ = ModuleSpec(name, loader=None, is_package=package)
+    module.__package__ = name if package else name.rpartition(".")[0]
+    if package:
+        module.__path__ = module.__spec__.submodule_search_locations
+    vars(module).update({symbol: type(symbol, (), {}) for symbol in classes.split()})
+    vars(module).update(exports)
+    sys.modules[name] = module
+    parent, _, child = name.rpartition(".")
+    if parent:
+        setattr(sys.modules[parent], child, module)
 
-    from chat import (
-        compute_cosine_similarity,
-        greedy_match_assignment,
-        match_submissions,
-        compute_section_scores,
-        compute_overall_score,
-        validate_debrief_output,
-        SUBMISSION_MATCH_THRESHOLD,
+
+class _OfflineAWSClient:
+    def __init__(self, service, **options):
+        self.service = service
+
+    def __getattr__(self, operation):
+        raise AssertionError(f"Unexpected AWS operation: {self.service}.{operation}")
+
+
+def _unstubbed_call(*args, **kwargs):
+    raise AssertionError("This operation needs an explicit test double")
+
+
+def _install_dependency_stubs():
+    _stub_module("boto3", package=True, client=_OfflineAWSClient, resource=_OfflineAWSClient)
+    _stub_module("boto3.dynamodb", package=True)
+    _stub_module("boto3.dynamodb.conditions", classes="Key Attr")
+    _stub_module("boto3.dynamodb.types", Binary=bytes)
+    _stub_module("botocore", package=True)
+    _stub_module("botocore.config", Config=lambda **options: options)
+    _stub_module("botocore.exceptions", ClientError=type("ClientError", (Exception,), {}))
+    _stub_module("psycopg", package=True, connect=_unstubbed_call, Error=type("Error", (Exception,), {}))
+    _stub_module("langchain_aws", package=True, classes="ChatBedrock BedrockEmbeddings")
+    _stub_module("langchain_core", package=True)
+    _stub_module("langchain_core.embeddings", classes="Embeddings")
+    _stub_module("langchain_core.messages", classes="SystemMessage HumanMessage AIMessage")
+    _stub_module("langchain_core.prompts", classes="ChatPromptTemplate MessagesPlaceholder")
+    _stub_module("langchain_core.runnables", package=True)
+    _stub_module("langchain_core.runnables.history", classes="RunnableWithMessageHistory")
+    _stub_module("langchain_classic", package=True)
+    _stub_module(
+        "langchain_classic.chains", package=True,
+        create_retrieval_chain=_unstubbed_call, create_history_aware_retriever=_unstubbed_call,
     )
-    CHAT_AVAILABLE = True
-except ImportError as e:
-    CHAT_AVAILABLE = False
-    _IMPORT_ERROR = str(e)
-
-    # Create stub references so collection doesn't fail
-    compute_cosine_similarity = None
-    greedy_match_assignment = None
-    match_submissions = None
-    compute_section_scores = None
-    compute_overall_score = None
-    validate_debrief_output = None
-    SUBMISSION_MATCH_THRESHOLD = 0.55
+    _stub_module("langchain_classic.chains.combine_documents", create_stuff_documents_chain=_unstubbed_call)
+    _stub_module("langchain_community", package=True)
+    _stub_module("langchain_community.chat_message_histories", classes="DynamoDBChatMessageHistory")
+    _stub_module("langchain_postgres", package=True, classes="PGVector")
+    _stub_module("pydantic", package=True, classes="BaseModel", Field=lambda **options: None)
 
 
-def pytest_collection_modifyitems(config, items):
-    """Skip all tests if chat.py dependencies are not available."""
-    if not CHAT_AVAILABLE:
-        skip_marker = pytest.mark.skip(
-            reason=f"chat.py dependencies not available: {_IMPORT_ERROR}"
-        )
-        for item in items:
-            item.add_marker(skip_marker)
+_install_dependency_stubs()
 
 
 # ---------------------------------------------------------------------------

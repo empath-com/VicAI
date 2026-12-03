@@ -1,49 +1,8 @@
 """Unit tests for extract_text_from_file."""
 
-import pytest
 import pymupdf
-import sys
-import types
+from unittest.mock import patch, MagicMock
 
-# Stub out heavy dependencies so we can import chat.py without them
-for mod_name in [
-    "psycopg2", "langchain_aws", "langchain_core", "langchain_core.prompts",
-    "langchain_core.runnables", "langchain_core.runnables.history",
-    "langchain_classic", "langchain_classic.chains",
-    "langchain_classic.chains.combine_documents",
-    "langchain_community", "langchain_community.chat_message_histories",
-    "pydantic",
-]:
-    if mod_name not in sys.modules:
-        sys.modules[mod_name] = types.ModuleType(mod_name)
-
-# Provide stubs for specific names used at import time
-_lc_aws = sys.modules["langchain_aws"]
-_lc_aws.ChatBedrock = type("ChatBedrock", (), {})
-_lc_aws.BedrockLLM = type("BedrockLLM", (), {})
-
-_lc_prompts = sys.modules.setdefault("langchain_core.prompts", types.ModuleType("langchain_core.prompts"))
-_lc_prompts.ChatPromptTemplate = type("ChatPromptTemplate", (), {})
-_lc_prompts.MessagesPlaceholder = type("MessagesPlaceholder", (), {})
-
-_lc_history = sys.modules.setdefault("langchain_core.runnables.history", types.ModuleType("langchain_core.runnables.history"))
-_lc_history.RunnableWithMessageHistory = type("RunnableWithMessageHistory", (), {})
-
-_lc_combine = sys.modules.setdefault("langchain_classic.chains.combine_documents", types.ModuleType("langchain_classic.chains.combine_documents"))
-_lc_combine.create_stuff_documents_chain = lambda *a, **kw: None
-
-_lc_chains = sys.modules["langchain_classic.chains"]
-_lc_chains.create_retrieval_chain = lambda *a, **kw: None
-
-_lc_ddb = sys.modules.setdefault("langchain_community.chat_message_histories", types.ModuleType("langchain_community.chat_message_histories"))
-_lc_ddb.DynamoDBChatMessageHistory = type("DynamoDBChatMessageHistory", (), {})
-
-_pydantic = sys.modules["pydantic"]
-_pydantic.BaseModel = type("BaseModel", (), {})
-_pydantic.Field = lambda **kw: None
-
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from chat import extract_text_from_file, retrieve_answer_key_text, SUPPORTED_ANSWER_KEY_EXTENSIONS
 
 
@@ -102,10 +61,6 @@ class TestExtractTextFromFile:
         result = extract_text_from_file(pdf_bytes, "pdf")
         assert isinstance(result, str)
 
-from unittest.mock import patch, MagicMock
-from io import BytesIO
-
-
 class TestRetrieveAnswerKeyText:
     def test_returns_empty_when_bucket_env_not_set(self, monkeypatch):
         monkeypatch.delenv("EMBEDDING_STORAGE_BUCKET", raising=False)
@@ -116,7 +71,7 @@ class TestRetrieveAnswerKeyText:
         monkeypatch.setenv("EMBEDDING_STORAGE_BUCKET", "test-bucket")
         mock_client = MagicMock()
         mock_client.list_objects_v2.return_value = {"Contents": []}
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert result == ""
 
@@ -124,7 +79,7 @@ class TestRetrieveAnswerKeyText:
         monkeypatch.setenv("EMBEDDING_STORAGE_BUCKET", "test-bucket")
         mock_client = MagicMock()
         mock_client.list_objects_v2.side_effect = Exception("S3 error")
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert result == ""
 
@@ -132,7 +87,7 @@ class TestRetrieveAnswerKeyText:
         monkeypatch.setenv("EMBEDDING_STORAGE_BUCKET", "my-bucket")
         mock_client = MagicMock()
         mock_client.list_objects_v2.return_value = {"Contents": []}
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             retrieve_answer_key_text("group-abc", "persona-xyz")
         mock_client.list_objects_v2.assert_called_once_with(
             Bucket="my-bucket", Prefix="group-abc/persona-xyz/answer_key/"
@@ -148,7 +103,7 @@ class TestRetrieveAnswerKeyText:
         mock_body = MagicMock()
         mock_body.read.return_value = pdf_bytes
         mock_client.get_object.return_value = {"Body": mock_body}
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert "Answer key content" in result
 
@@ -158,7 +113,7 @@ class TestRetrieveAnswerKeyText:
         mock_client.list_objects_v2.return_value = {
             "Contents": [{"Key": "sg1/p1/answer_key/image.jpg"}]
         }
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert result == ""
         mock_client.get_object.assert_not_called()
@@ -179,7 +134,7 @@ class TestRetrieveAnswerKeyText:
             Exception("download failed"),
             {"Body": mock_body_good},
         ]
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert "Good file content" in result
 
@@ -202,7 +157,7 @@ class TestRetrieveAnswerKeyText:
             {"Body": body1},
             {"Body": body2},
         ]
-        with patch("chat.boto3.client", return_value=mock_client):
+        with patch("helpers.debrief.boto3.client", return_value=mock_client):
             result = retrieve_answer_key_text("sg1", "p1")
         assert "First document" in result
         assert "Second document" in result

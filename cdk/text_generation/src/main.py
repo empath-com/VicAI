@@ -8,7 +8,9 @@ from botocore.config import Config
 from langchain_aws import BedrockEmbeddings
 from helpers.cohere_embeddings import CohereBedrockEmbeddings
 
-from helpers.chat import get_bedrock_llm, get_initial_student_query, get_student_query, set_stream_callback_url, get_default_system_prompt
+from helpers.streaming import format_streaming_response, get_cognito_token, set_stream_callback_url
+from helpers.clients import get_bedrock_llm
+from helpers.conversation import get_default_system_prompt, get_initial_student_query, get_student_query
 from helpers.seed_prompt import seed_prompt
 
 # Set up basic logging
@@ -312,7 +314,6 @@ def handler(event, context):
             jwt_token = auth_token
         
         # Store the JWT token for AppSync authentication
-        from helpers.chat import get_cognito_token
         get_cognito_token.current_token = f"Bearer {jwt_token}"
         logger.info(f"✅ Cognito JWT token extracted and stored: Bearer {jwt_token[:20]}...")
     else:
@@ -353,7 +354,7 @@ def handler(event, context):
     if mode == "debrief":
         # TODO(refactor): Extract debrief mode handling into a helper function
         logger.info(f"📋 DEBRIEF MODE — generating debrief for session={session_id}")
-        from helpers.chat import generate_debrief
+        from helpers.debrief import generate_debrief
         patient_mode = query_params.get("patient_mode", "interview_practice")
         try:
             llm = get_bedrock_llm(bedrock_llm_id=BEDROCK_LLM_ID, streaming=False)
@@ -410,7 +411,7 @@ def handler(event, context):
                     "body": json.dumps("Missing required fields: message_id, message_content"),
                 }
 
-            from helpers.chat import match_message_to_questions, get_cached_key_questions, cache_key_questions, fetch_org_thresholds
+            from helpers.matching import match_message_to_questions, get_cached_key_questions, cache_key_questions, fetch_org_thresholds
             
             # Fetch org-level thresholds once per request
             org_thresholds = fetch_org_thresholds(simulation_group_id)
@@ -469,7 +470,7 @@ def handler(event, context):
     if mode == "test_debrief":
         # TODO(refactor): Extract test_debrief mode handling into a helper function
         logger.info(f"🧪 TEST DEBRIEF MODE — generating test debrief for session={session_id}")
-        from helpers.chat import generate_test_debrief
+        from helpers.debrief import generate_test_debrief
         try:
             body = json.loads(event.get("body") or "{}")
             debrief_prompt = body.get("debrief_prompt", "").strip()
@@ -522,7 +523,7 @@ def handler(event, context):
     if mode == "test_system_prompt":
         logger.info(f"🧪 TEST SYSTEM PROMPT MODE — chat with custom system prompt for persona={persona_id}")
         from helpers.vectorstore import get_vectorstore_retriever
-        from helpers.chat import get_response
+        from helpers.conversation import get_response
         try:
             body = json.loads(event.get("body") or "{}")
             custom_system_prompt = body.get("system_prompt", "").strip()
@@ -626,7 +627,8 @@ def handler(event, context):
 
     # Lazy imports for chat mode
     from helpers.vectorstore import get_vectorstore_retriever
-    from helpers.chat import get_response, cache_key_questions, fetch_org_thresholds
+    from helpers.conversation import get_response
+    from helpers.matching import cache_key_questions, fetch_org_thresholds
 
     # Fetch org-level thresholds once per request for key question matching
     org_thresholds = fetch_org_thresholds(simulation_group_id)
@@ -836,23 +838,11 @@ def handler(event, context):
 
 
 
-    # TODO(refactor): Extract response formatting into a helper function
     if stream:
         logger.info("Returning streaming response.")
-        return {
-            "statusCode": 200,
-            "headers": {
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "Access-Control-Allow-Headers": "*",
-                "Access-Control-Allow-Origin": _get_cors_origin(event),
-                "Access-Control-Allow-Methods": "*",
-            },
-            "body": json.dumps(response),
-            "isBase64Encoded": False
-        }
+        return format_streaming_response(response, _get_cors_origin(event))
     else:
+        # TODO(refactor): Extract response formatting into a helper function
         logger.info("Returning the generated response.")
         return {
             "statusCode": 200,

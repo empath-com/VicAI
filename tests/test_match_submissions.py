@@ -215,7 +215,11 @@ def test_contradictory_continue_vs_discontinue_not_matched():
 @pytest.mark.integration
 def test_agreeing_discontinue_is_matched():
     """Student saying 'discontinue naproxen' SHOULD match instructor 'discontinue naproxen'."""
-    model = MockEmbeddingsModel(dimension=64)
+    # Hash vectors do not capture semantic similarity between different strings.
+    model = MockEmbeddingsModel(dimension=64, lookup={
+        "Mary should discontinue naproxen": [1.0, 0.0] + [0.0] * 62,
+        "Mary should discontinue naproxen due to GI bleeding risk": [0.9, 0.1] + [0.0] * 62,
+    })
     instructor_items = _make_instructor_items(
         ["Mary should discontinue naproxen due to GI bleeding risk"], model
     )
