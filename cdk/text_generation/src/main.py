@@ -5,10 +5,12 @@ import boto3
 import logging
 import psycopg
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from langchain_aws import BedrockEmbeddings
 from helpers.cohere_embeddings import CohereBedrockEmbeddings
 
 from helpers.streaming import format_streaming_response, get_cognito_token, set_stream_callback_url
+from helpers.authz import authorize_generation, message_belongs_to_chat
 from helpers.clients import get_bedrock_llm
 from helpers.conversation import get_default_system_prompt, get_initial_student_query, get_student_query
 from helpers.seed_prompt import seed_prompt
@@ -62,6 +64,7 @@ db_secret = None
 BEDROCK_LLM_ID = None
 EMBEDDING_MODEL_ID = None
 TABLE_NAME = None
+_socket_callback_url = None
 
 # Cached embeddings instance
 embeddings = None
@@ -105,6 +108,21 @@ def initialize_constants():
     EMBEDDING_MODEL_ID = get_parameter(EMBEDDING_MODEL_PARAM, EMBEDDING_MODEL_ID)
     TABLE_NAME = get_parameter(TABLE_NAME_PARAM, TABLE_NAME)
 
+
+def _trusted_socket_callback_url():
+    global _socket_callback_url
+    if _socket_callback_url is None:
+        name = os.environ.get("SOCKET_CALLBACK_URL_PARAM")
+        try:
+            if name:
+                value = ssm_client.get_parameter(Name=name)["Parameter"]["Value"].strip()
+                if value:
+                    _socket_callback_url = value
+        except (BotoCoreError, ClientError):
+            pass
+        if _socket_callback_url is None:
+            logger.warning("Trusted socket callback URL unavailable; using no-callback behavior")
+    return _socket_callback_url
     if embeddings is None:
         if EMBEDDING_MODEL_ID.startswith("cohere.embed"):
             embeddings = CohereBedrockEmbeddings(
@@ -296,7 +314,9 @@ def _bedrock_client_for_region(region):
 
 
 def handler(event, context):
-    if event.get("conversationAnalytics") is True:
+    set_stream_callback_url(None)
+    api_request = "requestContext" in event
+    if not api_request and event.get("conversationAnalytics") is True:
         from helpers.conversation_analytics import handle
         return handle(
             event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
@@ -313,7 +333,6 @@ def handler(event, context):
     logger.info("🚀 STREAMING FUNCTION STARTED - Text Generation Lambda function is called!")
     logger.info(f"� Event headers: {event.get('headers', {})}")
     logger.info(f"🔍 FULL EVENT: {json.dumps(event, default=str)}")
-    initialize_constants()
     
     # TODO(refactor): Extract auth token extraction and JWT parsing into a helper function
     # Extract the user's Cognito token from the API Gateway event
@@ -338,17 +357,12 @@ def handler(event, context):
         logger.warning(f"❌ No Authorization header found. Available headers: {list(headers.keys()) if 'headers' in locals() else 'No headers'}")
 
     # TODO(refactor): Extract parameter extraction and validation into a helper function
-    query_params = event.get("queryStringParameters", {})
+    query_params = event.get("queryStringParameters") or {}
     simulation_group_id = query_params.get("simulation_group_id", "")
     session_id = query_params.get("session_id", "")
     persona_id = query_params.get("patient_id", "")
-    student_user_id = event.get('requestContext', {}).get('authorizer', {}).get('userId', '')
-
-    # When the ECS socket server calls us, it passes its own URL so we can
-    # POST streaming chunks there instead of going through AppSync.
-    stream_callback_url = query_params.get("stream_callback_url", "")
-    logger.info(f"🔗 stream_callback_url received: '{stream_callback_url}' | All query params: {list(query_params.keys())}")
-    set_stream_callback_url(stream_callback_url or None)
+    authorizer = ((event.get("requestContext") or {}).get("authorizer") or {})
+    student_user_id = authorizer.get("userId", "")
 
     if not simulation_group_id or not session_id or not persona_id:
         return {
@@ -367,6 +381,30 @@ def handler(event, context):
     # =========================================================================
     # TODO(refactor): Extract mode branching into a helper function that dispatches to mode-specific handlers
     mode = query_params.get("mode", "chat")
+
+    def authorization_error(status):
+        return {
+            "statusCode": status,
+            "headers": {
+                "Content-Type": "application/json",
+                "Access-Control-Allow-Headers": "*",
+                "Access-Control-Allow-Origin": _get_cors_origin(event),
+                "Access-Control-Allow-Methods": "*",
+            },
+            "body": json.dumps({"error": "Chat not found" if status == 404 else "Forbidden"}),
+        }
+
+    if api_request:
+        status, session_id = authorize_generation(
+            connect_to_db, authorizer.get("email"), mode, session_id, simulation_group_id, persona_id,
+        )
+        if status is not None:
+            return authorization_error(status)
+
+    initialize_constants()
+    # The socket request's callback field opts in; only SSM sets the destination.
+    if "stream_callback_url" in query_params:
+        set_stream_callback_url(_trusted_socket_callback_url())
 
     # TODO(refactor): Extract CORS header construction into a helper function to eliminate repetition
     if mode == "debrief":
@@ -428,6 +466,9 @@ def handler(event, context):
                     },
                     "body": json.dumps("Missing required fields: message_id, message_content"),
                 }
+
+            if api_request and not message_belongs_to_chat(connect_to_db, message_id, session_id):
+                return authorization_error(403)
 
             from helpers.matching import match_message_to_questions, get_cached_key_questions, cache_key_questions, fetch_org_thresholds
             

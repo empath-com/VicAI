@@ -9,7 +9,7 @@ from helpers.clients import logger
 
 
 # Stream callback URL — when set, publish_stream_event() POSTs chunks here
-# instead of AppSync. Set by main.py from the stream_callback_url query param.
+# instead of AppSync. Set by main.py from the trusted SSM parameter.
 _stream_callback_url: str | None = None
 
 def set_stream_callback_url(url: str | None):
@@ -63,6 +63,7 @@ def publish_to_appsync(session_id: str, data: dict):
                 json={"session_id": session_id, "data": data},
                 headers=headers,
                 timeout=5,
+                allow_redirects=False,
             )
         except Exception as e:
             logger.error(f"Failed to POST stream event to callback URL: {e}")

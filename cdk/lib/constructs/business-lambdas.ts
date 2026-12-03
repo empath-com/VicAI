@@ -18,6 +18,7 @@ import * as cr from "aws-cdk-lib/custom-resources";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 import { getBooleanContext } from "../context-helpers";
+import { getSocketCallbackUrlParameterName } from "../socket-callback-parameter";
 
 interface EmbeddingStorageBucketProps {
   id: string;
@@ -321,6 +322,7 @@ export function createModelParameters(stack: cdk.Stack, props: ModelParametersPr
 
 interface TextGenerationLambdaProps {
   id: string;
+  stackPrefix: string;
   useImageAssets: boolean;
   textGenRepo?: ecr.IRepository;
   dataIngestRepo?: ecr.IRepository;
@@ -347,6 +349,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
   const idleMode = getBooleanContext(stack.node, "idleMode", false);
   const {
     id,
+    stackPrefix,
     useImageAssets,
     textGenRepo,
     dataIngestRepo,
@@ -369,6 +372,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     lambdaAdminFunction,
   } = props;
 
+  const socketCallbackUrlParameterName = getSocketCallbackUrlParameterName(stackPrefix);
   const analyticsModelId: unknown = stack.node.tryGetContext("conversationAnalyticsModelId") ?? "ca.amazon.nova-lite-v1:0";
   if (typeof analyticsModelId !== "string" || !/^(?:ca|us)\.amazon\.nova-lite-v1:0$/.test(analyticsModelId)) {
     throw new Error("conversationAnalyticsModelId must be a ca.* or us.* Nova Lite inference profile ID.");
@@ -513,6 +517,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         APPSYNC_API_ID: appSyncApi.apiId,
         EMBEDDING_STORAGE_BUCKET: embeddingStorageBucket.bucketName,
         SM_STREAM_CALLBACK_SECRET: streamCallbackSecret.secretName,
+        SOCKET_CALLBACK_URL_PARAM: socketCallbackUrlParameterName,
         ALLOWED_ORIGINS: allowedOriginsEnv,
       },
     }
@@ -641,6 +646,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         analyticsModel.parameterArn,
         embeddingModelParameter.parameterArn,
         tableNameParameter.parameterArn,
+        stack.formatArn({ service: "ssm", resource: `parameter${socketCallbackUrlParameterName}` }),
       ],
     })
   );

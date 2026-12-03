@@ -40,7 +40,15 @@ def _declarations(nodes):
 
 
 def test_original_declarations_moved_exactly_once():
-    original = _declarations(_top_level(Path(chat_pre_split.__file__)))
+    frozen = _top_level(Path(chat_pre_split.__file__))
+    # The only moved-body change: never follow redirects on a credentialed callback.
+    publish = next(node for node in frozen if isinstance(node, ast.FunctionDef) and node.name == "publish_to_appsync")
+    callback = next(
+        node for node in ast.walk(publish) if isinstance(node, ast.Call)
+        and any(kw.arg == "timeout" for kw in node.keywords)
+    )
+    callback.keywords.append(ast.keyword(arg="allow_redirects", value=ast.Constant(False)))
+    original = _declarations(frozen)
     split = Counter()
     for module in _MODULES:
         nodes = _top_level(_HELPERS / f"{module}.py")
@@ -101,6 +109,7 @@ def test_legacy_setter_configures_the_callback_publisher(monkeypatch):
         json={"session_id": "session", "data": data},
         headers={"x-callback-token": "test-token"},
         timeout=5,
+        allow_redirects=False,
     )
 
 

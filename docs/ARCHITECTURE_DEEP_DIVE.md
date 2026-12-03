@@ -140,7 +140,8 @@ sequenceDiagram
     Student->>CF: WebSocket connect
     CF->>ECS: Forward connection
     Student->>ECS: Send message (Socket.IO event)
-    ECS->>TG: Invoke text generation
+    ECS->>TG: Invoke text generation with the student's token
+    TG->>RDS: Verify chat owner, group, and persona
     TG->>RDS: Store student message
     TG->>DDB: Load conversation history
     TG->>RDS: Fetch persona context (RAG)
@@ -151,6 +152,18 @@ sequenceDiagram
     TG->>RDS: Store AI response
     TG->>DDB: Save AI message to history
 ```
+
+The `stream_callback_url` query field opts into socket callbacks; its value is
+ignored. ECS publishes its internal `SELF_URL` to `/<StackPrefix>/SocketCallbackUrl`
+in SSM. The Lambda caches that value per container and sends callback credentials
+only there, without following redirects. If the parameter is unavailable, the
+Lambda uses the existing no-callback (AppSync) path.
+
+API chat, matching, and debrief requests are checked against the student's
+enrollment before conversation access. Prompt Playground debriefs can use real
+sessions within a group the instructor is authorized to manage (or an admin's
+organization). System-prompt tests use isolated history scoped to the caller,
+group, and persona.
 
 ### Voice Interaction Flow
 

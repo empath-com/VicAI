@@ -132,7 +132,7 @@ export class ApiServiceStack extends cdk.Stack {
     this.guardrailId = guardrailId;
 
     const { bedrockPolicyStatement } = createGenerationResources(this, {
-      ...apiLambdaProps, ...modelParameters, useImageAssets, textGenRepo, dataIngestRepo,
+      ...apiLambdaProps, ...modelParameters, stackPrefix, useImageAssets, textGenRepo, dataIngestRepo,
       textGenBuildProjectName, dataIngestBuildProjectName, appSyncApi, streamCallbackSecret,
       guardrailId, conversationTable, embeddingStorageBucket, lambdaStudentFunction, lambdaAdminFunction,
     });

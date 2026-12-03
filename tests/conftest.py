@@ -69,7 +69,11 @@ def _install_dependency_stubs():
     _stub_module("boto3.dynamodb.types", Binary=bytes)
     _stub_module("botocore", package=True)
     _stub_module("botocore.config", Config=lambda **options: options)
-    _stub_module("botocore.exceptions", ClientError=type("ClientError", (Exception,), {}))
+    _stub_module(
+        "botocore.exceptions",
+        BotoCoreError=type("BotoCoreError", (Exception,), {}),
+        ClientError=type("ClientError", (Exception,), {}),
+    )
     _stub_module("psycopg", package=True, connect=_unstubbed_call, Error=type("Error", (Exception,), {}))
     _stub_module("langchain_aws", package=True, classes="ChatBedrock BedrockEmbeddings")
     _stub_module("langchain_core", package=True)

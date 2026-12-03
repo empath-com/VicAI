@@ -16,6 +16,7 @@ import { VpcStack } from "./vpc-stack";
 import { DatabaseStack } from "./database-stack";
 import { TurnServerStack } from "./turn-server-stack";
 import { getBooleanContext, getEmpathSocketUrl } from "./context-helpers";
+import { getSocketCallbackUrlParameterName } from "./socket-callback-parameter";
 
 /** SSM parameter name where the socket URL is published for other stacks to read. */
 export const getSocketUrlSsmParam = (stackPrefix: string) => `/${stackPrefix}/socket-url`;
@@ -219,6 +220,12 @@ export class EcsSocketStack extends Stack {
       new CfnOutput(this, "VoiceAgentImageUri", { value: voiceAgentImage.imageUri });
     }
 
+    const selfUrl = `http://${(alb ?? nlb).loadBalancerDnsName}`;
+    new ssm.StringParameter(this, "SocketCallbackUrlParam", {
+      parameterName: getSocketCallbackUrlParameterName(stackPrefix),
+      stringValue: selfUrl,
+    });
+
     // 4) Container listening on port 80
     const socketContainer = taskDef.addContainer("SocketContainer", {
       image: useAssets
@@ -231,7 +238,7 @@ export class EcsSocketStack extends Stack {
       }),
       environment: {
         NODE_ENV: "production",
-        SELF_URL: `http://${(alb ?? nlb).loadBalancerDnsName}`,
+        SELF_URL: selfUrl,
         SM_DB_CREDENTIALS: db.secretPathUser.secretName,
         SM_COGNITO_CREDENTIALS: apiServiceStack.secret.secretName,
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
