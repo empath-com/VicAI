@@ -1,0 +1,141 @@
+/**
+ * Keeps cdk/OpenAPI_Swagger_Definition.yaml and the role Lambda routers in step.
+ * API Gateway is built from the OpenAPI file, so a route missing there is
+ * unreachable and an OpenAPI operation without a route returns 404 from the Lambda.
+ *
+ * The route maps are read from the real routers' route domains, with the Lambda
+ * layer packages (postgres, AWS SDK clients) replaced by inert stubs.
+ */
+import * as fs from "fs";
+import * as path from "path";
+import * as YAML from "yaml";
+
+type Role = "student" | "instructor" | "admin";
+
+const cdkRoot = path.join(__dirname, "..");
+const roles: Role[] = ["student", "instructor", "admin"];
+const domainsModule: Record<Role, string> = {
+  student: "lambda/lib/student/domains",
+  instructor: "lambda/lib/instructor/domains",
+  admin: "lambda/adminFunction/routes/domains",
+};
+const httpMethods = ["get", "post", "put", "delete", "patch"];
+
+// Use virtual mocks only for layer packages not installed in cdk/.
+const virtualLayerPackages = ["postgres", "@aws-sdk/client-secrets-manager", "@aws-sdk/client-s3"];
+for (const name of [...virtualLayerPackages, "@aws-sdk/client-cognito-identity-provider"]) {
+  jest.doMock(
+    name,
+    () => {
+      const stub: any = new Proxy(function () {}, { get: () => stub, apply: () => stub, construct: () => stub });
+      return stub;
+    },
+    { virtual: virtualLayerPackages.includes(name) },
+  );
+}
+
+function loadRouteKeys(role: Role): string[] {
+  const { routeDomains } = require(path.join(cdkRoot, domainsModule[role]));
+  return routeDomains.flatMap((domain: any) => domain.routes.map((route: any) => route.key as string));
+}
+
+interface Operation {
+  key: string;
+  lambda: string;
+  authorizer?: string;
+}
+
+// OpenAPI operations by integration target, e.g. "studentFunction", "GetFilesFunction".
+function loadOperations(): Operation[] {
+  const document = YAML.parse(fs.readFileSync(path.join(cdkRoot, "OpenAPI_Swagger_Definition.yaml"), "utf8"), {
+    maxAliasCount: -1,
+  });
+  const operations: Operation[] = [];
+  for (const [route, item] of Object.entries<any>(document.paths)) {
+    for (const method of httpMethods.filter((name) => item[name])) {
+      const operation = item[method];
+      const uri = JSON.stringify(operation["x-amazon-apigateway-integration"]?.uri ?? "");
+      const lambda = /\$\{(\w+)\.Arn\}/.exec(uri)?.[1] ?? "(not a Lambda ARN)";
+      operations.push({
+        key: `${method.toUpperCase()} ${route}`,
+        lambda,
+        authorizer: operation.security?.map((entry: object) => Object.keys(entry)[0])[0],
+      });
+    }
+  }
+  return operations;
+}
+
+// Existing drift between the OpenAPI file and the routers, recorded so the test stays
+// green without editing existing paths. Each list must match exactly: fixing an entry
+// makes the test fail until it is removed here.
+const knownDrift: Record<Role, { openApiWithoutRoute: string[]; routeWithoutOpenApi: string[] }> = {
+  student: {
+    // Renamed to /student/update_chat_name by the route modules; nothing in the frontend calls this path.
+    openApiWithoutRoute: ["PUT /student/update_session_name"],
+    routeWithoutOpenApi: [],
+  },
+  instructor: {
+    // OpenAPI routes these /admin paths to the instructor Lambda, which has no /admin routes
+    // (the instructor equivalents live under /instructor/...).
+    openApiWithoutRoute: [
+      "GET /admin/dtp_coverage",
+      "GET /admin/recommendation_coverage",
+      "GET /admin/patient_dtp_analytics",
+      "GET /admin/patient_recommendation_analytics",
+    ],
+    // OpenAPI integrates these with the admin Lambda instead of the instructor Lambda.
+    routeWithoutOpenApi: ["PUT /instructor/generate_access_code", "GET /instructor/get_access_code"],
+  },
+  admin: {
+    openApiWithoutRoute: ["PUT /instructor/generate_access_code", "GET /instructor/get_access_code"],
+    routeWithoutOpenApi: [],
+  },
+};
+
+// Present in the routers, deliberately not exposed in the GENRx2 baseline.
+// Decide whether to expose them in a later phase.
+const baselineUnexposed: Record<Role, string[]> = {
+  student: ["GET /student/patient_context", "GET /session/messages"],
+  instructor: ["POST /instructor/update_voice_settings"],
+  admin: ["POST /admin/update_user_token_limit", "POST /admin/update_all_token_limits"],
+};
+
+const sorted = (values: Iterable<string>) => [...values].sort();
+const operations = loadOperations();
+
+describe.each(roles)("OpenAPI and %s router parity", (role) => {
+  const routeKeys = loadRouteKeys(role);
+  // Operations integrated with other Lambdas (text generation, file and S3 helpers) are served elsewhere
+  // by design and are excluded by their integration target rather than by name.
+  const roleOperations = operations.filter((operation) => operation.lambda === `${role}Function`);
+  const operationKeys = roleOperations.map((operation) => operation.key);
+
+  it("has no duplicate routes", () => {
+    expect(routeKeys.length).toBe(new Set(routeKeys).size);
+  });
+
+  it("accounts for every router route missing from OpenAPI on the role Lambda", () => {
+    const missing = routeKeys.filter((key) => !operationKeys.includes(key));
+    expect(sorted(missing)).toEqual(sorted([...knownDrift[role].routeWithoutOpenApi, ...baselineUnexposed[role]]));
+  });
+
+  it("does not expose deliberately unexposed baseline routes through any integration", () => {
+    const exposed = operations.filter((operation) => baselineUnexposed[role].includes(operation.key));
+    expect(exposed).toEqual([]);
+  });
+
+  it("has a router route for every OpenAPI operation on the role Lambda", () => {
+    const orphaned = operationKeys.filter((key) => !routeKeys.includes(key));
+    expect(sorted(orphaned)).toEqual(sorted(knownDrift[role].openApiWithoutRoute));
+  });
+
+  it("secures role Lambda operations with that role's authorizer", () => {
+    // Operations already recorded as drift are checked above; they use other roles' authorizers.
+    const wrong = roleOperations
+      .filter((operation) => !knownDrift[role].openApiWithoutRoute.includes(operation.key))
+      .filter((operation) => operation.authorizer !== `${role}Authorizer`)
+      .map((operation) => `${operation.key} -> ${operation.authorizer}`);
+    expect(wrong).toEqual([]);
+  });
+});

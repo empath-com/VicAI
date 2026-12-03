@@ -7099,6 +7099,667 @@ paths:
         passthroughBehavior: "when_no_match"
         httpMethod: "POST"
         type: "aws_proxy"
+  /student/update_chat_name:
+    <<: *commonOptions
+    put:
+      tags:
+        - Student
+      summary: Rename a chat session
+      operationId: student_update_chat_name_PUT
+      parameters:
+        - in: query
+          name: session_id
+          required: true
+          description: ID of the session
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                chat_name:
+                  type: string
+                  description: New name for the chat (session_name is accepted as an alias)
+      responses:
+        "200":
+          description: Chat renamed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  chat_id:
+                    type: string
+                  student_interaction_id:
+                    type: string
+                  chat_name:
+                    type: string
+                  last_accessed:
+                    type: string
+                  status:
+                    type: string
+        "400":
+          description: Bad Request
+        "403":
+          description: Forbidden
+        "404":
+          description: Session not found
+        "500":
+          description: Internal Server Error
+      security:
+        - studentAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${studentFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /student/record_session_activity:
+    <<: *commonOptions
+    post:
+      tags:
+        - Student
+      summary: Record active time spent in a session
+      operationId: student_record_session_activity_POST
+      parameters:
+        - in: query
+          name: session_id
+          required: true
+          description: ID of the session
+          schema:
+            type: string
+        - in: query
+          name: simulation_group_id
+          required: true
+          description: ID of the simulation group
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                active_seconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 120
+                  description: Seconds of active time since the last report
+      responses:
+        "200":
+          description: Activity recorded successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session_id:
+                    type: string
+                  active_duration_seconds:
+                    type: integer
+                  last_activity_at:
+                    type: string
+        "400":
+          description: Bad Request
+        "403":
+          description: Forbidden
+        "404":
+          description: Active session not found
+        "500":
+          description: Internal Server Error
+      security:
+        - studentAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${studentFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /student/empathy_enabled:
+    <<: *commonOptions
+    get:
+      tags:
+        - Student
+      summary: Check whether the empathy coach is enabled for a simulation group
+      operationId: student_empathy_enabled_GET
+      parameters:
+        - in: query
+          name: simulation_group_id
+          required: true
+          description: ID of the simulation group
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Empathy settings for the simulation group
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  empathy_enabled:
+                    type: boolean
+                  empathy_tool:
+                    type: string
+                  use_global_empathy_defaults:
+                    type: boolean
+        "400":
+          description: Bad Request
+        "403":
+          description: Forbidden
+        "404":
+          description: Simulation group not found
+        "500":
+          description: Internal Server Error
+      security:
+        - studentAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${studentFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/polly_voices:
+    <<: *commonOptions
+    get:
+      tags:
+        - Instructor
+      summary: List the Amazon Polly voices available for patients
+      operationId: instructor_polly_voices_GET
+      responses:
+        "200":
+          description: Available voices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  voices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        gender:
+                          type: string
+                        languageCode:
+                          type: string
+                        languageName:
+                          type: string
+                        supportedEngines:
+                          type: array
+                          items:
+                            type: string
+                        preferredEngine:
+                          type: string
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/voice_sample:
+    <<: *commonOptions
+    post:
+      tags:
+        - Instructor
+      summary: Synthesize a short audio sample of a Polly voice
+      operationId: instructor_voice_sample_POST
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - voice_id
+              properties:
+                voice_id:
+                  type: string
+                  description: Polly voice ID to sample
+      responses:
+        "200":
+          description: Voice sample synthesized successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  audio:
+                    type: string
+                    description: Base64-encoded MP3 audio
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/persona_prompt_history:
+    <<: *commonOptions
+    get:
+      tags:
+        - Instructor
+      summary: Get the prompt history of a patient
+      operationId: instructor_persona_prompt_history_GET
+      parameters:
+        - in: query
+          name: persona_id
+          required: true
+          description: ID of the persona (patient)
+          schema:
+            type: string
+        - in: query
+          name: prompt_kind
+          required: false
+          description: The kind of prompt history (defaults to text)
+          schema:
+            type: string
+            enum: [text, voice]
+      responses:
+        "200":
+          description: Prompt history, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    history_id:
+                      type: string
+                    prompt_kind:
+                      type: string
+                    prompt_content:
+                      type: string
+                    modified_by:
+                      type: string
+                    created_at:
+                      type: string
+        "400":
+          description: Bad Request
+        "403":
+          description: Forbidden
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/duplicate_patient:
+    <<: *commonOptions
+    post:
+      tags:
+        - Instructor
+      summary: Duplicate a patient into a simulation group
+      operationId: instructor_duplicate_patient_POST
+      parameters:
+        - in: query
+          name: source_persona_id
+          required: true
+          description: ID of the patient to duplicate
+          schema:
+            type: string
+        - in: query
+          name: destination_simulation_group_id
+          required: true
+          description: ID of the simulation group to copy the patient into
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                persona_name:
+                  type: string
+                  description: Name for the copy
+      responses:
+        "201":
+          description: Patient duplicated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Bad Request
+        "403":
+          description: Forbidden
+        "404":
+          description: Persona or destination simulation group not found
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/conversation_analytics:
+    <<: *commonOptions
+    get:
+      tags:
+        - Instructor
+      summary: Get conversation analytics for the caller's simulation groups
+      operationId: instructor_conversation_analytics_GET
+      parameters:
+        - in: query
+          name: simulation_group_id
+          required: false
+          description: Restrict the analytics to one simulation group
+          schema:
+            type: string
+        - in: query
+          name: persona_id
+          required: false
+          description: Restrict the analytics to one patient
+          schema:
+            type: string
+        - in: query
+          name: student_user_id
+          required: false
+          description: Restrict the analytics to one student
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Conversation analytics retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  filters:
+                    type: object
+                  coverage:
+                    type: object
+                  recommendations:
+                    type: array
+                    items:
+                      type: object
+                  communication_metrics:
+                    type: array
+                    items:
+                      type: object
+                  engagement_distribution:
+                    type: array
+                    items:
+                      type: object
+                  completion_by_case:
+                    type: array
+                    items:
+                      type: object
+        "403":
+          description: Forbidden
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/active_students_count:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Count active students in the administrator's organization
+      operationId: admin_active_students_count_GET
+      parameters:
+        - in: query
+          name: days
+          required: false
+          description: Only count sign-ins in the last N days
+          schema:
+            type: integer
+            minimum: 1
+        - in: query
+          name: simulation_group_id
+          required: false
+          description: Restrict the count to one simulation group
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Active student count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active_students:
+                    type: integer
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/completed_exercises_count:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Count students with completed exercises in the administrator's organization
+      operationId: admin_completed_exercises_count_GET
+      parameters:
+        - in: query
+          name: days
+          required: false
+          description: Only count exercises accessed in the last N days
+          schema:
+            type: integer
+            minimum: 1
+        - in: query
+          name: simulation_group_id
+          required: false
+          description: Restrict the count to one simulation group
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Completed exercise student count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  completed_students:
+                    type: integer
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/active_students_trend:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Get the daily active student trend for the administrator's organization
+      operationId: admin_active_students_trend_GET
+      parameters:
+        - in: query
+          name: days
+          required: false
+          description: Number of days to include (defaults to 30)
+          schema:
+            type: integer
+            minimum: 1
+        - in: query
+          name: simulation_group_id
+          required: false
+          description: Restrict the trend to one simulation group
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Daily active student counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    day:
+                      type: string
+                    count:
+                      type: integer
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/completed_exercises_trend:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Get the daily completed exercise trend for the administrator's organization
+      operationId: admin_completed_exercises_trend_GET
+      parameters:
+        - in: query
+          name: days
+          required: false
+          description: Number of days to include (defaults to 30)
+          schema:
+            type: integer
+            minimum: 1
+        - in: query
+          name: simulation_group_id
+          required: false
+          description: Restrict the trend to one simulation group
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Daily completed exercise student counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    day:
+                      type: string
+                    count:
+                      type: integer
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/ai_analytics_query:
+    <<: *commonOptions
+    post:
+      tags:
+        - Admin
+      summary: Answer a natural-language analytics question for the administrator's organization
+      operationId: admin_ai_analytics_query_POST
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - question
+              properties:
+                question:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "200":
+          description: Analytics answer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  question:
+                    type: string
+                  sql:
+                    type: string
+                  summary:
+                    type: string
+                  columns:
+                    type: array
+                    items:
+                      type: string
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                  chart:
+                    type: object
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
 
 components:
   securitySchemes:

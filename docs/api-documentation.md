@@ -18,6 +18,7 @@
   - [Files & Media](#files--media)
   - [Voice & Context](#voice--context)
   - [Empathy Summary](#empathy-summary)
+  - [Session Activity](#session-activity)
 - [Instructor Endpoints](#instructor-endpoints)
   - [Group Management](#group-management)
   - [Patient Management](#patient-management)
@@ -30,6 +31,9 @@
   - [Recommendation Assignments](#recommendation-assignments)
   - [Physical Assessment Materials](#physical-assessment-materials)
   - [Student Progress & Sessions](#student-progress--sessions)
+  - [Voice Settings](#voice-settings)
+  - [Patient Prompt History & Duplication](#patient-prompt-history--duplication)
+  - [Conversation Analytics](#conversation-analytics)
 - [Admin Endpoints](#admin-endpoints)
   - [Instructor Management](#instructor-management)
   - [Simulation Group Management (Admin)](#simulation-group-management-admin)
@@ -41,6 +45,8 @@
   - [Recommendations Bank (Admin)](#recommendations-bank-admin)
   - [Issue Reports & Feedback (Admin)](#issue-reports--feedback-admin)
   - [Message Limits](#message-limits)
+  - [Dashboard Statistics](#dashboard-statistics)
+  - [AI Analytics](#ai-analytics)
 
 ---
 
@@ -1303,6 +1309,131 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/emp
   -H "Authorization: eyJraWQiOiJ..."
 ```
 
+---
+
+### Check Empathy Enabled
+
+Check whether the empathy coach is enabled for a simulation group and which empathy tool applies.
+
+**Endpoint:** `GET /student/empathy_enabled`
+
+**Query Parameters:**
+
+- `simulation_group_id` (string, required): ID of the simulation group
+
+**Response:**
+
+```json
+{
+  "empathy_enabled": true,
+  "empathy_tool": "Jefferson Scale of Empathy",
+  "use_global_empathy_defaults": true
+}
+```
+
+**Error Responses:** `400` (missing `simulation_group_id`), `403` (not enrolled), `404` (simulation group not found)
+
+**Example (cURL):**
+
+```bash
+curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/empathy_enabled?simulation_group_id=uuid" \
+  -H "Authorization: eyJraWQiOiJ..."
+```
+
+---
+
+## Session Activity
+
+### Update Chat Name
+
+Rename a chat session. The caller must own the session (administrators may rename any session).
+
+**Endpoint:** `PUT /student/update_chat_name`
+
+**Query Parameters:**
+
+- `session_id` (string, required): ID of the session
+
+**Request Body:**
+
+```json
+{
+  "chat_name": "Follow-up visit"
+}
+```
+
+**Parameters:**
+
+- `chat_name` (string, required): New chat name. `session_name` is accepted as an alias.
+
+**Response:**
+
+```json
+{
+  "chat_id": "uuid",
+  "student_interaction_id": "uuid",
+  "chat_name": "Follow-up visit",
+  "last_accessed": "2025-01-15T10:30:00.000Z",
+  "status": "active"
+}
+```
+
+**Error Responses:** `400`, `403`, `404` (session not found)
+
+**Example (cURL):**
+
+```bash
+curl -X PUT "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/update_chat_name?session_id=uuid" \
+  -H "Authorization: eyJraWQiOiJ..." \
+  -H "Content-Type: application/json" \
+  -d '{"chat_name": "Follow-up visit"}'
+```
+
+---
+
+### Record Session Activity
+
+Add active time to an active session. Only the session owner may record activity.
+
+**Endpoint:** `POST /student/record_session_activity`
+
+**Query Parameters:**
+
+- `session_id` (string, required): ID of the session
+- `simulation_group_id` (string, required): ID of the simulation group
+
+**Request Body:**
+
+```json
+{
+  "active_seconds": 30
+}
+```
+
+**Parameters:**
+
+- `active_seconds` (integer, required): Active seconds since the last report, from 1 to 120
+
+**Response:**
+
+```json
+{
+  "session_id": "uuid",
+  "active_duration_seconds": 180,
+  "last_activity_at": "2025-01-15T10:30:00.000Z"
+}
+```
+
+**Error Responses:** `400`, `403`, `404` (active session not found)
+
+**Example (cURL):**
+
+```bash
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/record_session_activity?session_id=uuid&simulation_group_id=uuid" \
+  -H "Authorization: eyJraWQiOiJ..." \
+  -H "Content-Type: application/json" \
+  -d '{"active_seconds": 30}'
+```
 
 ---
 
@@ -3632,6 +3763,194 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/
   -H "Authorization: eyJraWQiOiJ..."
 ```
 
+---
+
+## Voice Settings
+
+### List Polly Voices
+
+List the Amazon Polly voices available for patients.
+
+**Endpoint:** `GET /instructor/polly_voices`
+
+**Response:**
+
+```json
+{
+  "voices": [
+    {
+      "id": "Matthew",
+      "name": "Matthew",
+      "gender": "Male",
+      "languageCode": "en-US",
+      "languageName": "US English",
+      "supportedEngines": ["neural", "standard"],
+      "preferredEngine": "neural"
+    }
+  ]
+}
+```
+
+**Example (cURL):**
+
+```bash
+curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/polly_voices" \
+  -H "Authorization: eyJraWQiOiJ..."
+```
+
+---
+
+### Get Voice Sample
+
+Synthesize a short audio sample of a Polly voice.
+
+**Endpoint:** `POST /instructor/voice_sample`
+
+**Request Body:**
+
+```json
+{
+  "voice_id": "Matthew"
+}
+```
+
+**Parameters:**
+
+- `voice_id` (string, required): A voice ID returned by `polly_voices`
+
+**Response:**
+
+```json
+{
+  "audio": "<base64-encoded MP3>"
+}
+```
+
+**Error Responses:** `400` (missing or unknown `voice_id`)
+
+**Example (cURL):**
+
+```bash
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/voice_sample" \
+  -H "Authorization: eyJraWQiOiJ..." \
+  -H "Content-Type: application/json" \
+  -d '{"voice_id": "Matthew"}'
+```
+
+---
+
+## Patient Prompt History & Duplication
+
+### Get Patient Prompt History
+
+Get the prompt history of a patient, newest first.
+
+**Endpoint:** `GET /instructor/persona_prompt_history`
+
+**Query Parameters:**
+
+- `persona_id` (string, required): ID of the patient
+- `prompt_kind` (string, optional): `text` (default) or `voice`
+
+**Response:**
+
+```json
+[
+  {
+    "history_id": "uuid",
+    "prompt_kind": "text",
+    "prompt_content": "John is a 54-year-old...",
+    "modified_by": "instructor@example.com",
+    "created_at": "2025-01-15T10:30:00.000Z"
+  }
+]
+```
+
+**Error Responses:** `400`, `403` (instructor does not own the patient)
+
+**Example (cURL):**
+
+```bash
+curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/persona_prompt_history?persona_id=uuid&prompt_kind=text" \
+  -H "Authorization: eyJraWQiOiJ..."
+```
+
+---
+
+### Duplicate Patient
+
+Copy a patient, including its stored files, into a simulation group.
+
+**Endpoint:** `POST /instructor/duplicate_patient`
+
+**Query Parameters:**
+
+- `source_persona_id` (string, required): ID of the patient to copy
+- `destination_simulation_group_id` (string, required): ID of the group to copy it into
+
+**Request Body (optional):**
+
+```json
+{
+  "persona_name": "John Smith (copy)"
+}
+```
+
+**Parameters:**
+
+- `persona_name` (string, optional): Name for the copy; must be non-empty when provided
+
+**Response:** `201` with the new persona row.
+
+**Error Responses:** `400`, `403`, `404` (persona or destination group not found)
+
+**Example (cURL):**
+
+```bash
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/duplicate_patient?source_persona_id=uuid&destination_simulation_group_id=uuid" \
+  -H "Authorization: eyJraWQiOiJ..." \
+  -H "Content-Type: application/json" \
+  -d '{"persona_name": "John Smith (copy)"}'
+```
+
+---
+
+## Conversation Analytics
+
+### Get Conversation Analytics
+
+Get coverage, communication and completion analytics for the groups the caller may read.
+
+**Endpoint:** `GET /instructor/conversation_analytics`
+
+**Query Parameters:**
+
+- `simulation_group_id` (string, optional): Restrict to one simulation group
+- `persona_id` (string, optional): Restrict to one patient
+- `student_user_id` (string, optional): Restrict to one student
+
+**Response:**
+
+```json
+{
+  "filters": { "groups": [], "personas": [], "students": [] },
+  "coverage": {},
+  "recommendations": [],
+  "communication_metrics": [],
+  "engagement_distribution": [],
+  "completion_by_case": []
+}
+```
+
+**Error Responses:** `403` (simulation group outside the caller's scope)
+
+**Example (cURL):**
+
+```bash
+curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/conversation_analytics?simulation_group_id=uuid" \
+  -H "Authorization: eyJraWQiOiJ..."
+```
+
 
 ---
 
@@ -5013,4 +5332,122 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/upda
   -H "Authorization: eyJraWQiOiJ..." \
   -H "Content-Type: application/json" \
   -d '{"max_messages_per_chat": 50}'
+```
+
+---
+
+## Dashboard Statistics
+
+All four endpoints are scoped to the administrator's organization and share these query parameters:
+
+- `days` (integer, optional): Window in days. Trend endpoints default to 30; count endpoints are unbounded when omitted.
+- `simulation_group_id` (string, optional): Restrict to one simulation group
+
+Invalid `days` or `simulation_group_id` values return `400`.
+
+### Active Students Count
+
+**Endpoint:** `GET /admin/active_students_count`
+
+**Response:**
+
+```json
+{
+  "active_students": 42
+}
+```
+
+---
+
+### Completed Exercises Count
+
+**Endpoint:** `GET /admin/completed_exercises_count`
+
+**Response:**
+
+```json
+{
+  "completed_students": 17
+}
+```
+
+---
+
+### Active Students Trend
+
+**Endpoint:** `GET /admin/active_students_trend`
+
+**Response:**
+
+```json
+[
+  { "day": "2025-01-15", "count": 12 }
+]
+```
+
+---
+
+### Completed Exercises Trend
+
+**Endpoint:** `GET /admin/completed_exercises_trend`
+
+**Response:**
+
+```json
+[
+  { "day": "2025-01-15", "count": 5 }
+]
+```
+
+**Example (cURL):**
+
+```bash
+curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/active_students_trend?days=30" \
+  -H "Authorization: eyJraWQiOiJ..."
+```
+
+---
+
+## AI Analytics
+
+### Ask an Analytics Question
+
+Answer a natural-language question about the administrator's organization.
+
+**Endpoint:** `POST /admin/ai_analytics_query`
+
+**Request Body:**
+
+```json
+{
+  "question": "How many students completed each case this month?"
+}
+```
+
+**Parameters:**
+
+- `question` (string, required): At most 2000 characters
+
+**Response:**
+
+```json
+{
+  "question": "How many students completed each case this month?",
+  "sql": "SELECT ...",
+  "summary": "Most completions were...",
+  "columns": ["persona_name", "completed"],
+  "rows": [{ "persona_name": "John Smith", "completed": 8 }],
+  "chart": {}
+}
+```
+
+**Error Responses:** `400` (invalid body or question), `500` (`Failed to process analytics question`)
+
+**Example (cURL):**
+
+```bash
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/ai_analytics_query" \
+  -H "Authorization: eyJraWQiOiJ..." \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How many students completed each case this month?"}'
 ```
