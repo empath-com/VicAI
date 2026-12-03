@@ -10,7 +10,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | 1 | CDK restructure and CI/CD integration | Complete for the owner's scope: restructure and idle mode verified offline and by a live staging diff; CI/CD connections deferred by the owner |
 | 2 | Schema union, data and Cognito user migration | Built and tested locally; no data or user migration run (owner instruction); migrations 004–006 apply on the next deploy |
 | 3 | Role Lambdas on a shared request pipeline | Complete offline: routes moved 1:1 behind a shared pipeline, EC routes added and exposed; not yet deployed to staging. Analytics generation and model selection wait for Phases 4/4A |
-| 4 | Split Python generation helpers and prompts | Pending |
+| 4 | Split Python generation helpers and prompts | Complete offline: `chat.py` split, shared Python package, empathy evaluation endpoint and conversation analytics; not deployed. Model catalogue and per-group selection wait for Phase 4A |
 | 4A | Model catalogue, selection persistence and routing | Pending |
 | 5 | Two voice modules, shared contract and transport decision | Pending; retain existing Sonic path |
 | 6 | Port EC features to the TS frontend | Pending |
@@ -70,6 +70,19 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - Existing GENRx2 routes keep their global admin bypass (no organization check); the new EC routes do not. Decide whether to scope the old routes too.
 - Deferred: conversation-analytics backfill routes and the conclude-time analytics fold-in (Phase 4, needs the generator); model-selection fields (Phase 4A); EC log metric filters, alarms and dashboard (follow the pipeline's log events once deployed).
 - [ ] Deploy to VicAI staging and smoke-test each role.
+
+## Phase 4 checklist
+
+- [x] Python tests run again (`85991e64`): all 54 were skipped because `tests/conftest.py` stubbed `boto3` as a plain module. Dev requirements in `tests/requirements-dev.txt`. One strict xfail records an existing bug: the recommendation contradiction filter rejects identical text containing both "initiate" and "discontinue".
+- [x] `chat.py` split into clients, conversation, debrief, degraded, guardrails, matching, streaming and submissions modules (`85991e64`); a frozen copy and an AST test check each moved definition.
+- [x] `cdk/shared/` Python package (`7dabd5a2`): empathy tool schemas (no `example` fields, schema version 2), sample pass, completion instruction, prompt and empathy-settings resolution, Cohere embeddings. The text-generation image builds from `cdk/` and includes `shared/`.
+- [x] `POST /student/empathy_evaluation?message_id=` on the text-generation Lambda (`29058616`): owner-only, one judge call (Haiku 5.5 `ca.` profile; `EMPATHY_MODEL_ID` overrides), one batched sample call per coaching point on the student-response deployment, runs in `model_runs`. Text chat does not evaluate inline.
+- [x] Conversation analytics (`fe956861`): generated after conclude and by an organization-scoped admin backfill; Nova Lite (`ca.amazon.nova-lite-v1:0`).
+- [x] Reviews by GPT-6.1 Sol and Gemini 4 Carbon; fixes in `9f84bce1` and `cfec128a`. Two pre-existing GENRx2 gaps in text generation are closed: the stream callback token went to any caller-supplied URL (now only the socket server's URL from SSM), and chat requests did not check chat ownership.
+- Intentional behaviour changes: `/student/text_generation` now returns 403/404 for chats the caller does not own, and the instructor test modes require group access; instructor playground history is scoped to the caller; admin empathy prompt save/restore reject prompts without `{patient_context}` and `{user_text}`; the new analytics and empathy paths count only `student` enrollments (GENRx2's existing instructor analytics still count instructor enrollments).
+- Cost note: `analytics_enabled` defaults to true, so after deploy each concluded student chat makes one Nova Lite call. A student can re-run their own empathy evaluation with `force=true`; there is no per-user limit yet.
+- Deferred: model catalogue, per-group model selection and `llm.py` registry (Phase 4A); socket-server Python tests and voice use of `cdk/shared` (Phase 5). CI/CD's `check_and_build.sh` compares only `HEAD~1`, so a multi-commit push can skip a needed image rebuild.
+- [ ] Deploy to VicAI staging (applies migrations 004–006) and smoke-test chat, empathy evaluation and analytics.
 
 ## Today: VicAI deployable
 
