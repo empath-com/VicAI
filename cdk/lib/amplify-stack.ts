@@ -58,17 +58,13 @@ export class AmplifyStack extends cdk.Stack {
     // in plaintext in the CloudFormation template (stored in S3). Anyone with access to the
     // CloudFormation template can read the PAT. Migrate to CodeStar Connections (commented out above)
     // to avoid this exposure. The CodeStar approach passes a connection ARN instead of a raw token.
-    // VicAI (amplifyBranches set): Amplify builds there failed with "Unable to assume specified IAM Role"
-    // while the app had no service role. Give the app its own role, assumable only by Amplify apps in this
-    // account and region, with no permissions: the app hosts a static site and has no Amplify backend.
+    // VicAI (amplifyBranches set): Amplify builds there failed with "Unable to assume specified IAM Role",
+    // both with no service role and with a role limited by aws:SourceAccount/aws:SourceArn. Match EC's
+    // working Amplify app: a role Amplify can assume without conditions and with no permissions, since
+    // the app hosts a static site and has no Amplify backend.
     const vicaiBuildRole = this.node.tryGetContext("amplifyBranches") !== undefined
       ? new cdk.aws_iam.Role(this, `${id}-AmplifyBuildRole`, {
-          assumedBy: new cdk.aws_iam.ServicePrincipal("amplify.amazonaws.com", {
-            conditions: {
-              StringEquals: { "aws:SourceAccount": this.account },
-              ArnLike: { "aws:SourceArn": `arn:${this.partition}:amplify:${this.region}:${this.account}:apps/*` },
-            },
-          }),
+          assumedBy: new cdk.aws_iam.ServicePrincipal("amplify.amazonaws.com"),
           description: "Amplify build role for the frontend app (no backend permissions)",
         })
       : undefined;

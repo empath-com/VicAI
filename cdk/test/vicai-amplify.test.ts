@@ -20,22 +20,21 @@ function synth(context: Record<string, unknown>) {
   return Template.fromStack(new AmplifyStack(app, "Test-Amplify", fakeApi, { env }) as Stack);
 }
 
-test("VicAI gives the Amplify app a build role only Amplify in this account can assume", () => {
+test("VicAI gives the Amplify app a permissionless build role, trusted like EC's", () => {
   const template = synth({ amplifyBranches: '["main"]' });
   template.resourceCountIs("AWS::IAM::Role", 1);
   template.resourceCountIs("AWS::IAM::Policy", 0);
   template.hasResourceProperties("AWS::IAM::Role", {
     AssumeRolePolicyDocument: {
       Statement: [
-        Match.objectLike({
+        {
+          Action: "sts:AssumeRole",
+          Effect: "Allow",
           Principal: { Service: "amplify.amazonaws.com" },
-          Condition: {
-            StringEquals: { "aws:SourceAccount": "111111111111" },
-            ArnLike: { "aws:SourceArn": Match.anyValue() },
-          },
-        }),
+        },
       ],
     },
+    Policies: Match.absent(),
     ManagedPolicyArns: Match.absent(),
   });
   template.hasResourceProperties("AWS::Amplify::App", { IAMServiceRole: Match.anyValue() });
