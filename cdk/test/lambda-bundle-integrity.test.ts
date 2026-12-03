@@ -234,6 +234,9 @@ describe.each(targets)("$label ($sourceFile)", ({ label, sourceFile, assetPath, 
       copyAsset(assetAbs, sandbox, assetOptions);
       if (assetPath === "lambda/lib" || assetPath === "lambda") {
         expect(findTestDirectories(sandbox)).toEqual([]);
+        const sharedDir = assetPath === "lambda/lib" ? "shared" : "lib/shared";
+        const catalogue = require(path.join(sandbox, sharedDir, "modelCatalogue.js"));
+        expect(catalogue.listForRole("instructor").models.length).toBeGreaterThan(0);
       }
       if (handler === "adminFunction/adminFunction.handler") {
         expect(fs.readdirSync(sandbox).sort()).toEqual(["adminFunction", "lib"]);

@@ -1,0 +1,96 @@
+{
+  "version": "2026-12-03.1",
+  "purposes": ["base", "debrief", "matching", "empathy_judge", "empathy_sample", "analytics", "voice_llm"],
+  "defaults": {
+    "base": "claude-sonnet-4-6",
+    "debrief": "claude-sonnet-4-6",
+    "matching": "claude-sonnet-4-6",
+    "empathy_judge": "claude-haiku-5-5",
+    "empathy_sample": "claude-sonnet-4-6",
+    "analytics": "nova-lite",
+    "voice_llm": "nova-2-sonic"
+  },
+  "models": {
+    "claude-sonnet-4-6": {
+      "label": "Claude Sonnet 4.6",
+      "provider": "anthropic",
+      "implementation": "anthropic_claude",
+      "modality": "text",
+      "purposes": ["base", "debrief", "matching", "empathy_sample"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "us.anthropic.claude-sonnet-4-6",
+      "parameter": "bedrock_llm",
+      "enabled": true
+    },
+    "llama3-70b": {
+      "label": "Llama 3 70B Instruct",
+      "provider": "meta",
+      "implementation": "meta_llama",
+      "modality": "text",
+      "purposes": ["base"],
+      "capabilities": {"tool_use": false, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "meta.llama3-70b-instruct-v1:0",
+      "parameter": "llama3-70b",
+      "enabled": false,
+      "disabled_reason": "Not yet qualified for VicAI; enable after the Phase 4A baseline/bake-off and deployment access check."
+    },
+    "nova-lite": {
+      "label": "Amazon Nova Lite",
+      "provider": "amazon",
+      "implementation": "amazon_nova",
+      "modality": "text",
+      "purposes": ["analytics"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "ca.amazon.nova-lite-v1:0",
+      "parameter": "conversation_analytics",
+      "enabled": true
+    },
+    "claude-haiku-5-5": {
+      "label": "Claude Haiku 5.5",
+      "provider": "anthropic",
+      "implementation": "anthropic_claude",
+      "modality": "text",
+      "purposes": ["empathy_judge"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": false, "system_prompt": true},
+      "default_model_id": "ca.anthropic.claude-haiku-5-5",
+      "parameter": "empathy_judge",
+      "enabled": true
+    },
+    "nova-2-lite": {
+      "label": "Amazon Nova 2 Lite",
+      "provider": "amazon",
+      "implementation": "amazon_nova",
+      "modality": "text",
+      "purposes": ["base", "debrief"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "us.amazon.nova-2-lite-v1:0",
+      "parameter": "nova-2-lite",
+      "enabled": false,
+      "disabled_reason": "Not yet qualified for VicAI; enable after the Phase 4A baseline/bake-off and deployment access check."
+    },
+    "nova-2-sonic": {
+      "label": "Amazon Nova 2 Sonic",
+      "provider": "amazon",
+      "implementation": "nova_sonic",
+      "modality": "speech",
+      "purposes": ["voice_llm"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "amazon.nova-2-sonic-v1:0",
+      "parameter": "nova-2-sonic",
+      "voice_ids": ["amy", "tiffany", "lupe", "matthew", "carlos"],
+      "enabled": true
+    },
+    "nova-2-5-sonic": {
+      "label": "Amazon Nova 2.5 Sonic",
+      "provider": "amazon",
+      "implementation": "nova_sonic",
+      "modality": "speech",
+      "purposes": ["voice_llm"],
+      "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
+      "default_model_id": "amazon.nova-2-5-sonic-v1:0",
+      "parameter": "nova-2-5-sonic",
+      "enabled": false,
+      "disabled_reason": "Not yet qualified for VicAI; enable after the Phase 4A baseline/bake-off and deployment access check."
+    }
+  }
+}
