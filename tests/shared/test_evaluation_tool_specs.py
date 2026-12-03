@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import unittest
 
 from shared.evaluation_tool_specs import (
@@ -11,6 +13,12 @@ from shared.evaluation_tool_specs import (
 
 
 TOOL_BUILDERS = (get_care_tool_spec, get_prism_tool_spec, get_nurse_tool_spec)
+
+
+def test_admin_history_records_current_snapshot_version():
+    # The admin Lambda and Python image ship independently.
+    admin_version = Path(__file__).resolve().parents[2] / "cdk/lambda/adminFunction/routes/empathySchemaVersion.json"
+    assert json.loads(admin_version.read_text()) == get_schema_snapshot("CARE")["version"]
 
 
 def _contains_example_key(node):

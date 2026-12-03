@@ -112,7 +112,7 @@ const empathyRestoreQuery = [
 ];
 const empathyInsert = (content, tool, identifier, variant) => [
   'INSERT INTO "empathy_prompt_history" (organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version) VALUES ($1, $2, $3, $4, $5, $6);',
-  [organization_id, content, tool, identifier, variant, "1"],
+  [organization_id, content, tool, identifier, variant, "2"],
 ];
 const oldEmpathyPrompt = "Summarize how the learner responded to the patient's concerns.";
 

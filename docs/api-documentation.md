@@ -816,6 +816,28 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/te
 
 ---
 
+### Evaluate empathy for a message
+
+`POST /student/empathy_evaluation?message_id=<uuid>` evaluates one student message
+in the caller's own chat. Text and voice clients call the same endpoint after the
+message has been saved. No request body or client-supplied transcript is needed;
+generating a chat reply does not start an evaluation.
+
+The response contains `empathy_evaluation`. A repeat request returns the saved
+result without invoking either model. Use `&force=true` to request a new attempt.
+For a group with empathy disabled the response is HTTP 200:
+
+```json
+{"empathy_evaluation": null, "skipped": "empathy_disabled"}
+```
+
+The endpoint returns 403 for another student's chat and 404 for an unknown message.
+Non-student messages and unsupported model settings cannot be evaluated. If a
+required coaching sample fails, the request reports the failure and can be retried;
+it does not return a fabricated sample.
+
+---
+
 ### Get Debrief
 
 Get the AI-generated debrief evaluation for a completed chat session. Verifies the authenticated student owns the specified chat before returning the debrief.

@@ -124,7 +124,8 @@ def initialize_constants():
 def _open_connection():
     """Open a fresh psycopg connection to the RDS proxy.
 
-    autocommit=True is deliberate: this Lambda only runs read-only SELECTs.
+    autocommit=True is deliberate: chat reads need no open transaction, and
+    empathy persistence uses explicit, short transaction blocks.
     With autocommit disabled, every SELECT implicitly opened a transaction
     that was never committed, leaving the session "idle in transaction".
     Because the connection is cached across warm Lambda invocations, the
@@ -291,6 +292,14 @@ def get_persona_details(persona_id):
 
 
 def handler(event, context):
+    if any((event.get(key) or "").endswith("/student/empathy_evaluation") for key in ("resource", "path")):
+        from helpers.empathy_endpoint import handle
+        return handle(
+            event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
+            client_for_region=lambda region: (bedrock_runtime if region == REGION else
+                                              boto3.client("bedrock-runtime", region_name=region)),
+            region=REGION, origin=_get_cors_origin(event),
+        )
     # Version: 2024-01-15-empathy-fix-v2 - Force new deployment
     logger.info("🚀 STREAMING FUNCTION STARTED - Text Generation Lambda function is called!")
     logger.info(f"� Event headers: {event.get('headers', {})}")

@@ -102,7 +102,7 @@ test("body-based empathy restore defaults an unrecognized tool to the CARE snaps
   expect(await replay.call("POST /admin/restore_empathy_prompt", {
     body: { prompt_content: "Prompt", empathy_tool: "unsupported" },
   })).toEqual({ status: 200, body: { message: "Empathy prompt restored successfully" } });
-  expect(replay.queries[2].params).toEqual([orgId, "Prompt", "CARE", "submit_empathy_evaluation", "strict", "1"]);
+  expect(replay.queries[2].params).toEqual([orgId, "Prompt", "CARE", "submit_empathy_evaluation", "strict", "2"]);
 });
 
 describe("GET /admin/empathy_prompts", () => {

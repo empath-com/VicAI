@@ -1,4 +1,5 @@
 const { requireOrganization } = require("./organizationScope");
+const empathySchemaVersion = require("./empathySchemaVersion.json");
 
 const empathySchemas = new Map([
   ["CARE", ["submit_empathy_evaluation", "strict"]],
@@ -15,7 +16,7 @@ async function insertEmpathyPrompt(sql, organizationId, content, requestedTool) 
   await sql`
     INSERT INTO "empathy_prompt_history"
       (organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version)
-    VALUES (${organizationId}, ${content}, ${tool}, ${identifier}, ${variant}, ${"1"});
+    VALUES (${organizationId}, ${content}, ${tool}, ${identifier}, ${variant}, ${empathySchemaVersion});
   `;
 }
 

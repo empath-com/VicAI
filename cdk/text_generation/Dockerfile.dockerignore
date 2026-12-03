@@ -1,0 +1,11 @@
+**
+!text_generation/
+!text_generation/requirements.txt
+!text_generation/src/
+!text_generation/src/**
+!shared/
+!shared/**
+**/__pycache__/
+**/*.pyc
+**/tests/
+**/.env*

@@ -179,6 +179,16 @@ describe("deploy script config validation", () => {
     expect(args[args.indexOf(`idleMode=${idleMode}`) - 1]).toBe("-c");
   });
 
+  it("passes the empathy judge profile override to CDK", () => {
+    const model = "us.anthropic.claude-haiku-5-5";
+    const { code, calls } = runScenario(mainScenario, {
+      argv: ["synth", "--profile", profile], text: `${baseEnvFile}EMPATHY_MODEL_ID=${model}\n`, env: {},
+    });
+    expect(code).toBe(0);
+    const args = calls[0].args as string[];
+    expect(args[args.indexOf(`empathyModelId=${model}`) - 1]).toBe("-c");
+  });
+
   describe("EC user migration context", () => {
     const ec = "EC_USER_POOL_ID=ca-central-1_AbC123dEf\nEC_USER_POOL_CLIENT_ID=3n4b5urk1ft4fl3mg5e62d9ado\nEC_USER_POOL_REGION=ca-central-1\n";
 

@@ -273,6 +273,12 @@ interface ModelParametersProps {
   dynamoTableName: string;
 }
 
+const studentResponseDeployment = "us.anthropic.claude-sonnet-4-6";
+const judgeProfileRegions: Record<string, string[]> = {
+  ca: ["ca-central-1", "ca-west-1"],
+  us: ["us-east-1", "us-east-2", "us-west-2"],
+};
+
 export function createModelParameters(stack: cdk.Stack, props: ModelParametersProps) {
   const {
     id,
@@ -286,7 +292,7 @@ export function createModelParameters(stack: cdk.Stack, props: ModelParametersPr
     {
       parameterName: `/${id}/BedrockLLMId`,
       description: "Parameter containing the Bedrock LLM ID",
-      stringValue: "us.anthropic.claude-sonnet-4-6",
+      stringValue: studentResponseDeployment,
     }
   );
 
@@ -360,6 +366,20 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     allowedOriginsEnv,
     lambdaStudentFunction,
   } = props;
+
+  const judgeId: unknown = stack.node.tryGetContext("empathyModelId") ?? "ca.anthropic.claude-haiku-5-5";
+  const profile = typeof judgeId === "string" && /^(ca|us)\.(anthropic\.[a-z0-9-]+(?::\d+)?)$/.exec(judgeId);
+  if (!profile || typeof judgeId !== "string") {
+    throw new Error("empathyModelId must be a ca.* or us.* Anthropic inference profile ID.");
+  }
+  const empathyModel = new ssm.StringParameter(stack, "EmpathyModelParameter", {
+    parameterName: `/${id}/EmpathyModelId`,
+    stringValue: judgeId,
+  });
+  const empathySample = new ssm.StringParameter(stack, "EmpathySampleModelParameter", {
+    parameterName: `/${id}/EmpathySampleModelId`,
+    stringValue: studentResponseDeployment,
+  });
 
   /**
    * ECR Image Waiter Custom Resource
@@ -472,6 +492,8 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
         REGION: stack.region,
         BEDROCK_LLM_PARAM: bedrockLLMParameter.parameterName,
+        EMPATHY_MODEL_PARAM: empathyModel.parameterName,
+        EMPATHY_SAMPLE_MODEL_PARAM: empathySample.parameterName,
         EMBEDDING_MODEL_PARAM: embeddingModelParameter.parameterName,
         TABLE_NAME_PARAM: tableNameParameter.parameterName,
         BEDROCK_GUARDRAIL_ID: guardrailId,
@@ -537,6 +559,21 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
   // Attach the custom Bedrock policy to Lambda function
   textGenLambdaDockerFunc.addToRolePolicy(bedrockPolicyStatement);
 
+  // Converse is authorized by bedrock:InvokeModel. Restrict foundation-model
+  // access to requests routed through this one inference profile.
+  const judgeRegion = profile[1] === "us" ? "us-east-1" : stack.region;
+  const judgeProfileArn = `arn:${stack.partition}:bedrock:${judgeRegion}:${stack.account}:inference-profile/${judgeId}`;
+  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: [judgeProfileArn],
+  }));
+  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: judgeProfileRegions[profile[1]].map(region =>
+      `arn:${stack.partition}:bedrock:${region}::foundation-model/${profile[2]}`),
+    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": judgeProfileArn } },
+  }));
+
   // Grant access to Secret Manager
   textGenLambdaDockerFunc.addToRolePolicy(
     new iam.PolicyStatement({
@@ -572,6 +609,8 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
       actions: ["ssm:GetParameter"],
       resources: [
         bedrockLLMParameter.parameterArn,
+        empathyModel.parameterArn,
+        empathySample.parameterArn,
         embeddingModelParameter.parameterArn,
         tableNameParameter.parameterArn,
       ],
