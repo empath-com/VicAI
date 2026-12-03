@@ -7,7 +7,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Import, tooling isolation, inventory and guides | Complete, with pre-existing gaps noted below |
-| 1 | CDK restructure and CI/CD integration | Restructure and idle mode done and verified offline; live diff pending owner sign-in; CI/CD connections deferred by the owner |
+| 1 | CDK restructure and CI/CD integration | Complete for the owner's scope: restructure and idle mode verified offline and by a live staging diff; CI/CD connections deferred by the owner |
 | 2 | Schema union, data and Cognito user migration | Pending |
 | 3 | Role Lambdas on a shared request pipeline | Pending |
 | 4 | Split Python generation helpers and prompts | Pending |
@@ -37,7 +37,7 @@ Owner scope, 2026-12-02: complete Phase 1 with Copilot workers, but keep the one
   - Reviewed by Gemini 4 Neon and GPT-6.1 Sol: no correctness problems in the split; their bundle-test findings were fixed.
 - [x] Lambda bundle-integrity test ported from EC (`cdk/test/lambda-bundle-integrity.test.ts`): finds Node.js Lambdas through the TypeScript AST and loads each handler from a copy of its asset folder; unexpected skips fail. 10 handlers pass.
 - [x] Opt-in idle mode (`IDLE_MODE=true`): socket service scaled to zero, no provisioned concurrency on the text-generation alias, one-day RDS backups, enhanced monitoring off. The RDS proxy, WAFs and security settings stay. Default templates unchanged; all idle changes update in place. Reviewed by Gemini 4 Carbon; caveats documented in [VICAI_DEPLOYMENT.md](VICAI_DEPLOYMENT.md#idle-mode). Not deployed.
-- [ ] Live `cdk diff` against VicAI staging: needs the owner's AWS sign-in. Expected to match the pre-split diff because the templates are identical.
+- [x] Live diff against VicAI staging, 2026-12-02 (`npm run diff -- --profile vicai-stg` at `7a9391ad`, read-only, after the owner signed in): 7 of 8 stacks report no differences; DBFlow differs only by its build timestamp and the derived Lambda version. No replacements.
 - Deferred or satisfied otherwise (owner decision or no consumer yet):
   - CodeConnections source for the pipeline and the Docker build context move to `cdk/` for `cdk/shared`: deferred by the owner; the pipeline stays off for VicAI. `cdk/shared` arrives in Phase 4.
   - Amplify GitHub App: connected by the owner in the console; the deploy script's stack policy stops CloudFormation overwriting it. CDK still creates new apps with the token.
