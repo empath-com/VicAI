@@ -714,6 +714,7 @@ organizations (1) ──── (N) simulation_groups
 organizations (1) ──── (N) question_bank
 organizations (1) ──── (N) dtp_bank
 organizations (1) ──── (N) recommendations_bank
+organizations (0..1) ─ (N) empathy_prompt_history (NULL organization = global)
 
 simulation_groups (1) ──── (N) personas
 simulation_groups (1) ──── (N) enrollments
@@ -724,12 +725,19 @@ simulation_groups (1) ──── (N) simulation_group_recommendations
 
 personas (1) ──── (N) persona_data
 personas (1) ──── (N) persona_media
+personas (1) ──── (N) persona_prompt_history (text or voice)
+users (0..1) ──── (N) empathy_prompt_history / persona_prompt_history (modified_by)
 
 enrollments (1) ──── (N) student_interactions
 student_interactions (1) ──── (N) chats
 
 chats (1) ──── (N) messages
 chats (1) ──── (1) debriefs
+chats (1) ──── (0..1) conversation_analytics_jobs
+chats (1) ──── (0..1) conversation_analytics_snapshots
+chats (1) ──── (N) conversation_metric_counts / conversation_recommendation_topics
+chats (1) ──── (N) model_runs
+messages (0..1) ─ (N) model_runs
 
 question_bank (1) ──── (N) simulation_group_questions
 question_bank (1) ──── (N) question_interactions
@@ -737,6 +745,8 @@ question_bank (1) ──── (N) question_interactions
 dtp_bank (1) ──── (N) simulation_group_dtps
 recommendations_bank (1) ──── (N) simulation_group_recommendations
 ```
+
+Chat analytics and model runs cascade on chat deletion. Deleting a message clears the optional message reference on its model runs. Chat configuration snapshots hold resolved model and voice settings; run provenance records the invocation target and versions used for empathy evaluation, debrief, or conversation analytics. See [Phase 2 Schema Union](./DATABASE_MIGRATIONS.md#phase-2-schema-union).
 
 ## Cross-References
 

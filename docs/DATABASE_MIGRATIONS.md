@@ -6,6 +6,7 @@
 ## Table of Contents
 
 - [Overview](#overview)
+- [Phase 2 Schema Union](#phase-2-schema-union)
 - [Prerequisites](#prerequisites)
 - [Step-by-Step Instructions](#step-by-step-instructions)
 - [Common Patterns](#common-patterns)
@@ -73,6 +74,20 @@ node-pg-migrate maintains a `pgmigrations` table in the database:
 | run_on | Timestamp when the migration was applied |
 
 Only migrations not yet recorded in `pgmigrations` will run. This makes the system idempotent at the file level.
+
+## Phase 2 Schema Union
+
+| Migration | Changes |
+|-----------|---------|
+| `004_ec_union_columns.js` | Group empathy and analytics settings, nullable message evaluations and a partial index, and chat activity/duration/reason fields. EC completion status maps `in_progress` / `completed` / `abandoned` to `active` / `concluded` / `expired`; `completed_at` maps to the existing `ended_at`. |
+| `005_ec_new_tables.js` | Empathy and persona prompt history, the global EC CARE judge prompt, and four chat-scoped analytics tables. |
+| `006_model_voice_settings.js` | Nullable model and voice selections, organization defaults, chat configuration snapshots, and `model_runs` provenance. Backfills existing personas to `voice_llm` / `nova-2-sonic` and groups to `claude-haiku-5-5` for judging. |
+
+Base, sample, and debrief model selections remain `NULL` to inherit their configured defaults. This preserves the deployed base-model selection in SSM. The migration does not rewrite voice IDs or historical scores, or invent resolved configuration for existing chats. Pinning those chats requires the actual deployment configuration. The `004`–`006` rollback drops the fields and tables these migrations add, including any data written to them.
+
+**Reserved model catalogue keys (Phase 4A):** `claude-sonnet-4-6`, `llama3-70b`, `nova-lite`, `claude-haiku-5-5`, `nova-2-lite`, `nova-2-sonic`, `nova-2-5-sonic`. The schema checks lowercase kebab-case format, not catalogue membership. Voice module keys (`voice_llm`, `voice_tts`) are separate from model keys.
+
+Run `node cdk/scripts/test-migrations.mjs` from the repository root with Node.js, Python 3 (`python`), and local Docker. The script extracts the shipped migration runner to a temporary directory, starts PostgreSQL 16 with pgvector on a free loopback port, runs all migrations, rolls back to `003`, and reapplies `004`–`006` with legacy fixtures. It checks backfills, constraints, grants and SQL replay, then removes the container and temporary files.
 
 ## Prerequisites
 
