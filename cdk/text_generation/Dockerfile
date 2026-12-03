@@ -5,7 +5,8 @@ FROM public.ecr.aws/lambda/python:3.12 AS builder
 RUN dnf -y install postgresql-devel gcc gcc-c++ libpq make
 
 # Copy locked requirements and install to a clean target directory
-COPY requirements.txt ${LAMBDA_TASK_ROOT}
+# Build context is cdk/ (docker build -f text_generation/Dockerfile .)
+COPY text_generation/requirements.txt ${LAMBDA_TASK_ROOT}
 RUN pip install -r requirements.txt --no-cache-dir --target /install
 
 # Stage 2: Runtime — slim image
@@ -20,7 +21,8 @@ RUN dnf -y install libpq && dnf clean all
 COPY --from=builder /install ${LAMBDA_TASK_ROOT}
 
 # Copy application source
-COPY src/ ${LAMBDA_TASK_ROOT}
+COPY text_generation/src/ ${LAMBDA_TASK_ROOT}
+COPY shared/ ${LAMBDA_TASK_ROOT}/shared
 
 # Set the CMD to your handler
 CMD ["main.handler"]

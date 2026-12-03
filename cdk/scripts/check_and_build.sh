@@ -2,7 +2,7 @@
 set -e
 
 # Determines whether a Docker build is needed based on changed files.
-# Expects environment variables: REPO_NAME, PATH_FILTER, CODEBUILD_SRC_DIR
+# Expects environment variables: REPO_NAME, PATH_FILTER (space-separated paths), CODEBUILD_SRC_DIR
 # Exit 0 = build needed, Exit 1 = skip build
 
 cd "$CODEBUILD_SRC_DIR"
@@ -29,7 +29,14 @@ CHANGED_FILES=$(git diff --name-only "$PREV_COMMIT" HEAD)
 echo "Changed files:"
 echo "$CHANGED_FILES"
 
-if ! echo "$CHANGED_FILES" | grep -q "^$PATH_FILTER/"; then
+CHANGED=0
+for filter in $PATH_FILTER; do
+  if echo "$CHANGED_FILES" | grep -q "^$filter/"; then
+    CHANGED=1
+    break
+  fi
+done
+if [ "$CHANGED" -eq 0 ]; then
   echo "No changes in $PATH_FILTER — skipping build."
   exit 1
 fi

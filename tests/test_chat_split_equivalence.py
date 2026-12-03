@@ -137,7 +137,7 @@ from typing import get_type_hints
 
 initial_path = sys.path[:]
 runpy.run_path(sys.argv[1])
-sys.path[:] = [os.getcwd(), *initial_path]
+sys.path[:] = [os.getcwd(), *initial_path, sys.argv[2]]
 for key in (
     "SM_DB_CREDENTIALS", "REGION", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM",
     "EMBEDDING_MODEL_PARAM", "TABLE_NAME_PARAM",
@@ -154,6 +154,8 @@ for module in (conversation, debrief, submissions):
             get_type_hints(member)
 """,
             str(_TESTS / "conftest.py"),
+            # Stands in for shared/ copied beside main.py in the image (see the Dockerfile).
+            str(_SRC.parent.parent),
         ],
         cwd=_SRC,
         check=True,

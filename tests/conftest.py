@@ -22,7 +22,10 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _HELPERS_PATH = os.path.join(_REPO_ROOT, "cdk", "text_generation", "src", "helpers")
 _SRC_PATH = os.path.join(_REPO_ROOT, "cdk", "text_generation", "src")
 _TESTS_PATH = os.path.dirname(os.path.abspath(__file__))
+_CDK_PATH = os.path.join(_REPO_ROOT, "cdk")
 
+if _CDK_PATH not in sys.path:
+    sys.path.insert(0, _CDK_PATH)
 if _HELPERS_PATH not in sys.path:
     sys.path.insert(0, _HELPERS_PATH)
 if _SRC_PATH not in sys.path:

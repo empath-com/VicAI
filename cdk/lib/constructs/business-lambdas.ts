@@ -444,8 +444,21 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     `${id}-TextGenLambdaDockerFunction`,
     {
       code: useImageAssets
-        ? lambda.DockerImageCode.fromImageAsset("text_generation", {
+        ? lambda.DockerImageCode.fromImageAsset(".", {
+            file: "text_generation/Dockerfile",
             platform: ecrAssets.Platform.LINUX_AMD64,
+            ignoreMode: cdk.IgnoreMode.DOCKER,
+            // Context is cdk/; allowlist the image inputs so node_modules and cdk.out stay out of the context and hash.
+            exclude: [
+              "*",
+              "!text_generation",
+              "!text_generation/**",
+              "!shared",
+              "!shared/**",
+              "**/__pycache__",
+              "**/*.pyc",
+              "**/tests",
+            ],
           })
         : lambda.DockerImageCode.fromEcr(textGenRepo!),
       memorySize: 1024,

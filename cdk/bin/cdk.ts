@@ -55,6 +55,8 @@ const cicdLambdaFunctions = [
     name: "textGeneration",
     functionName: `${StackPrefix}-Api-TextGenLambdaDockerFunction`,
     sourceDir: "cdk/text_generation",
+    buildContext: "cdk",
+    extraPathFilters: ["cdk/shared"],
   },
   {
     name: "dataIngestion",

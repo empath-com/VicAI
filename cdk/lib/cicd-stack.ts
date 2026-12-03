@@ -11,6 +11,8 @@ interface LambdaConfig {
   name: string;           // Module name (e.g., "textGeneration")
   functionName: string;   // Lambda function name (or ECS service identifier)
   sourceDir: string;      // Source directory for Docker build (relative to repo root)
+  buildContext?: string;  // Docker build context (relative to repo root); defaults to sourceDir
+  extraPathFilters?: string[]; // Other repo paths whose changes also require a rebuild
 }
 
 interface CICDStackProps extends cdk.StackProps {
@@ -240,7 +242,7 @@ export class CICDStack extends cdk.Stack {
             REPOSITORY_URI: { value: ecrRepo.repositoryUri },
             GITHUB_USERNAME: { value: username },
             GITHUB_REPO: { value: props.githubRepo },
-            PATH_FILTER: { value: lambdaConfig.sourceDir },
+            PATH_FILTER: { value: [lambdaConfig.sourceDir, ...(lambdaConfig.extraPathFilters ?? [])].join(" ") },
           },
           buildSpec: codebuild.BuildSpec.fromObject({
             version: "0.2",
@@ -274,7 +276,7 @@ export class CICDStack extends cdk.Stack {
               build: {
                 commands: skipWhenUnchanged([
                   'echo "Building Docker image..."',
-                  `docker build --build-arg REGISTRY=public.ecr.aws/docker/library/ -t $REPOSITORY_URI:$IMAGE_TAG $CODEBUILD_SRC_DIR/${lambdaConfig.sourceDir} -f $CODEBUILD_SRC_DIR/${lambdaConfig.sourceDir}/Dockerfile`,
+                  `docker build --build-arg REGISTRY=public.ecr.aws/docker/library/ -t $REPOSITORY_URI:$IMAGE_TAG $CODEBUILD_SRC_DIR/${lambdaConfig.buildContext ?? lambdaConfig.sourceDir} -f $CODEBUILD_SRC_DIR/${lambdaConfig.sourceDir}/Dockerfile`,
                 ]),
               },
               post_build: {
