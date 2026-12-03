@@ -340,6 +340,7 @@ interface TextGenerationLambdaProps {
   embeddingStorageBucket: s3.Bucket;
   allowedOriginsEnv: string;
   lambdaStudentFunction: lambda.Function;
+  lambdaAdminFunction: lambda.Function;
 }
 
 export function createGenerationResources(stack: cdk.Stack, props: TextGenerationLambdaProps) {
@@ -365,7 +366,17 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     embeddingStorageBucket,
     allowedOriginsEnv,
     lambdaStudentFunction,
+    lambdaAdminFunction,
   } = props;
+
+  const analyticsModelId: unknown = stack.node.tryGetContext("conversationAnalyticsModelId") ?? "ca.amazon.nova-lite-v1:0";
+  if (typeof analyticsModelId !== "string" || !/^(?:ca|us)\.amazon\.nova-lite-v1:0$/.test(analyticsModelId)) {
+    throw new Error("conversationAnalyticsModelId must be a ca.* or us.* Nova Lite inference profile ID.");
+  }
+  const analyticsModel = new ssm.StringParameter(stack, "ConversationAnalyticsModelParameter", {
+    parameterName: `/${id}/ConversationAnalyticsModelId`,
+    stringValue: analyticsModelId,
+  });
 
   const judgeId: unknown = stack.node.tryGetContext("empathyModelId") ?? "ca.anthropic.claude-haiku-5-5";
   const profile = typeof judgeId === "string" && /^(ca|us)\.(anthropic\.[a-z0-9-]+(?::\d+)?)$/.exec(judgeId);
@@ -494,6 +505,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         BEDROCK_LLM_PARAM: bedrockLLMParameter.parameterName,
         EMPATHY_MODEL_PARAM: empathyModel.parameterName,
         EMPATHY_SAMPLE_MODEL_PARAM: empathySample.parameterName,
+        CONVERSATION_ANALYTICS_MODEL_PARAM: analyticsModel.parameterName,
         EMBEDDING_MODEL_PARAM: embeddingModelParameter.parameterName,
         TABLE_NAME_PARAM: tableNameParameter.parameterName,
         BEDROCK_GUARDRAIL_ID: guardrailId,
@@ -574,6 +586,21 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     conditions: { ArnEquals: { "bedrock:InferenceProfileArn": judgeProfileArn } },
   }));
 
+  const analyticsUS = analyticsModelId.startsWith("us.");
+  const analyticsRegion = analyticsUS ? "us-east-1" : stack.region;
+  const analyticsProfileArn = `arn:${stack.partition}:bedrock:${analyticsRegion}:${stack.account}:inference-profile/${analyticsModelId}`;
+  const analyticsDestinationRegions = analyticsUS ? judgeProfileRegions.us : ["ca-central-1", "ca-west-1", "us-east-1"];
+  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: [analyticsProfileArn],
+  }));
+  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["bedrock:InvokeModel"],
+    resources: analyticsDestinationRegions.map(region =>
+      `arn:${stack.partition}:bedrock:${region}::foundation-model/amazon.nova-lite-v1:0`),
+    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": analyticsProfileArn } },
+  }));
+
   // Grant access to Secret Manager
   textGenLambdaDockerFunc.addToRolePolicy(
     new iam.PolicyStatement({
@@ -611,6 +638,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         bedrockLLMParameter.parameterArn,
         empathyModel.parameterArn,
         empathySample.parameterArn,
+        analyticsModel.parameterArn,
         embeddingModelParameter.parameterArn,
         tableNameParameter.parameterArn,
       ],
@@ -639,6 +667,8 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     "TEXT_GEN_FUNCTION_NAME",
     textGenLambdaDockerFunc.functionName
   );
+  lambdaAdminFunction.addEnvironment("TEXT_GEN_FUNCTION_NAME", textGenLambdaDockerFunc.functionName);
+  // Both functions use lambdaRole, so the existing student grant also covers admin.
   textGenLambdaDockerFunc.grantInvoke(lambdaStudentFunction);
 
   return { bedrockPolicyStatement };

@@ -7,6 +7,11 @@ jest.mock("@aws-sdk/client-cognito-identity-provider", () => ({
 
 const mockSsm = jest.fn();
 const mockBedrock = jest.fn();
+const mockInvoke = jest.fn();
+jest.mock("@aws-sdk/client-lambda", () => ({
+  LambdaClient: jest.fn(() => ({ send: mockInvoke })),
+  InvokeCommand: jest.fn((input) => input),
+}), { virtual: true });
 jest.mock("@aws-sdk/client-ssm", () => ({
   SSMClient: jest.fn(() => ({ send: mockSsm })),
   GetParameterCommand: jest.fn((input) => input),
@@ -33,6 +38,8 @@ const stats = [
   ["completed_exercises_trend", null, "si.last_accessed"],
 ];
 const analytics = "POST /admin/ai_analytics_query";
+const backfill = "POST /admin/backfill_conversation_analytics";
+const backfillStatus = "GET /admin/conversation_analytics_backfill_status";
 const question = { question: "How many chats are there?" };
 
 function setup(script) {
@@ -59,6 +66,7 @@ beforeEach(() => {
   jest.spyOn(console, "error").mockImplementation(() => {});
   mockSsm.mockReset();
   mockBedrock.mockReset();
+  mockInvoke.mockReset();
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -77,12 +85,57 @@ test.each(stats)("%s counts distinct students from scoped non-preview enrollment
   if (name.startsWith("completed")) expect(query.text).toContain("AND si.is_completed = TRUE");
 });
 
-test.each([...stats.map(([name]) => `GET /admin/${name}`), analytics])("%s rejects non-admins", async (route) => {
+test.each([...stats.map(([name]) => `GET /admin/${name}`), analytics, backfill, backfillStatus])("%s rejects non-admins", async (route) => {
   const replay = setup([student]);
   expect(await replay.call(route, { body: question })).toEqual({
     status: 403, body: { error: "Forbidden: insufficient role" },
   });
   expect(mockSsm).not.toHaveBeenCalled();
+});
+
+test("backfill denies a group outside the caller's organization before enqueue or invoke", async () => {
+  const replay = setup([admin, org, []]);
+  expect((await replay.call(backfill, { body: { simulation_group_id: groupId } })).status).toBe(403);
+  expect(replay.queries[2]).toMatchObject({
+    text: expect.stringContaining("simulation_group_id = $1 AND organization_id = $2"),
+    params: [groupId, orgId],
+  });
+  expect(mockInvoke).not.toHaveBeenCalled();
+});
+
+test("backfill bounds selection and reports partial async dispatch", async () => {
+  const prev = process.env.TEXT_GEN_FUNCTION_NAME;
+  process.env.TEXT_GEN_FUNCTION_NAME = "test-worker";
+  try {
+    const jobs = [{ chat_id: "chat-1" }, { chat_id: "chat-2" }];
+    const replay = setup([admin, org, [{ simulation_group_id: groupId }], jobs]);
+    mockInvoke.mockResolvedValueOnce({ StatusCode: 202 }).mockRejectedValueOnce(new Error("invoke unavailable"));
+    expect(await replay.call(backfill, { body: { simulation_group_id: groupId } })).toMatchObject({
+      status: 202, body: { queued: 2, dispatched: 1 },
+    });
+    const selection = replay.queries[3];
+    expect(selection.params).toEqual([orgId, groupId, groupId, 100]);
+    expect(selection.text).toContain("g.organization_id = $1");
+    expect(selection.text).toContain("g.analytics_enabled AND e.enrollment_type <> 'preview' AND c.status = 'concluded'");
+    expect(selection.text).toContain("LIMIT $4");
+    expect(mockInvoke.mock.calls.map(([input]) => input)).toEqual(jobs.map(({ chat_id }) => ({
+      FunctionName: "test-worker", InvocationType: "Event",
+      Payload: JSON.stringify({ conversationAnalytics: true, chat_id }),
+    })));
+  } finally {
+    if (prev === undefined) delete process.env.TEXT_GEN_FUNCTION_NAME;
+    else process.env.TEXT_GEN_FUNCTION_NAME = prev;
+  }
+});
+
+test("backfill status scopes both counts and recent failures to the caller's organization", async () => {
+  const failures = [{ chat_id: "chat-1", attempts: 2, updated_at: "2026-01-02T03:04:05.000Z" }];
+  const replay = setup([admin, org, [{ status: "failed", count: "1" }], failures]);
+  expect(await replay.call(backfillStatus)).toEqual({ status: 200, body: { counts: { failed: 1 }, failures } });
+  for (const query of replay.queries.slice(2)) {
+    expect(query.text).toContain("g.organization_id = $1");
+    expect(query.params).toEqual([orgId]);
+  }
 });
 
 test.each([

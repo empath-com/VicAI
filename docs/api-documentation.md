@@ -885,6 +885,11 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/student/get
 
 ### Conclude Interaction
 
+After the debrief dispatch, eligible concluded chats also queue conversation
+analytics. Preview enrollments and groups with analytics disabled are excluded.
+Analytics dispatch does not change the conclude response; pending jobs can be
+retried through the admin backfill.
+
 Mark a session as completed with the student's recommendation. Triggers asynchronous debrief generation.
 
 **Endpoint:** `POST /student/conclude_interaction`
@@ -5395,6 +5400,26 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/activ
 ---
 
 ## AI Analytics
+
+### Conversation Analytics Backfill
+
+`POST /admin/backfill_conversation_analytics` queues up to 100 concluded chats
+without completed analytics in the caller's organization. Send no body, `{}`,
+or `{"simulation_group_id":"<uuid>"}` to limit the backfill to an owned group.
+A missing or out-of-organization group returns `403`. Disabled groups, preview
+enrollments, and active analytics runs are excluded. The `202` response includes
+`queued` and `dispatched`; jobs that could not be dispatched stay `pending`.
+
+`GET /admin/conversation_analytics_backfill_status` returns organization-scoped
+`counts` by status (`pending`, `processing`, `completed`, `failed`) and up to five
+recent failures with `chat_id`, `attempts`, and `updated_at`.
+
+Analytics remain enabled by default on existing groups. Each eligible newly
+concluded chat normally triggers one analytics model call; failed attempts can
+be retried. The worker sends the conversation to the configured Nova Lite
+profile and stores only aggregate results and run metadata. The deployment
+default is `ca.amazon.nova-lite-v1:0`; configure the profile with CDK context
+`conversationAnalyticsModelId` so the SSM parameter and IAM grants stay aligned.
 
 ### Ask an Analytics Question
 

@@ -1,5 +1,5 @@
 const routes = {
-  "POST /student/conclude_interaction": async ({ event, sqlConnection, response, logger }) => {
+  "POST /student/conclude_interaction": async ({ event, sqlConnection, response, logger, userEmailAttribute }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -166,6 +166,36 @@ const routes = {
           }
         } else {
           logger.warn("TEXT_GEN_FUNCTION_NAME not set — skipping debrief generation");
+        }
+
+        try {
+          const [job] = await sqlConnection`
+            INSERT INTO conversation_analytics_jobs (chat_id, status)
+            SELECT c.chat_id, 'pending'
+            FROM chats c
+            JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+            JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+            JOIN users u ON u.user_id = e.user_id
+            JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
+            WHERE c.chat_id = ${sessionId} AND c.status = 'concluded'
+              AND u.user_email = ${userEmailAttribute}
+              AND e.enrollment_type <> 'preview' AND g.analytics_enabled
+            ON CONFLICT (chat_id) DO UPDATE SET
+              status = 'pending', last_error = NULL, updated_at = clock_timestamp()
+            WHERE conversation_analytics_jobs.status IN ('pending', 'failed')
+            RETURNING chat_id;
+          `;
+          if (job && textGenFunctionName) {
+            await lambdaClient.send(new InvokeCommand({
+              FunctionName: textGenFunctionName,
+              InvocationType: "Event",
+              Payload: JSON.stringify({ conversationAnalytics: true, chat_id: job.chat_id }),
+            }));
+          } else if (job) {
+            logger.warn("TEXT_GEN_FUNCTION_NAME not set — analytics job remains pending", { sessionId });
+          }
+        } catch (error) {
+          logger.error("Could not queue or dispatch conversation analytics", { sessionId, code: error.code ?? error.name });
         }
 
         response.statusCode = 200;

@@ -134,7 +134,7 @@ export class ApiServiceStack extends cdk.Stack {
     const { bedrockPolicyStatement } = createGenerationResources(this, {
       ...apiLambdaProps, ...modelParameters, useImageAssets, textGenRepo, dataIngestRepo,
       textGenBuildProjectName, dataIngestBuildProjectName, appSyncApi, streamCallbackSecret,
-      guardrailId, conversationTable, embeddingStorageBucket, lambdaStudentFunction,
+      guardrailId, conversationTable, embeddingStorageBucket, lambdaStudentFunction, lambdaAdminFunction,
     });
     const dataIngestionBucket = createDataIngestionBucket(this, { id, allowedOrigins });
     configureInstructorPersonaAssets(lambdaInstructorFunction, dataIngestionBucket);

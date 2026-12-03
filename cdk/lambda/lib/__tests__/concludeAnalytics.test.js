@@ -1,0 +1,52 @@
+const mockSend = jest.fn();
+jest.mock("@aws-sdk/client-lambda", () => ({
+  LambdaClient: jest.fn(() => ({ send: mockSend })),
+  InvokeCommand: jest.fn((input) => input),
+}), { virtual: true });
+
+const { createReplay } = require("./equivalence/replay");
+const conclude = require("../student/concludeRoutes")["POST /student/conclude_interaction"];
+const email = "student@example.test";
+const chat = { chat_id: "chat", student_interaction_id: "interaction" };
+const priorWorker = process.env.TEXT_GEN_FUNCTION_NAME;
+
+beforeEach(() => {
+  process.env.TEXT_GEN_FUNCTION_NAME = "worker";
+  mockSend.mockReset().mockResolvedValue({ StatusCode: 202 });
+});
+afterEach(() => {
+  if (priorWorker === undefined) delete process.env.TEXT_GEN_FUNCTION_NAME;
+  else process.env.TEXT_GEN_FUNCTION_NAME = priorWorker;
+});
+
+test.each([
+  ["enabled", [chat], false],
+  ["disabled", [], false],
+  ["preview", [], false],
+  ["invoke failure", [chat], true],
+])("conclude: %s", async (_label, queuedJobs, reject) => {
+  const db = createReplay([[{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [chat], [], [], queuedJobs], []);
+  if (reject) mockSend.mockResolvedValueOnce({ StatusCode: 202 }).mockRejectedValueOnce(new Error("offline"));
+  const response = {};
+  const logger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
+  await conclude({
+    event: { queryStringParameters: { session_id: "chat", simulation_group_id: "group", patient_id: "patient" } },
+    sqlConnection: db.sql, response, logger, userEmailAttribute: email,
+  });
+  db.verify();
+  const enqueue = db.queries.at(-1);
+  expect(enqueue.params).toEqual(["chat", email]);
+  expect(enqueue.text).toContain("e.enrollment_type <> 'preview' AND g.analytics_enabled");
+  expect(enqueue.text).toContain("ON CONFLICT (chat_id) DO UPDATE SET status = 'pending'");
+  expect(response.statusCode).toBe(200);
+  expect(mockSend).toHaveBeenCalledTimes(1 + queuedJobs.length);
+  if (queuedJobs.length) {
+    expect(mockSend).toHaveBeenNthCalledWith(2, {
+      FunctionName: "worker", InvocationType: "Event",
+      Payload: JSON.stringify({ conversationAnalytics: true, chat_id: "chat" }),
+    });
+  }
+  if (reject) expect(logger.error).toHaveBeenCalledWith(
+    "Could not queue or dispatch conversation analytics", { sessionId: "chat", code: "Error" },
+  );
+});

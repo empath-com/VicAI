@@ -7590,6 +7590,95 @@ paths:
         httpMethod: "POST"
         type: "aws_proxy"
 
+  /admin/backfill_conversation_analytics:
+    <<: *commonOptions
+    post:
+      tags: [Admin]
+      summary: Queue up to 100 eligible concluded chats from the administrator's organization
+      operationId: admin_backfill_conversation_analytics_POST
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                simulation_group_id:
+                  type: string
+                  format: uuid
+      responses:
+        "202":
+          description: Jobs queued and dispatch attempted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued:
+                    type: integer
+                  dispatched:
+                    type: integer
+                  message:
+                    type: string
+        "400":
+          description: Invalid request body or group ID
+        "403":
+          description: Organization membership required or group not in organization
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+
+  /admin/conversation_analytics_backfill_status:
+    <<: *commonOptions
+    get:
+      tags: [Admin]
+      summary: Get analytics job counts and recent failures in the administrator's organization
+      operationId: admin_conversation_analytics_backfill_status_GET
+      responses:
+        "200":
+          description: Organization-scoped job counts and up to five recent failures
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  counts:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                    example: { pending: 2, processing: 1, completed: 8, failed: 1 }
+                  failures:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        chat_id:
+                          type: string
+                          format: uuid
+                        attempts:
+                          type: integer
+                        updated_at:
+                          type: string
+                          format: date-time
+        "403":
+          description: Organization membership required
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+
 components:
   securitySchemes:
     adminAuthorizer:

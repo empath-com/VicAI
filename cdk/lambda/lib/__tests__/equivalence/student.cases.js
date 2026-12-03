@@ -320,6 +320,32 @@ module.exports = [
     ],
     // The local harness supplies TEXT_GEN_FUNCTION_NAME; this is the async invocation receipt.
     sdk: [{ command: "InvokeCommand", result: { StatusCode: 202 } }],
+    // Phase 4 adds the eligible-chat enqueue and a second async invocation, after the unchanged debrief.
+    get intentionalChange() {
+      return {
+        sql: [...this.sql, [{ chat_id: chatId }]],
+        appendedQueries: [[
+          `INSERT INTO conversation_analytics_jobs (chat_id, status)
+           SELECT c.chat_id, 'pending' FROM chats c
+           JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+           JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+           JOIN users u ON u.user_id = e.user_id
+           JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
+           WHERE c.chat_id = $1 AND c.status = 'concluded' AND u.user_email = $2
+             AND e.enrollment_type <> 'preview' AND g.analytics_enabled
+           ON CONFLICT (chat_id) DO UPDATE SET status = 'pending', last_error = NULL, updated_at = clock_timestamp()
+           WHERE conversation_analytics_jobs.status IN ('pending', 'failed') RETURNING chat_id;`.replace(/\s+/g, " "),
+          [chatId, "learner@example.test"],
+        ]],
+        extraSdk: [{ command: "InvokeCommand", result: { StatusCode: 202 } }],
+        appendedCalls: [{
+          module: "lambda", command: "InvokeCommand", input: {
+            FunctionName: "test-text-gen", InvocationType: "Event",
+            Payload: JSON.stringify({ conversationAnalytics: true, chat_id: chatId }),
+          },
+        }],
+      };
+    },
   },
   {
     route: "GET /student/persona_media",

@@ -291,13 +291,22 @@ def get_persona_details(persona_id):
 
 
 
+def _bedrock_client_for_region(region):
+    return bedrock_runtime if region == REGION else boto3.client("bedrock-runtime", region_name=region)
+
+
 def handler(event, context):
+    if event.get("conversationAnalytics") is True:
+        from helpers.conversation_analytics import handle
+        return handle(
+            event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
+            client_for_region=_bedrock_client_for_region, region=REGION,
+        )
     if any((event.get(key) or "").endswith("/student/empathy_evaluation") for key in ("resource", "path")):
         from helpers.empathy_endpoint import handle
         return handle(
             event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
-            client_for_region=lambda region: (bedrock_runtime if region == REGION else
-                                              boto3.client("bedrock-runtime", region_name=region)),
+            client_for_region=_bedrock_client_for_region,
             region=REGION, origin=_get_cors_origin(event),
         )
     # Version: 2024-01-15-empathy-fix-v2 - Force new deployment

@@ -221,14 +221,18 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
     const [expected] = await run(legacy, role, [testCase]);
     expect(expected.statusCode).toBe(testCase.status ?? 200);
     const { intentionalChange } = testCase;
-    const [actual] = await run(live, role, [intentionalChange ? { ...testCase, sql: intentionalChange.sql } : testCase]);
+    const [actual] = await run(live, role, [intentionalChange ? {
+      ...testCase, sql: intentionalChange.sql, sdk: [...(testCase.sdk ?? []), ...(intentionalChange.extraSdk ?? [])],
+    } : testCase]);
     if (!intentionalChange) {
       expect(actual).toStrictEqual(expected);
     } else {
-      const { body = expected.body, queries } = intentionalChange;
+      const { body = expected.body, queries, appendedQueries = [], appendedCalls = [] } = intentionalChange;
+      const trace = (entries) => entries.map(([text, params]) => structuredClone({ text, params, helpers: [] }));
       expect(actual).toStrictEqual({
         ...expected, body,
-        sql: [...expected.sql.slice(0, 1), ...queries.map(([text, params]) => structuredClone({ text, params, helpers: [] }))],
+        sql: [...(queries ? [...expected.sql.slice(0, 1), ...trace(queries)] : expected.sql), ...trace(appendedQueries)],
+        sdk: [...expected.sdk, ...appendedCalls.map((call) => ({ ...call, input: structuredClone(call.input) }))],
       });
     }
   });
