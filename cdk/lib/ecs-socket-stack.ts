@@ -39,6 +39,7 @@ export class EcsSocketStack extends Stack {
   ) {
     super(scope, id, props);
 
+    const idleMode = getBooleanContext(this.node, "idleMode", false);
     const enableVoiceAgent = getBooleanContext(this.node, "enableVoiceAgent", false);
     if (enableVoiceAgent && (voiceAgentEndpoint !== undefined || this.node.tryGetContext("voiceAgentArn") !== undefined)) {
       throw new Error('enableVoiceAgent cannot be combined with "voiceAgentArn".');
@@ -291,7 +292,7 @@ export class EcsSocketStack extends Stack {
     const service = new ecs.FargateService(this, "SocketService", {
       cluster,
       taskDefinition: taskDef,
-      desiredCount: 1, // Single task — textStreamSockets map is in-memory, requires all traffic on one container
+      desiredCount: idleMode ? 0 : 1, // Single task — textStreamSockets map is in-memory, requires all traffic on one container
       vpcSubnets: socketSubnets,
       securityGroups: [socketServiceSg],
       circuitBreaker: { enable: true, rollback: true },

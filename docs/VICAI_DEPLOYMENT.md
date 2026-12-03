@@ -38,6 +38,16 @@ VicAI passes these settings as CDK context, not CloudFormation `--parameters`. `
 
 Use `--env-file <path>` to override the selected file (relative paths are resolved from `cdk/`). Outside CI, an override without `--profile` requires `AWS_PROFILE_NAME` in that file. If both specify a profile, they must match. With neither flag, the runner lists available `.env.*` files rather than using a default profile.
 
+### Idle mode
+
+Set `IDLE_MODE=true` in the deployment env file and run a normal deploy. The socket service scales to zero, so text streaming and voice are unavailable while idle. The text-generation Lambda keeps its `live` alias but can cold-start. RDS keeps one day of automated backups instead of seven and turns off enhanced monitoring. RDS and its proxy stay running, and security settings are unchanged.
+
+The load balancers stay up, and students cannot start new chats while the socket is down. Switching idle mode deletes or recreates the RDS enhanced-monitoring role, and after switching back the socket can take a few minutes to pass the load balancer health checks once the deploy finishes.
+
+With the optional pipeline on (`ENABLE_CICD=true`), the pipeline moves the text-generation `live` alias to newer versions outside CloudFormation. Switching idle mode makes CloudFormation update that alias and point it back at the version CloudFormation knows; run the pipeline again afterwards. VicAI staging has the pipeline off.
+
+Set `IDLE_MODE=false` or remove the key and deploy normally to restore the defaults. Restoring longer retention does not recover backups that have already expired.
+
 ## 3. One-time account setup
 
 Start by confirming the account. Replace `<REGION>` with `AWS_REGION` from your local deployment settings. Check the returned account against `AWS_ACCOUNT_ID` and stop if it differs.

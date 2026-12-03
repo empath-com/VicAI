@@ -155,6 +155,7 @@ describe("deploy script config validation", () => {
     ["AMPLIFY_BRANCHES=main,REPLACE_ME", /Placeholder/],
     ["ENABLE_CICD=false\nIMAGE_SOURCE=ecr", /requires IMAGE_SOURCE=asset/],
     ["ENABLE_VOICE_AGENT=yes", /must be true or false/],
+    ["IDLE_MODE=yes", /IDLE_MODE must be true or false/],
     ["ENABLE_VOICE_AGENT=true", /requires IMAGE_SOURCE=asset and Empath network mode/],
     [`${empathEnv}ENABLE_VOICE_AGENT=true\nIMAGE_SOURCE=ecr`, /requires IMAGE_SOURCE=asset and Empath network mode/],
     ["IMAGE_SOURCE=invalid", /IMAGE_SOURCE must be/],
@@ -167,6 +168,15 @@ describe("deploy script config validation", () => {
     expect(calls).toEqual([]);
     expect(logs.join("\n")).toMatch(error);
     expect(logs.join("\n")).not.toContain("never-log-this");
+  });
+
+  it.each(["true", "false"])("passes IDLE_MODE=%s to CDK as idleMode", (idleMode) => {
+    const { code, calls } = runScenario(mainScenario, {
+      argv: ["synth", "--profile", profile], text: `${baseEnvFile}IDLE_MODE=${idleMode}\n`, env: {},
+    });
+    expect(code).toBe(0);
+    const args = calls[0].args as string[];
+    expect(args[args.indexOf(`idleMode=${idleMode}`) - 1]).toBe("-c");
   });
 
   describe("automatic voice preflight", () => {

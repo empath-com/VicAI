@@ -7,7 +7,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Import, tooling isolation, inventory and guides | Complete, with pre-existing gaps noted below |
-| 1 | CDK restructure and CI/CD integration | Deployment work pulled forward and locally verified; full restructure pending |
+| 1 | CDK restructure and CI/CD integration | Restructure and idle mode done and verified offline; live diff pending owner sign-in; CI/CD connections deferred by the owner |
 | 2 | Schema union, data and Cognito user migration | Pending |
 | 3 | Role Lambdas on a shared request pipeline | Pending |
 | 4 | Split Python generation helpers and prompts | Pending |
@@ -27,6 +27,25 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 
 - [x] Phase exit, run locally 2026-11-30 (Windows, Node 24). CDK `npm run build` and `npm test`: pass, 318 test runs in 11 suites (TypeScript suites also run as compiled `.js`, so the count includes duplicates). Frontend `npm run build`: pass. CDK synth: pass.
   - Pre-existing, not introduced here: frontend lint reports 247 errors in `src/`; the frontend has no test files, so `npm test` exits 1; all 54 root pytest tests skip without the Python runtime dependencies installed.
+
+## Phase 1 checklist (proposal order)
+
+Owner scope, 2026-12-02: complete Phase 1 with Copilot workers, but keep the one-command deploy; online CI/CD (CodeConnections) is not required now.
+
+- [x] Split `cdk/lib/api-service-stack.ts` (2,633 lines) into factories in `cdk/lib/constructs/`: layers, Cognito auth and roles, API Gateway with the regional WAF, the three GENRx2 JWT authorizers (kept, not EC's group factory), conversation table, AppSync streaming, guardrail, role and generation Lambdas, file Lambdas, docs distribution and monitoring. Factories create resources on the stack scope with the original construct IDs and `overrideLogicalId` calls. `791d5fe9`.
+  - Gate: offline synth of the default and the VicAI staging configuration compared with the previous revision: every template identical (DBFlow differs only by its build timestamp). This covers both image sources (default ECR with pipeline; VicAI local assets).
+  - Reviewed by Gemini 4 Neon and GPT-6.1 Sol: no correctness problems in the split; their bundle-test findings were fixed.
+- [x] Lambda bundle-integrity test ported from EC (`cdk/test/lambda-bundle-integrity.test.ts`): finds Node.js Lambdas through the TypeScript AST and loads each handler from a copy of its asset folder; unexpected skips fail. 10 handlers pass.
+- [x] Opt-in idle mode (`IDLE_MODE=true`): socket service scaled to zero, no provisioned concurrency on the text-generation alias, one-day RDS backups, enhanced monitoring off. The RDS proxy, WAFs and security settings stay. Default templates unchanged; all idle changes update in place. Reviewed by Gemini 4 Carbon; caveats documented in [VICAI_DEPLOYMENT.md](VICAI_DEPLOYMENT.md#idle-mode). Not deployed.
+- [ ] Live `cdk diff` against VicAI staging: needs the owner's AWS sign-in. Expected to match the pre-split diff because the templates are identical.
+- Deferred or satisfied otherwise (owner decision or no consumer yet):
+  - CodeConnections source for the pipeline and the Docker build context move to `cdk/` for `cdk/shared`: deferred by the owner; the pipeline stays off for VicAI. `cdk/shared` arrives in Phase 4.
+  - Amplify GitHub App: connected by the owner in the console; the deploy script's stack policy stops CloudFormation overwriting it. CDK still creates new apps with the token.
+  - EC's VPC adoption parameters: VicAI already uses the existing VPC through the context-gated network configuration.
+  - EC log metric filters, error-budget alarms and ops dashboard: move to Phase 3; they count events only EC's request pipeline writes.
+  - Purpose-specific model parameters (`EMPATHY_MODEL_PARAM` etc.), Polly and extra invoke permissions: move to Phases 3 and 4A with their first consumer, to avoid unused permissions.
+  - `VITE_SIMULATED_ROLE`/`VITE_PRACTITIONER_ROLE`: never present in GENRx2.
+  - `TurnServerStack` and the voice-agent pipeline entry stay until the Phase 5 transport decision.
 
 ## Today: VicAI deployable
 

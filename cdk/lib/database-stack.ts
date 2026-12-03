@@ -9,6 +9,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 
 import { VpcStack } from './vpc-stack';
+import { getBooleanContext } from './context-helpers';
 
 export class DatabaseStack extends Stack {
     public readonly dbInstance: rds.DatabaseInstance;
@@ -20,6 +21,8 @@ export class DatabaseStack extends Stack {
 
     constructor(scope: Construct, id: string, vpcStack: VpcStack, props?: StackProps) {
         super(scope, id, props);
+
+        const idleMode = getBooleanContext(this.node, "idleMode", false);
 
         /**
          * Create the RDS service-linked role for new accounts that don't have one yet.
@@ -95,14 +98,14 @@ export class DatabaseStack extends Stack {
             maxAllocatedStorage: 115,
             allowMajorVersionUpgrade: false,
             autoMinorVersionUpgrade: true,
-            backupRetention: Duration.days(7),
+            backupRetention: Duration.days(idleMode ? 1 : 7),
             deleteAutomatedBackups: true,
             deletionProtection: true,
             databaseName: "pipt",
             publiclyAccessible: false,
             cloudwatchLogsRetention: logs.RetentionDays.INFINITE,
             storageEncrypted: true, // storage encryption at rest
-            monitoringInterval: Duration.seconds(60), // enhanced monitoring interval
+            monitoringInterval: Duration.seconds(idleMode ? 0 : 60), // enhanced monitoring interval
             parameterGroup: parameterGroup
         });
         

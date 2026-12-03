@@ -17,6 +17,7 @@ import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as cr from "aws-cdk-lib/custom-resources";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
+import { getBooleanContext } from "../context-helpers";
 
 interface EmbeddingStorageBucketProps {
   id: string;
@@ -291,6 +292,7 @@ interface TextGenerationLambdaProps {
 }
 
 export function createGenerationResources(stack: cdk.Stack, props: TextGenerationLambdaProps) {
+  const idleMode = getBooleanContext(stack.node, "idleMode", false);
   const {
     id,
     useImageAssets,
@@ -433,11 +435,11 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     .defaultChild as lambda.CfnFunction;
   cfnTextGenDockerFunc.overrideLogicalId("TextGenLambdaDockerFunc");
 
-  // Create alias with provisioned concurrency to eliminate cold starts
+  // Keep the alias in idle mode, but allow cold starts.
   const textGenAlias = new lambda.Alias(stack, `${id}-TextGenLiveAlias`, {
     aliasName: 'live',
     version: textGenLambdaDockerFunc.currentVersion,
-    provisionedConcurrentExecutions: 1,
+    provisionedConcurrentExecutions: idleMode ? undefined : 1,
   });
 
   // Override the Logical ID of the alias so the OpenAPI spec can reference it
