@@ -531,7 +531,7 @@ export function createCognitoTriggers(stack: cdk.Stack, props: CognitoTriggersPr
     `${id}-addStudentOnSignUp`,
     {
       runtime: lambda.Runtime.NODEJS_22_X,
-      code: lambda.Code.fromAsset("lambda/lib"),
+      code: lambda.Code.fromAsset("lambda/lib", { ignoreMode: cdk.IgnoreMode.GIT, exclude: ["**/__tests__"] }),
       handler: "addStudentOnSignUp.handler",
       timeout: Duration.seconds(15),
       environment: {
@@ -574,7 +574,7 @@ export function createCognitoTriggers(stack: cdk.Stack, props: CognitoTriggersPr
 
   const preSignupLambda = new lambda.Function(stack, `preSignupLambda`, {
     runtime: lambda.Runtime.NODEJS_22_X,
-    code: lambda.Code.fromAsset("lambda/lib"),
+    code: lambda.Code.fromAsset("lambda/lib", { ignoreMode: cdk.IgnoreMode.GIT, exclude: ["**/__tests__"] }),
     handler: "preSignup.handler",
     timeout: Duration.seconds(15),
     environment: {

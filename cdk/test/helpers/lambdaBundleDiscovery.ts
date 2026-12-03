@@ -18,6 +18,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
 import { builtinModules } from "module";
+import { IgnoreMode, IgnoreStrategy, CopyOptions } from "aws-cdk-lib";
 
 export interface LambdaTarget {
   /** File that defines the Lambda, relative to cdk/, POSIX slashes. */
@@ -28,6 +29,7 @@ export interface LambdaTarget {
   assetPath: string;
   /** Absolute asset directory, resolved like CDK does. */
   assetAbs: string;
+  assetOptions: CopyOptions;
   /** Value passed to `handler:`, e.g. "lib/studentFunction.handler". */
   handler: string;
 }
@@ -143,6 +145,44 @@ function findProperty(obj: ts.ObjectLiteralExpression, name: string): ts.Express
   return undefined;
 }
 
+function assetOptionsValue(node: ts.Expression | undefined): CopyOptions | null {
+  if (!node) return {};
+  if (!ts.isObjectLiteralExpression(node)) return null;
+  const options: { exclude?: string[]; ignoreMode?: IgnoreMode } = {};
+  for (const prop of node.properties) {
+    if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return null;
+    const value = prop.initializer;
+    if (prop.name.text === "exclude" && ts.isArrayLiteralExpression(value)) {
+      const patterns = value.elements.map(stringValue);
+      if (patterns.some((p) => p === null)) return null;
+      options.exclude = patterns.filter((p): p is string => p !== null);
+    } else if (prop.name.text === "ignoreMode") {
+      const modes = new Map([
+        ["cdk.IgnoreMode.GLOB", IgnoreMode.GLOB],
+        ["cdk.IgnoreMode.GIT", IgnoreMode.GIT],
+        ["cdk.IgnoreMode.DOCKER", IgnoreMode.DOCKER],
+      ]);
+      const mode = modes.get(value.getText());
+      if (!mode) return null;
+      options.ignoreMode = mode;
+    } else {
+      return null;
+    }
+  }
+  return options;
+}
+
+/** Stage the same excluded paths as CDK, including re-included subtrees. */
+export function copyAsset(assetAbs: string, destination: string, options: CopyOptions): void {
+  const strategy = IgnoreStrategy.fromCopyOptions(options, assetAbs);
+  fs.cpSync(assetAbs, destination, {
+    recursive: true,
+    filter: (source) => source === assetAbs || (fs.lstatSync(source).isDirectory()
+      ? !strategy.completelyIgnores(source)
+      : !strategy.ignores(source)),
+  });
+}
+
 /** Analyses one source text; exported so the discovery rules can be unit tested on fixtures. */
 export function discoverInSource(
   text: string,
@@ -211,8 +251,9 @@ export function discoverInSource(
     }
     if (codeMethod !== "fromAsset") return fail(`unsupported Code.${codeMethod}`);
 
-    if (codeExpr.arguments.length !== 1) {
-      return fail("asset options not supported by this test (Code.fromAsset second argument)");
+    const assetOptions = assetOptionsValue(codeExpr.arguments[1]);
+    if (codeExpr.arguments.length > 2 || !assetOptions) {
+      return fail("asset options not supported (expected literal exclude and/or ignoreMode)");
     }
 
     const handler = stringValue(findProperty(props, "handler"));
@@ -227,6 +268,7 @@ export function discoverInSource(
       label,
       assetPath: toPosix(path.relative(cdkRoot, assetAbs)),
       assetAbs,
+      assetOptions,
       handler,
     });
   };

@@ -2,22 +2,22 @@ const fs = require("fs");
 const path = require("path");
 const { initializeConnection } = require("./lib.js");
 const { getCorsHeaders } = require("./cors.js");
-const { verifyGroupOwnership, verifyPersonaOwnership, isAdmin } = require("./authz.js");
-const { validateTagsField, normalizeCreateFields } = require("./questionBankFields.js");
+const { verifyGroupOwnership, verifyPersonaOwnership, isAdmin } = require("./shared/authz.js");
+const { validateTagsField, normalizeCreateFields } = require("./shared/questionBankFields.js");
 const {
   BANK_DESCRIPTORS,
   validateRequiredTextFields,
   normalizeBankCreateFields,
-} = require("./bankItemFields.js");
+} = require("./shared/bankItemFields.js");
 const logger = require("./logger");
 let { SM_DB_CREDENTIALS, RDS_PROXY_ENDPOINT } = process.env;
 
 let sqlConnection = global.sqlConnection;
 
-const DEFAULT_DEBRIEF_PROMPT = fs.readFileSync(path.join(__dirname, "defaultDebriefPrompt.txt"), "utf8").trim();
+const DEFAULT_DEBRIEF_PROMPT = fs.readFileSync(path.join(__dirname, "shared", "prompts", "defaultDebriefPrompt.txt"), "utf8").trim();
 const { seedPrompt } = require("./seedPrompt.js");
-const DEFAULT_PERSONA_PROMPT = fs.readFileSync(path.join(__dirname, "defaultPersonaPrompt.txt"), "utf8").trim();
-const DEFAULT_SYSTEM_PROMPT = fs.readFileSync(path.join(__dirname, "defaultSystemPrompt.txt"), "utf8").trim();
+const DEFAULT_PERSONA_PROMPT = fs.readFileSync(path.join(__dirname, "shared", "prompts", "defaultPersonaPrompt.txt"), "utf8").trim();
+const DEFAULT_SYSTEM_PROMPT = fs.readFileSync(path.join(__dirname, "shared", "prompts", "defaultSystemPrompt.txt"), "utf8").trim();
 
 exports.handler = async (event, context) => {
   logger.init(event, context);

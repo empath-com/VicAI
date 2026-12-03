@@ -1,7 +1,7 @@
 const { initializeConnection } = require("./lib.js");
 const { getCorsHeaders } = require("./cors.js");
 const logger = require("./logger");
-const { verifySessionOwnership, verifyEnrollment, isAdmin } = require("./authz.js");
+const { verifySessionOwnership, verifyEnrollment, isAdmin } = require("./shared/authz.js");
 let { SM_DB_CREDENTIALS, RDS_PROXY_ENDPOINT } = process.env;
 
 // SQL conneciton from global variable at lib.js

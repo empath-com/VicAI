@@ -20,6 +20,7 @@ import {
   resolveAssetPath,
   toPosix,
   collectBareRequireSpecifiers,
+  copyAsset,
   createStubNodeModules,
   splitHandler,
 } from "./helpers/lambdaBundleDiscovery";
@@ -48,15 +49,17 @@ afterAll(() => {
 
 describe("discovery", () => {
   test("finds the expected GENRx2 Node.js functions", () => {
-    const handlers = targets.map((t) => path.posix.basename(t.handler.replace(/\\/g, "/")));
+    const handlers = targets.map((t) => toPosix(t.handler));
     const assets = targets.map((t) => path.relative(cdkRoot, t.assetAbs).replace(/\\/g, "/"));
     const expected: Array<[string, string]> = [
       ["studentFunction.handler", "lambda/lib"],
       ["instructorFunction.handler", "lambda/lib"],
-      ["adminFunction.handler", "lambda/adminFunction"],
+      ["adminFunction/adminFunction.handler", "lambda"],
       ["jwtAuthorizer.handler", "lambda/jwtAuthorizer"],
       ["addStudentOnSignUp.handler", "lambda/lib"],
       ["preSignup.handler", "lambda/lib"],
+      ["index.handler", "lambda/userMigration"],
+      ["index.handler", "lambda/postAuthBackfill"],
       ["index.handler", "lambda/db_setup"],
       ["index.handler", "lambda/ecrImageWaiter"],
     ];
@@ -136,7 +139,8 @@ describe("AST discovery rules", () => {
   });
 
   test.each([
-    ["asset options", fn(`${node}, code: lambda.Code.fromAsset("lambda/lib", { exclude: ["x"] })`), "asset options not supported"],
+    ["dynamic asset options", fn(`${node}, code: lambda.Code.fromAsset("lambda/lib", { exclude: paths })`), "asset options not supported"],
+    ["bundling options", fn(`${node}, code: lambda.Code.fromAsset("lambda/lib", { bundling: options })`), "asset options not supported"],
     ["NodejsFunction", fn(node, "NodejsFunction"), "NodejsFunction"],
     ["dynamic runtime", fn(`runtime: rt, handler: "a.b", code: lambda.Code.fromAsset("l")`), "runtime not statically declared"],
     ["non-literal handler", fn(`runtime: lambda.Runtime.NODEJS_22_X, handler: h, code: lambda.Code.fromAsset("l")`), "handler not a string literal"],
@@ -181,14 +185,60 @@ describe("stub node_modules", () => {
   });
 });
 
-describe.each(targets)("$label ($sourceFile)", ({ label, sourceFile, assetPath, assetAbs, handler }) => {
+function findTestDirectories(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap(({ name }) => {
+      const full = path.join(dir, name);
+      return name === "__tests__" ? [full] : findTestDirectories(full);
+    });
+}
+
+test("the role and signup bundle rules exclude tests at every depth", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lambda-test-exclusion-"));
+  try {
+    const source = path.join(dir, "source");
+    for (const relative of ["lib", "lib/shared/nested", "adminFunction/nested"]) {
+      const parent = path.join(source, relative);
+      fs.mkdirSync(path.join(parent, "__tests__"), { recursive: true });
+      fs.writeFileSync(path.join(parent, "__tests__", "fixture.js"), "");
+      fs.writeFileSync(path.join(parent, "handler.js"), "");
+    }
+    const libOptions = targets.filter(({ assetPath }) => assetPath === "lambda/lib");
+    expect(libOptions).toHaveLength(4);
+    for (const [index, target] of libOptions.entries()) {
+      const dest = path.join(dir, `lib-${index}`);
+      copyAsset(path.join(source, "lib"), dest, target.assetOptions);
+      expect(findTestDirectories(dest)).toEqual([]);
+      expect(fs.existsSync(path.join(dest, "shared", "nested", "handler.js"))).toBe(true);
+    }
+    const admin = targets.find(({ handler }) => handler === "adminFunction/adminFunction.handler");
+    if (!admin) throw new Error("Missing admin bundle");
+    const dest = path.join(dir, "admin");
+    copyAsset(source, dest, admin.assetOptions);
+    expect(findTestDirectories(dest)).toEqual([]);
+    expect(fs.existsSync(path.join(dest, "adminFunction", "nested", "handler.js"))).toBe(true);
+    expect(fs.existsSync(path.join(dest, "lib", "shared", "nested", "handler.js"))).toBe(true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe.each(targets)("$label ($sourceFile)", ({ label, sourceFile, assetPath, assetAbs, assetOptions, handler }) => {
   const run = KNOWN_PACKAGING_ISSUES.has(`${sourceFile}::${label}`) ? test.failing : test;
   run(`handler "${handler}" loads from its bundled asset "${assetPath}"`, () => {
     expect(fs.existsSync(assetAbs)).toBe(true);
 
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "lambda-asset-"));
     try {
-      fs.cpSync(assetAbs, sandbox, { recursive: true });
+      copyAsset(assetAbs, sandbox, assetOptions);
+      if (assetPath === "lambda/lib" || assetPath === "lambda") {
+        expect(findTestDirectories(sandbox)).toEqual([]);
+      }
+      if (handler === "adminFunction/adminFunction.handler") {
+        expect(fs.readdirSync(sandbox).sort()).toEqual(["adminFunction", "lib"]);
+        expect(fs.readdirSync(path.join(sandbox, "lib"))).toEqual(["shared"]);
+      }
       // Stub only packages not already bundled in the asset.
       fs.cpSync(stubNodeModules, path.join(sandbox, "node_modules"), {
         recursive: true,

@@ -121,7 +121,7 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     `${id}-studentFunction`,
     {
       runtime: lambda.Runtime.NODEJS_22_X,
-      code: lambda.Code.fromAsset("lambda/lib"),
+      code: lambda.Code.fromAsset("lambda/lib", { ignoreMode: cdk.IgnoreMode.GIT, exclude: ["**/__tests__"] }),
       handler: "studentFunction.handler",
       timeout: Duration.seconds(30),
       vpc: vpcStack.vpc,
@@ -155,7 +155,7 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     `${id}-instructorFunction`,
     {
       runtime: lambda.Runtime.NODEJS_22_X,
-      code: lambda.Code.fromAsset("lambda/lib"),
+      code: lambda.Code.fromAsset("lambda/lib", { ignoreMode: cdk.IgnoreMode.GIT, exclude: ["**/__tests__"] }),
       handler: "instructorFunction.handler",
       timeout: Duration.seconds(30),
       vpc: vpcStack.vpc,
@@ -189,8 +189,15 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     `${id}-adminFunction`,
     {
       runtime: lambda.Runtime.NODEJS_22_X,
-      code: lambda.Code.fromAsset("lambda/adminFunction"),
-      handler: "adminFunction.handler",
+      code: lambda.Code.fromAsset("lambda", {
+        ignoreMode: cdk.IgnoreMode.GIT,
+        // Allowlist the admin code and shared runtime, not other Lambda assets.
+        exclude: [
+          "/*", "!/adminFunction/", "!/lib/", "/lib/*", "!/lib/shared/",
+          "**/__tests__", "**/node_modules/", "**/.env*",
+        ],
+      }),
+      handler: "adminFunction/adminFunction.handler",
       timeout: Duration.seconds(30),
       vpc: vpcStack.vpc,
       securityGroups: [apiLambdaSg],

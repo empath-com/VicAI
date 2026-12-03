@@ -1,8 +1,8 @@
 const fs = require("fs");
 const path = require("path");
-const { initializeConnection } = require("./libadmin.js");
-const { getCorsHeaders } = require("./cors.js");
-const logger = require("./logger");
+const { initializeAdminConnection } = require("../lib/shared/lib.js");
+const { getCorsHeaders } = require("../lib/shared/cors.js");
+const logger = require("../lib/shared/logger");
 const { CognitoIdentityProviderClient, AdminGetUserCommand } = require("@aws-sdk/client-cognito-identity-provider");
 const { S3Client, ListObjectsV2Command, DeleteObjectsCommand } = require("@aws-sdk/client-s3");
 
@@ -12,11 +12,12 @@ const s3Client = new S3Client();
 
 const cognitoClient = new CognitoIdentityProviderClient();
 
-const DEFAULT_DEBRIEF_PROMPT = fs.readFileSync(path.join(__dirname, "defaultDebriefPrompt.txt"), "utf8").trim();
-const { seedPrompt } = require("./seedPrompt.js");
-const DEFAULT_SYSTEM_PROMPT = fs.readFileSync(path.join(__dirname, "defaultSystemPrompt.txt"), "utf8").trim();
+const promptDirectory = path.join(__dirname, "..", "lib", "shared", "prompts");
+const DEFAULT_DEBRIEF_PROMPT = fs.readFileSync(path.join(promptDirectory, "defaultDebriefPrompt.txt"), "utf8").trim();
+const { seedPrompt } = require("../lib/shared/seedPrompt.js");
+const DEFAULT_SYSTEM_PROMPT = fs.readFileSync(path.join(promptDirectory, "defaultSystemPrompt.txt"), "utf8").trim();
 
-// SQL conneciton from global variable at libadmin.js
+// The admin Lambda maintains its own warm connection pool.
 let sqlConnectionTableCreator = global.sqlConnectionTableCreator;
 
 /**
@@ -51,7 +52,7 @@ exports.handler = async (event, context) => {
   // Initialize the database connection if not already initialized
   if (!sqlConnectionTableCreator) {
     logger.info("Initializing database connection");
-    await initializeConnection(SM_DB_CREDENTIALS, RDS_PROXY_ENDPOINT);
+    await initializeAdminConnection(SM_DB_CREDENTIALS, RDS_PROXY_ENDPOINT);
     sqlConnectionTableCreator = global.sqlConnectionTableCreator;
     logger.info("Database connection initialized");
   }
