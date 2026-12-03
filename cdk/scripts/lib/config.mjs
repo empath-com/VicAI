@@ -135,6 +135,10 @@ const CONTEXT_KEYS = {
   IMAGE_SOURCE: "imageSource",
   CICD_SOURCE: "cicdSource",
   AMPLIFY_BRANCHES: "amplifyBranches",
+  EC_USER_POOL_ID: "ecUserPoolId",
+  EC_USER_POOL_CLIENT_ID: "ecUserPoolClientId",
+  EC_USER_POOL_REGION: "ecUserPoolRegion",
+  EC_MIGRATION_ROLE_ARN: "ecMigrationRoleArn",
 };
 const BOOLEAN_KEYS = new Set([
   "SKIP_VPC_ENDPOINTS", "ENABLE_BASTION", "ENABLE_CLOUDFRONT_WAF", "ENABLE_CICD", "ENABLE_VOICE_AGENT", "DOCKER_BUILDKIT", "IDLE_MODE",
@@ -223,6 +227,18 @@ export function validateConfig(config, { ci = false } = {}) {
   }
   if (ctx.enableVoiceAgent && (ctx.imageSource !== "asset" || !ctx.subnetPrefix)) {
     errors.push("ENABLE_VOICE_AGENT=true requires IMAGE_SOURCE=asset and Empath network mode (SUBNET_PREFIX).");
+  }
+  const ecKeys = ["EC_USER_POOL_ID", "EC_USER_POOL_CLIENT_ID", "EC_USER_POOL_REGION"];
+  const ecSet = ecKeys.filter((key) => ctx[CONTEXT_KEYS[key]]);
+  if (ecSet.length && ecSet.length !== ecKeys.length) {
+    errors.push("EC_USER_POOL_ID, EC_USER_POOL_CLIENT_ID and EC_USER_POOL_REGION must be set together.");
+  }
+  const ecRole = ctx[CONTEXT_KEYS.EC_MIGRATION_ROLE_ARN];
+  if (ecRole) {
+    if (!/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@\/-]+$/.test(ecRole)) {
+      errors.push("EC_MIGRATION_ROLE_ARN must be an IAM role ARN in the EC account.");
+    }
+    if (!ecSet.length) errors.push("EC_MIGRATION_ROLE_ARN requires the EC_USER_POOL_* keys.");
   }
   if (ctx.frontendOrigin && !isHttpsOrigin(ctx.frontendOrigin)) {
     errors.push("FRONTEND_ORIGIN must be an https origin with no path, query or fragment.");

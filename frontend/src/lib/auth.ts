@@ -5,6 +5,7 @@
 
 import { signIn, signUp, signOut, fetchAuthSession, confirmSignUp, confirmSignIn, resetPassword, confirmResetPassword, resendSignUpCode } from 'aws-amplify/auth';
 import { appConfig } from '@/config/aws-config';
+import { signInWithMigrationFallback } from '@/lib/sign-in-fallback';
 
 export interface AuthTokens {
   idToken: string;
@@ -58,7 +59,16 @@ class AuthService {
     this.cachedToken = null;
     this.cachedTokenExp = 0;
 
-    const result = await signIn({ username: email, password });
+    // During the EC user migration window only (VITE_EC_MIGRATION_SIGNIN=true, set in the
+    // Amplify console), a failed SRP sign-in is retried once with the password flow so the
+    // Cognito migration trigger can run. Otherwise sign-in is unchanged.
+    const srpSignIn = () => signIn({ username: email, password });
+    const result = import.meta.env.VITE_EC_MIGRATION_SIGNIN === 'true'
+      ? await signInWithMigrationFallback(
+          srpSignIn,
+          () => signIn({ username: email, password, options: { authFlowType: 'USER_PASSWORD_AUTH' } }),
+        )
+      : await srpSignIn();
 
     if (result.nextStep?.signInStep === 'CONFIRM_SIGN_UP') {
       return {

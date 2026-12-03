@@ -179,6 +179,54 @@ describe("deploy script config validation", () => {
     expect(args[args.indexOf(`idleMode=${idleMode}`) - 1]).toBe("-c");
   });
 
+  describe("EC user migration context", () => {
+    const ec = "EC_USER_POOL_ID=ca-central-1_AbC123dEf\nEC_USER_POOL_CLIENT_ID=3n4b5urk1ft4fl3mg5e62d9ado\nEC_USER_POOL_REGION=ca-central-1\n";
+
+    it("passes all three EC keys to CDK as context", () => {
+      const { code, calls } = runScenario(mainScenario, {
+        argv: ["synth", "--profile", profile], text: baseEnvFile + ec, env: {},
+      });
+      expect(code).toBe(0);
+      const args = calls[0].args as string[];
+      for (const pair of ["ecUserPoolId=ca-central-1_AbC123dEf", "ecUserPoolClientId=3n4b5urk1ft4fl3mg5e62d9ado", "ecUserPoolRegion=ca-central-1"]) {
+        expect(args[args.indexOf(pair) - 1]).toBe("-c");
+      }
+    });
+
+    it("passes no EC context when the keys are unset or empty", () => {
+      const { code, calls } = runScenario(mainScenario, {
+        argv: ["synth", "--profile", profile], text: `${baseEnvFile}EC_USER_POOL_ID=\n`, env: {},
+      });
+      expect(code).toBe(0);
+      expect((calls[0].args as string[]).some((a) => a.startsWith("ecUserPool"))).toBe(false);
+    });
+
+    it("rejects a partial EC configuration before spawning anything", () => {
+      const { code, calls, logs } = runScenario(mainScenario, {
+        argv: ["synth", "--profile", profile], text: `${baseEnvFile}EC_USER_POOL_ID=ca-central-1_AbC123dEf\n`, env: {},
+      });
+      expect(code).toBe(1);
+      expect(calls).toEqual([]);
+      expect(logs.join("\n")).toMatch(/must be set together/);
+    });
+
+    it("passes the optional EC role ARN as context and validates it", () => {
+      const role = "arn:aws:iam::222222222222:role/vicai-ec-migration-lookup";
+      const ok = runScenario(mainScenario, {
+        argv: ["synth", "--profile", profile], text: `${baseEnvFile}${ec}EC_MIGRATION_ROLE_ARN=${role}\n`, env: {},
+      });
+      expect(ok.code).toBe(0);
+      const args = ok.calls[0].args as string[];
+      expect(args[args.indexOf(`ecMigrationRoleArn=${role}`) - 1]).toBe("-c");
+
+      for (const text of [`${baseEnvFile}${ec}EC_MIGRATION_ROLE_ARN=nope\n`, `${baseEnvFile}EC_MIGRATION_ROLE_ARN=${role}\n`]) {
+        const bad = runScenario(mainScenario, { argv: ["synth", "--profile", profile], text, env: {} });
+        expect(bad.code).toBe(1);
+        expect(bad.calls).toEqual([]);
+      }
+    });
+  });
+
   describe("automatic voice preflight", () => {
     it.each([
       ["ca-central-1", "cac1-az4", 0, /\[ OK \].*Backend subnet .*supported AgentCore AZ ID/],

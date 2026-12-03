@@ -8,6 +8,7 @@ interface ImportMetaEnv {
   readonly VITE_API_ENDPOINT: string;
   readonly VITE_SOCKET_URL: string;
   readonly VITE_APPSYNC_GRAPHQL_URL: string;
+  readonly VITE_EC_MIGRATION_SIGNIN?: string;
 }
 
 interface ImportMeta {

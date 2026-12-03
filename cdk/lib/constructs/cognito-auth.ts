@@ -590,4 +590,173 @@ export function createCognitoTriggers(stack: cdk.Stack, props: CognitoTriggersPr
     cognito.UserPoolOperation.PRE_SIGN_UP,
     preSignupLambda
   );
+
+  const ecUserPool = readEcUserPoolContext(stack);
+  if (ecUserPool) {
+    createUserMigrationTrigger(stack, { id, userPool, ecUserPool, db, vpcStack, apiLambdaSg, postgres });
+  }
+}
+
+interface EcUserPoolContext {
+  poolId: string;
+  clientId: string;
+  region: string;
+  /** Role in the EC account assumed for AdminGetUser; unset when the pool is in this account. */
+  roleArn?: string;
+  /** Account owning the EC pool: taken from the role ARN, otherwise this stack's account. */
+  accountId?: string;
+}
+
+const EC_CONTEXT_KEYS = ["ecUserPoolId", "ecUserPoolClientId", "ecUserPoolRegion"] as const;
+
+// The migration trigger exists only when all three EC context keys are set.
+export function readEcUserPoolContext(stack: cdk.Stack): EcUserPoolContext | undefined {
+  const raw = EC_CONTEXT_KEYS.map((k) => stack.node.tryGetContext(k));
+  const values = raw.map((v) => (typeof v === "string" ? v.trim() : v));
+  const set = values.filter((v) => v !== undefined && v !== null && v !== "");
+  if (set.length === 0) {
+    if (readEcRole(stack).roleArn) throw new Error("ecMigrationRoleArn requires ecUserPoolId, ecUserPoolClientId and ecUserPoolRegion.");
+    return undefined;
+  }
+  if (set.length !== EC_CONTEXT_KEYS.length || values.some((v) => typeof v !== "string")) {
+    throw new Error(
+      `EC user migration requires all of ${EC_CONTEXT_KEYS.join(", ")} to be set together as non-empty strings.`
+    );
+  }
+  const [poolId, clientId, region] = values as string[];
+  if (!/^[a-z]{2}(-[a-z]+)+-\d_[A-Za-z0-9]+$/.test(poolId)) {
+    throw new Error("ecUserPoolId must look like <region>_<id>, for example ca-central-1_AbC123dEf.");
+  }
+  if (!/^[a-z0-9]{10,}$/.test(clientId)) {
+    throw new Error("ecUserPoolClientId must be a Cognito app client ID (lower-case letters and digits).");
+  }
+  if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) {
+    throw new Error("ecUserPoolRegion must be an AWS region such as ca-central-1.");
+  }
+  if (!poolId.startsWith(`${region}_`)) {
+    throw new Error("ecUserPoolId must belong to ecUserPoolRegion.");
+  }
+  return { poolId, clientId, region, ...readEcRole(stack) };
+}
+
+function readEcRole(stack: cdk.Stack): { roleArn?: string; accountId?: string } {
+  const raw = stack.node.tryGetContext("ecMigrationRoleArn");
+  if (raw === undefined || raw === null || raw === "") return {};
+  const roleArn = typeof raw === "string" ? raw.trim() : "";
+  const match = /^arn:aws[a-z-]*:iam::(\d{12}):role\/[\w+=,.@\/-]+$/.exec(roleArn);
+  if (!match) {
+    throw new Error("ecMigrationRoleArn must be an IAM role ARN in the EC account, for example arn:aws:iam::<EC account>:role/<name>.");
+  }
+  // The pool ARN needs the EC account; the role ARN already carries it.
+  return { roleArn, accountId: match[1] };
+}
+
+interface UserMigrationProps {
+  id: string;
+  userPool: cognito.UserPool;
+  ecUserPool: EcUserPoolContext;
+  db: DatabaseStack;
+  vpcStack: VpcStack;
+  apiLambdaSg: ec2.ISecurityGroup;
+  postgres: lambda.LayerVersion;
+}
+
+function createUserMigrationTrigger(stack: cdk.Stack, props: UserMigrationProps) {
+  const { id, userPool, ecUserPool, db, vpcStack, apiLambdaSg, postgres } = props;
+
+  // Dedicated, named role: the EC-account role trusts exactly this ARN.
+  const migrationRole = new iam.Role(stack, `${id}-userMigrationRole`, {
+    roleName: `${id}-userMigrationRole-${stack.region}`,
+    assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+    managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaBasicExecutionRole")],
+  });
+
+  const migrationLambda = new lambda.Function(stack, `${id}-userMigration`, {
+    runtime: lambda.Runtime.NODEJS_22_X,
+    code: lambda.Code.fromAsset("lambda/userMigration"),
+    handler: "index.handler",
+    // Cognito allows a trigger 5 s; the handler enforces its own ~4 s deadline.
+    timeout: Duration.seconds(5),
+    role: migrationRole,
+    environment: {
+      EC_USER_POOL_ID: ecUserPool.poolId,
+      EC_USER_POOL_CLIENT_ID: ecUserPool.clientId,
+      EC_USER_POOL_REGION: ecUserPool.region,
+      ...(ecUserPool.roleArn ? { EC_MIGRATION_ROLE_ARN: ecUserPool.roleArn } : {}),
+    },
+    functionName: `${id}-userMigration`,
+    memorySize: 128,
+    logRetention: logs.RetentionDays.ONE_MONTH,
+  });
+
+  // InitiateAuth (USER_PASSWORD_AUTH) is unauthenticated and needs no IAM action;
+  // only the forgot-password lookup is an IAM-authorised call, on the EC pool only.
+  const sameAccount =
+    ecUserPool.accountId === undefined ||
+    (!cdk.Token.isUnresolved(stack.account) && ecUserPool.accountId === stack.account);
+  if (ecUserPool.roleArn) {
+    migrationRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["sts:AssumeRole"],
+        resources: [ecUserPool.roleArn],
+      })
+    );
+  }
+  if (!ecUserPool.roleArn || sameAccount) {
+    migrationRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["cognito-idp:AdminGetUser"],
+        resources: [
+          stack.formatArn({
+            service: "cognito-idp",
+            region: ecUserPool.region,
+            account: ecUserPool.accountId,
+            resource: "userpool",
+            resourceName: ecUserPool.poolId,
+          }),
+        ],
+      })
+    );
+  }
+  new cdk.CfnOutput(stack, `${id}-UserMigrationRoleArn`, {
+    value: migrationRole.roleArn,
+    description: "Execution role of the EC user migration Lambda; trust exactly this ARN from the EC-account role",
+  });
+
+  userPool.addTrigger(cognito.UserPoolOperation.USER_MIGRATION, migrationLambda);
+
+  // Migrated users skip PostConfirmation; this backfills users.cognito_sub at first login.
+  // Own role: VPC networking, logs and the application read/write DB secret only.
+  const backfillRole = new iam.Role(stack, `${id}-postAuthBackfillRole`, {
+    roleName: `${id}-postAuthBackfillRole-${stack.region}`,
+    assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+    managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaVPCAccessExecutionRole")],
+  });
+  backfillRole.addToPolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["secretsmanager:GetSecretValue"],
+      resources: [db.secretPathUser.secretArn],
+    })
+  );
+  const backfillLambda = new lambda.Function(stack, `${id}-postAuthBackfill`, {
+    runtime: lambda.Runtime.NODEJS_22_X,
+    code: lambda.Code.fromAsset("lambda/postAuthBackfill"),
+    handler: "index.handler",
+    timeout: Duration.seconds(5),
+    environment: {
+      SM_DB_CREDENTIALS: db.secretPathUser.secretName,
+      RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
+    },
+    vpc: vpcStack.vpc,
+    securityGroups: [apiLambdaSg],
+    functionName: `${id}-postAuthBackfill`,
+    memorySize: 128,
+    layers: [postgres],
+    role: backfillRole,
+    logRetention: logs.RetentionDays.ONE_MONTH,
+  });
+  userPool.addTrigger(cognito.UserPoolOperation.POST_AUTHENTICATION, backfillLambda);
 }
