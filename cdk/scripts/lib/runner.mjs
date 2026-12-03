@@ -33,6 +33,35 @@ function outputValue(outputs, key) {
   return hit?.OutputValue;
 }
 
+// The Amplify app's GitHub connection is managed in the console (Amplify GitHub App), not by CDK.
+// Any CloudFormation update to the app would resend the stored token and repository URL, so a stack
+// policy denies all updates to it: a deploy that would change the app fails instead of overwriting.
+export const AMPLIFY_STACK_POLICY = JSON.stringify({
+  Statement: [
+    { Effect: "Allow", Action: "Update:*", Principal: "*", Resource: "*" },
+    {
+      Effect: "Deny", Action: "Update:*", Principal: "*", Resource: "*",
+      Condition: { StringEquals: { ResourceType: ["AWS::Amplify::App"] } },
+    },
+  ],
+});
+
+function protectAmplifyApp({ run, env, config, ci, log }) {
+  const aws = createAws({ run, env, config, ci });
+  const stackName = `${config.context.StackPrefix}-Amplify`;
+  const existing = aws.call(["cloudformation", "describe-stacks", "--stack-name", stackName, "--query", "Stacks[0].StackStatus"]);
+  if (!existing.ok) {
+    if (/does not exist/.test(existing.stderr)) {
+      log(`${stackName} does not exist yet; CDK will create the Amplify app. Protect it after connecting GitHub.`);
+      return;
+    }
+    throw new Error(`Could not check ${stackName} before deploying: ${existing.stderr}`);
+  }
+  const set = aws.call(["cloudformation", "set-stack-policy", "--stack-name", stackName, "--stack-policy-body", AMPLIFY_STACK_POLICY]);
+  if (!set.ok) throw new Error(`Could not protect the Amplify app in ${stackName}; not deploying: ${set.stderr}`);
+  log(`Protected the Amplify app in ${stackName}: CloudFormation will refuse to update it.`);
+}
+
 function postDeploy({ run, env, config, ci, noFrontend, log }) {
   const aws = createAws({ run, env, config, ci });
   const prefix = config.context.StackPrefix;
@@ -150,6 +179,7 @@ export async function main(argv, deps = {}) {
     }
 
     if (!isMutating(action)) throw new Error(`Unhandled action ${action}`);
+    protectAmplifyApp({ run, env, config, ci, log });
 
     const res = runCdk(["deploy", "--all", "--require-approval", "never", ...profileArgs, ...ctxArgs, ...extraCdkArgs]);
     if (res.status !== 0) return res.status ?? 1;

@@ -98,6 +98,10 @@ const mainScenario = `
     if (args[1] === "describe-vpc-endpoints") response = { VpcEndpoints: input.endpoints ?? [] };
     if (args[1] === "get-account-settings") response = input.unreserved ?? 200;
     if (args[1] === "get-function-configuration" && input.existingFunction) response = "VicAI-Api-TextGenLambdaDockerFunction";
+    if (args[1] === "set-stack-policy" && input.stackPolicyFails) return { status: 254, stdout: "", stderr: "AccessDenied" };
+    if (args[1] === "describe-stacks" && args.includes("Stacks[0].StackStatus") && input.noAmplifyStack) {
+      return { status: 254, stdout: "", stderr: "Stack with id VicAI-Amplify does not exist" };
+    }
     // AWS returns a list (or null) of outputs, never an object.
     if (args[1] === "describe-stacks") response = [];
     if (args[1] === "describe-stacks" && args.includes("VicAI-Api")) response = input.existingApi ? "synthetic-stack-id" : null;
@@ -577,6 +581,53 @@ describe("deploy preflight", () => {
       callerAccount: account, env: {}, existingApi,
     });
     expect(code).toBe(existingApi ? 0 : 1);
+  });
+});
+
+describe("Amplify app protection", () => {
+  const deploy = (extra: object = {}) => runScenario(mainScenario, {
+    argv: ["deploy", "--profile", profile, "--no-frontend"], text: baseEnvFile, callerAccount: account, env: {}, ...extra,
+  });
+  const index = (calls: { cmd: string; args: string[] }[], pred: (c: { cmd: string; args: string[] }) => boolean) =>
+    calls.findIndex(pred);
+
+  it("denies CloudFormation updates to the Amplify app before CDK deploys", () => {
+    const { code, calls, logs } = deploy();
+    expect(code).toBe(0);
+    const policyAt = index(calls, ({ args }) => args[1] === "set-stack-policy");
+    const cdkAt = index(calls, ({ cmd }) => cmd === "node");
+    expect(policyAt).toBeGreaterThan(-1);
+    expect(policyAt).toBeLessThan(cdkAt);
+    const args = calls[policyAt].args;
+    expect(args).toEqual(expect.arrayContaining(["--stack-name", "VicAI-Amplify", "--profile", profile, "--region", region]));
+    const policy = JSON.parse(args[args.indexOf("--stack-policy-body") + 1]);
+    expect(policy.Statement).toContainEqual(expect.objectContaining({
+      Effect: "Deny", Action: "Update:*", Condition: { StringEquals: { ResourceType: ["AWS::Amplify::App"] } },
+    }));
+    expect(policy.Statement).toContainEqual({ Effect: "Allow", Action: "Update:*", Principal: "*", Resource: "*" });
+    expect(logs.join("\n")).toContain("Protected the Amplify app in VicAI-Amplify");
+  });
+
+  it("lets the first deploy create the app", () => {
+    const { code, calls, logs } = deploy({ noAmplifyStack: true });
+    expect(code).toBe(0);
+    expect(calls.some(({ args }: { args: string[] }) => args[1] === "set-stack-policy")).toBe(false);
+    expect(calls.some(({ cmd }: { cmd: string }) => cmd === "node")).toBe(true);
+    expect(logs.join("\n")).toContain("does not exist yet");
+  });
+
+  it("does not deploy if the app cannot be protected", () => {
+    const { code, calls, logs } = deploy({ stackPolicyFails: true });
+    expect(code).toBe(1);
+    expect(calls.some(({ cmd }: { cmd: string }) => cmd === "node")).toBe(false);
+    expect(logs.join("\n")).toContain("Could not protect the Amplify app");
+  });
+
+  it("leaves read-only actions alone", () => {
+    const { calls } = runScenario(mainScenario, {
+      argv: ["diff", "--profile", profile], text: baseEnvFile, callerAccount: account, env: {},
+    });
+    expect(calls.some(({ args }: { args: string[] }) => args[1] === "set-stack-policy")).toBe(false);
   });
 });
 
