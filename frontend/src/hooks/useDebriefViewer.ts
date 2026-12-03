@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { instructorService } from '@/services/instructorService';
+import { instructorService, type InstructorSubmissionDetails } from '@/services/instructorService';
 import { type AIDebriefData, type UpdatedDebriefData } from '@/services/studentService';
 import { useNotification } from '@/components/notifications';
 // downloadChatPdf (and its heavy jspdf/html2canvas deps) is imported dynamically
@@ -17,6 +17,7 @@ interface UseDebriefViewerReturn {
   isGeneratingPdf: string | null;
   attemptPdfRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>;
   viewDebrief: (attemptId: string) => Promise<void>;
+  loadSubmissionDetails: (attemptId: string) => Promise<InstructorSubmissionDetails | null>;
   closeDebrief: () => void;
   downloadPdf: (attemptId: string, containerRef: HTMLDivElement) => Promise<void>;
 }
@@ -54,6 +55,22 @@ export function useDebriefViewer({ groupId }: UseDebriefViewerParams): UseDebrie
       setIsFetchingDebrief(null);
     }
   }, [groupId]);
+
+  const loadSubmissionDetails = useCallback(async (attemptId: string) => {
+    if (!groupId) return null;
+    try {
+      const data = await instructorService.fetchDebrief(attemptId, groupId);
+      if (!data) {
+        showNotification({ message: 'Submission details are not available for this session.', type: 'warning' });
+        return null;
+      }
+      return data.submissionDetails;
+    } catch (error) {
+      console.error('Failed to load submission details:', error);
+      showNotification({ message: 'Failed to load submission details. Please try again.', type: 'error' });
+      return null;
+    }
+  }, [groupId, showNotification]);
 
   const closeDebrief = useCallback(() => {
     setIsAIDebriefOpen(false);
@@ -93,6 +110,7 @@ export function useDebriefViewer({ groupId }: UseDebriefViewerParams): UseDebrie
     isGeneratingPdf,
     attemptPdfRefs,
     viewDebrief,
+    loadSubmissionDetails,
     closeDebrief,
     downloadPdf,
   };

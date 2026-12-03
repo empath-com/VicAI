@@ -1,14 +1,15 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useRef, useState, useCallback, lazy, Suspense } from 'react';
 import { useAsyncResource } from '@/hooks/useAsyncResource';
-import { ArrowLeft, BarChart3, Users, UserCog, Search, Trash2, Plus, Menu, UserPlus, FileCode, HelpCircle, AlertTriangle, Pill, ClipboardList } from 'lucide-react';
+import { ArrowLeft, BarChart3, Users, UserCog, Search, Trash2, Plus, Menu, UserPlus, FileCode, HelpCircle, AlertTriangle, Pill, ClipboardList, Eye } from 'lucide-react';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import PageContainer from '@/components/PageContainer';
 import UserAvatar from '@/components/UserAvatar';
 import { useAuth } from '@/App';
-import { mockInstructorDataService, type GlobalRubricQuestion, type QuestionBankItem, instructorService } from '@/services/instructorService';
+import { mockInstructorDataService, type GlobalRubricQuestion, type InstructorSubmissionDetails, type QuestionBankItem, instructorService } from '@/services/instructorService';
 import { mockGroupInstructors, mockOrganizations } from '@/services/adminService';
 import { studentService } from '@/services/studentService';
 import * as adminApi from '@/services/adminApiService';
@@ -22,6 +23,7 @@ import { SimulationGroupSidebar } from '@/components/simulation-group/Simulation
 import { PatientsSection } from '@/components/simulation-group/PatientsSection';
 import { StudentsSection } from '@/components/simulation-group/StudentsSection';
 import { StudentDetailsPanel } from '@/components/simulation-group/StudentDetailsPanel';
+import { SubmissionDetailsDialog } from '@/components/simulation-group/SubmissionDetailsDialog';
 import { EditPatientPanel } from '@/components/simulation-group/EditPatientPanel';
 
 // Lazy-loaded so recharts (~426 KB) only downloads when the Analytics tab opens.
@@ -110,6 +112,18 @@ function AdminSimulationGroupPage() {
   const [instructorsLoading, setInstructorsLoading] = useState(false);
   const [instructorSearchQuery, setInstructorSearchQuery] = useState('');
   const [isAddInstructorDialogOpen, setIsAddInstructorDialogOpen] = useState(false);
+  const [previewChatsDialog, setPreviewChatsDialog] = useState<{
+    open: boolean;
+    instructorName: string;
+    chats: adminApi.InstructorPreviewChat[];
+    loading: boolean;
+  }>({ open: false, instructorName: '', chats: [], loading: false });
+  const [previewTechnicalDetails, setPreviewTechnicalDetails] = useState<{
+    open: boolean;
+    chat: adminApi.InstructorPreviewChat | null;
+    details: InstructorSubmissionDetails | null;
+  }>({ open: false, chat: null, details: null });
+  const [previewTechnicalDetailsLoadingId, setPreviewTechnicalDetailsLoadingId] = useState<string | null>(null);
 
   // Admin-specific state: organization
   const loadOrganization = useCallback(async () => {
@@ -430,6 +444,33 @@ function AdminSimulationGroupPage() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to add instructor.';
       showNotification({ message, type: 'error' });
+    }
+  };
+  const handleViewPreviewChats = async (instructor: adminApi.AdminInstructor) => {
+    if (!groupId) return;
+    setPreviewChatsDialog({
+      open: true,
+      instructorName: `${instructor.first_name} ${instructor.last_name}`.trim(),
+      chats: [],
+      loading: true,
+    });
+    try {
+      const chats = await adminApi.getInstructorPreviewChats(groupId, instructor.user_id);
+      setPreviewChatsDialog(prev => ({ ...prev, chats, loading: false }));
+    } catch (err) {
+      console.error('Failed to load instructor preview chats:', err);
+      setPreviewChatsDialog(prev => ({ ...prev, loading: false }));
+      showNotification({ message: 'Failed to load instructor preview chats.', type: 'error' });
+    }
+  };
+  const handleViewPreviewChatTechnicalDetails = async (chat: adminApi.InstructorPreviewChat) => {
+    if (!groupId || !chat.hasDebrief) return;
+    setPreviewTechnicalDetailsLoadingId(chat.chatId);
+    try {
+      const details = await debriefViewer.loadSubmissionDetails(chat.chatId);
+      if (details) setPreviewTechnicalDetails({ open: true, chat, details });
+    } finally {
+      setPreviewTechnicalDetailsLoadingId(null);
     }
   };
   const [removeInstructorConfirm, setRemoveInstructorConfirm] = useState<{ open: boolean; email: string; displayName: string }>({
@@ -967,17 +1008,27 @@ function AdminSimulationGroupPage() {
                 </Button>
               </div>
               <div className="border rounded-lg overflow-hidden" style={{ borderColor: UI_COLORS.border.default }}>
-                <div className="grid grid-cols-[2fr_3fr_auto] gap-4 px-6 py-4" style={{ backgroundColor: UI_COLORS.background.tableHeader }}>
-                  {['Instructor Name', 'Email Address', 'Actions'].map(h => <div key={h} className="text-sm font-medium" style={{ color: UI_COLORS.text.body }}>{h}</div>)}
+                <div className="grid grid-cols-[2fr_3fr_140px_auto] gap-4 px-6 py-4" style={{ backgroundColor: UI_COLORS.background.tableHeader }}>
+                  {['Instructor Name', 'Email Address', 'Preview Chats', 'Actions'].map(h => <div key={h} className="text-sm font-medium" style={{ color: UI_COLORS.text.body }}>{h}</div>)}
                 </div>
                 {instructorsLoading ? (
                   <div className="px-6 py-8 text-center"><LoadingIndicator size="sm" message="Loading instructors..." /></div>
                 ) : filteredInstructors.length === 0 ? (
                   <div className="px-6 py-8 text-center" style={{ color: UI_COLORS.text.muted }}>{instructorSearchQuery ? 'No instructors match your search.' : 'No instructors assigned to this group yet.'}</div>
                 ) : filteredInstructors.map(instructor => (
-                  <div key={instructor.user_email} className="grid grid-cols-[2fr_3fr_auto] gap-4 px-6 py-4 border-t items-center" style={{ borderColor: UI_COLORS.border.default }}>
+                  <div key={instructor.user_email} className="grid grid-cols-[2fr_3fr_140px_auto] gap-4 px-6 py-4 border-t items-center" style={{ borderColor: UI_COLORS.border.default }}>
                     <div className="text-base" style={{ color: UI_COLORS.text.heading }}>{instructor.first_name} {instructor.last_name}</div>
                     <div className="text-base" style={{ color: UI_COLORS.text.heading }}>{instructor.user_email}</div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleViewPreviewChats(instructor)}
+                      disabled={(instructor.preview_chat_count || 0) === 0}
+                      className="gap-2"
+                    >
+                      <Eye className="w-4 h-4" />
+                      {(instructor.preview_chat_count || 0)} chat{(instructor.preview_chat_count || 0) === 1 ? '' : 's'}
+                    </Button>
                     <div>
                       <button onClick={() => handleRemoveInstructor(instructor.user_email)} className="p-2 rounded-md hover:bg-gray-100 transition-colors" style={{ border: 'none', cursor: 'pointer', backgroundColor: 'transparent' }} aria-label="Remove instructor from group" title="Remove from group">
                         <Trash2 className="w-5 h-5" style={{ color: UI_COLORS.status.error }} />
@@ -1201,7 +1252,7 @@ function AdminSimulationGroupPage() {
           )}
 
           {activeSection === 'editPatient' && <EditPatientPanel patientEditor={patientEditor} profilePictures={profilePictures} onBack={handleBackFromEditPatient} labels={labels} groupId={groupId || ''} globalRubricQuestions={globalRubricQuestions} onSavePatient={handleSavePatientChanges} onSaveCaseQuestion={(pid, q) => instructorService.updateCaseSpecificQuestion(pid, q)} onDeleteCaseQuestion={(gid, pid, qid, groupQuestionId) => instructorService.deleteCaseSpecificQuestion(gid, pid, qid, groupQuestionId)} onCreatePatientDTP={handleCreatePatientDTP} onUpdatePatientDTP={handleUpdatePatientDTP} onDeletePatientDTP={handleDeletePatientDTP} patientDTPs={patientDTPs} groupDTPs={groupDTPs} onLoadPatientDTPs={handleLoadPatientDTPs} onCreatePatientRecommendation={handleCreatePatientRecommendation} onUpdatePatientRecommendation={handleUpdatePatientRecommendation} onDeletePatientRecommendation={handleDeletePatientRecommendation} patientRecommendations={patientRecommendations} groupRecommendations={groupRecommendations} onLoadPatientRecommendations={handleLoadPatientRecommendations} />}
-          {activeSection === 'viewStudent' && studentViewer.selectedStudentId && <StudentDetailsPanel studentDetails={studentViewer.studentDetails} studentDetailsLoading={studentViewer.studentDetailsLoading} studentPatientData={studentViewer.studentPatientData} expandedAttemptId={studentViewer.expandedAttemptId} onExpandAttempt={studentViewer.setExpandedAttemptId} selectedPatientFilter={studentViewer.selectedPatientFilter} onPatientFilterChange={studentViewer.setSelectedPatientFilter} onViewDebrief={debriefViewer.viewDebrief} isFetchingDebrief={debriefViewer.isFetchingDebrief} onDownloadPdf={async (attemptId) => { const el = debriefViewer.attemptPdfRefs.current[String(attemptId)]; if (el) await debriefViewer.downloadPdf(attemptId, el); }} isGeneratingPdf={debriefViewer.isGeneratingPdf} onBack={handleBackFromViewStudent} attemptPdfRefs={debriefViewer.attemptPdfRefs} labels={labels} />}
+          {activeSection === 'viewStudent' && studentViewer.selectedStudentId && <StudentDetailsPanel studentDetails={studentViewer.studentDetails} studentDetailsLoading={studentViewer.studentDetailsLoading} studentPatientData={studentViewer.studentPatientData} expandedAttemptId={studentViewer.expandedAttemptId} onExpandAttempt={studentViewer.setExpandedAttemptId} selectedPatientFilter={studentViewer.selectedPatientFilter} onPatientFilterChange={studentViewer.setSelectedPatientFilter} onViewDebrief={debriefViewer.viewDebrief} onLoadSubmissionDetails={debriefViewer.loadSubmissionDetails} isFetchingDebrief={debriefViewer.isFetchingDebrief} onDownloadPdf={async (attemptId) => { const el = debriefViewer.attemptPdfRefs.current[String(attemptId)]; if (el) await debriefViewer.downloadPdf(attemptId, el); }} isGeneratingPdf={debriefViewer.isGeneratingPdf} onBack={handleBackFromViewStudent} attemptPdfRefs={debriefViewer.attemptPdfRefs} labels={labels} />}
         </main>
       </div>
 
@@ -1224,6 +1275,134 @@ function AdminSimulationGroupPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Instructor Preview Chats Dialog */}
+      <Dialog
+        open={previewChatsDialog.open}
+        onOpenChange={(open) => setPreviewChatsDialog(prev => ({ ...prev, open }))}
+      >
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle style={{ color: UI_COLORS.text.heading }}>
+              Preview Chats — {previewChatsDialog.instructorName}
+            </DialogTitle>
+            <DialogDescription style={{ color: UI_COLORS.text.body }}>
+              Student-view sessions created by this instructor. These chats are excluded from student analytics.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+            {previewChatsDialog.loading ? (
+              <div className="py-8"><LoadingIndicator message="Loading preview chats..." /></div>
+            ) : previewChatsDialog.chats.length === 0 ? (
+              <p className="text-sm py-6 text-center" style={{ color: UI_COLORS.text.muted }}>
+                No preview chats found.
+              </p>
+            ) : (
+              <Accordion type="multiple" className="space-y-3">
+                {previewChatsDialog.chats.map((chat) => (
+                  <AccordionItem
+                    key={chat.chatId}
+                    value={chat.chatId}
+                    className="border rounded-lg overflow-hidden"
+                    style={{ borderColor: UI_COLORS.border.default }}
+                  >
+                    <div className="flex w-full items-stretch">
+                      <div className="min-w-0 flex-1">
+                        <AccordionTrigger
+                          className="w-full px-4 py-3 hover:no-underline"
+                          style={{ backgroundColor: UI_COLORS.background.tableHeader, color: UI_COLORS.text.heading }}
+                        >
+                          <div className="flex items-center justify-between gap-4 text-left">
+                            <div>
+                              <p className="text-sm font-semibold">
+                                {chat.personaName}
+                              </p>
+                              <p className="text-xs" style={{ color: UI_COLORS.text.muted }}>
+                                {chat.startedAt ? new Date(chat.startedAt).toLocaleString() : 'Start time unavailable'}
+                              </p>
+                            </div>
+                            <span className="text-xs px-2 py-1 rounded-full" style={{ backgroundColor: '#EEF2FF', color: '#3730A3' }}>
+                              {chat.status}
+                            </span>
+                          </div>
+                        </AccordionTrigger>
+                      </div>
+                      {chat.hasDebrief && (
+                        <div className="flex shrink-0 items-center px-3" style={{ backgroundColor: UI_COLORS.background.tableHeader }}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleViewPreviewChatTechnicalDetails(chat)}
+                            disabled={!!previewTechnicalDetailsLoadingId}
+                          >
+                            {previewTechnicalDetailsLoadingId === chat.chatId ? (
+                              <span className="flex items-center gap-2">
+                                <LoadingIndicator size="sm" />
+                                Loading...
+                              </span>
+                            ) : (
+                              'Technical Details'
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                    <AccordionContent className="px-4 pb-4" style={{ backgroundColor: UI_COLORS.background.white }}>
+                      <div className="max-h-72 overflow-y-auto space-y-3">
+                        {chat.messages.length === 0 ? (
+                          <p className="text-sm italic" style={{ color: UI_COLORS.text.muted }}>No messages saved.</p>
+                        ) : chat.messages
+                          .filter((message) =>
+                            !(typeof message.messageContent === 'string' &&
+                              message.messageContent.trim().startsWith('Begin the conversation as the patient:'))
+                          )
+                          .map((message) => (
+                            <div
+                              key={message.messageId}
+                              className={`flex ${message.senderType === 'student' ? 'justify-end' : 'justify-start'}`}
+                            >
+                              <div
+                                className="max-w-[80%] rounded-lg px-3 py-2"
+                                style={{
+                                  backgroundColor: message.senderType === 'student' ? '#EEF2FF' : '#F3F4F6',
+                                  color: UI_COLORS.text.heading,
+                                }}
+                              >
+                                <p className="text-xs font-semibold mb-1">
+                                  {message.senderType === 'student' ? 'Instructor (Student View)' : `${chat.personaName} (Patient)`}
+                                </p>
+                                <p className="text-sm whitespace-pre-wrap">{message.messageContent}</p>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+                ))}
+              </Accordion>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreviewChatsDialog(prev => ({ ...prev, open: false }))}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <SubmissionDetailsDialog
+        open={previewTechnicalDetails.open}
+        onOpenChange={(open) => setPreviewTechnicalDetails((prev) => ({ ...prev, open }))}
+        details={previewTechnicalDetails.details}
+        dtpSubmissions={previewTechnicalDetails.chat?.dtpSubmission ?? null}
+        recommendationSubmissions={previewTechnicalDetails.chat?.recommendationSubmission ?? null}
+        patientName={previewTechnicalDetails.chat?.personaName || 'Patient'}
+        sessionName={
+          previewTechnicalDetails.chat?.startedAt
+            ? new Date(previewTechnicalDetails.chat.startedAt).toLocaleString()
+            : previewTechnicalDetails.chat?.chatName || 'Instructor preview'
+        }
+      />
 
       {/* Delete Patient Confirmation Dialog */}
       <Dialog open={deletePatientConfirm.open} onOpenChange={(open) => setDeletePatientConfirm(prev => ({ ...prev, open }))}>

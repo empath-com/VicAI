@@ -5,7 +5,7 @@ const { createReplay } = require("./replay");
 const roles = [
   { role: "student", file: "lib/studentFunction.js", count: 27 },
   { role: "instructor", file: "lib/instructorFunction.js", count: 68 },
-  { role: "admin", file: "adminFunction/adminFunction.js", count: 48 },
+  { role: "admin", file: "adminFunction/adminFunction.js", count: 49 },
 ];
 const packages = {
   "cognito-identity-provider": ["CognitoIdentityProviderClient", "AdminGetUserCommand"],

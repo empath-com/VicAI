@@ -5153,6 +5153,111 @@ paths:
         passthroughBehavior: "when_no_match"
         httpMethod: "POST"
         type: "aws_proxy"
+  /admin/instructorPreviewChats:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Get preview chats for an instructor in a simulation group
+      operationId: admin_instructor_preview_chats_GET
+      parameters:
+        - name: simulation_group_id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: ID of the simulation group
+        - name: instructor_id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: UUID of the instructor
+      responses:
+        "200":
+          description: Instructor preview chats with their messages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    chatId:
+                      type: string
+                    chatName:
+                      type: string
+                      nullable: true
+                    startedAt:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    lastAccessed:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    endedAt:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    status:
+                      type: string
+                    notes:
+                      type: string
+                      nullable: true
+                    personaId:
+                      type: string
+                    personaName:
+                      type: string
+                    hasDebrief:
+                      type: boolean
+                    dtpSubmission:
+                      type: array
+                      nullable: true
+                      items:
+                        type: string
+                    recommendationSubmission:
+                      type: array
+                      nullable: true
+                      items:
+                        type: object
+                        properties:
+                          recommendation:
+                            type: string
+                          rationale:
+                            type: string
+                    messages:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          messageId:
+                            type: string
+                          senderType:
+                            type: string
+                            enum:
+                              - student
+                              - ai
+                              - system
+                          messageContent:
+                            type: string
+                            nullable: true
+                          sentAt:
+                            type: string
+                            format: date-time
+                            nullable: true
+        "400":
+          description: Bad Request
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
   /admin/instructorGroups:
     <<: *commonOptions
     get:

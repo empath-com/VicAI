@@ -145,6 +145,36 @@ export interface RecommendationAnalytics {
   studentsMatched: number;              // Number of distinct students who matched
 }
 
+export interface SubmissionQuestionMatch {
+  studentText: string;
+  similarityScore: number | null;
+  confidenceTier?: string;
+}
+
+export interface SubmissionQuestionDetail {
+  questionId: string;
+  questionText: string;
+  addressed: boolean;
+  studentMatches: SubmissionQuestionMatch[];
+}
+
+export interface SubmissionItemDetail {
+  status: 'matched' | 'missed' | 'additional' | 'unscored';
+  studentText: string;
+  studentRationale?: string;
+  instructorText: string;
+  instructorItemId?: string;
+  similarityScore: number | null;
+  rationaleRating?: string;
+  rationaleExplanation?: string;
+}
+
+export interface InstructorSubmissionDetails {
+  keyQuestions: SubmissionQuestionDetail[];
+  dtps: SubmissionItemDetail[];
+  recommendations: SubmissionItemDetail[];
+}
+
 // For Patient Specific Student Progress Status - how many students have not started vs. in progress vs. reached debrief.
 export interface StudentProgressStatus {
   status: 'Not Started' | 'In Progress' | 'Debrief Reached';
@@ -437,7 +467,7 @@ export interface InstructorDataService {
   assignQuestionToGroup: (simulationGroupId: string, questionIds: string | string[], personaId?: string, options?: { weight_override?: number; max_score_override?: number; order?: number }) => Promise<any>;
   unassignQuestion: (groupQuestionId: string) => Promise<any>;
   updateQuestionAssignment: (groupQuestionId: string, updates: any) => Promise<any>;
-  fetchDebrief: (sessionId: string, simulationGroupId: string) => Promise<{ legacy: AIDebriefData; updated: UpdatedDebriefData } | null>;
+  fetchDebrief: (sessionId: string, simulationGroupId: string) => Promise<{ legacy: AIDebriefData; updated: UpdatedDebriefData; submissionDetails: InstructorSubmissionDetails } | null>;
   getStudentProgress: (simulationGroupId: string, personaId: string, startDate?: string, endDate?: string) => Promise<StudentProgressData[]>;
   getCompletedSessions: (simulationGroupId: string) => Promise<CompletedSession[]>;
   runTestDebrief: (params: { simulationGroupId: string; sessionId: string; personaId: string; debriefPrompt: string }) => Promise<AIDebriefData>;
@@ -2064,7 +2094,108 @@ async function updateQuestionAssignment(groupQuestionId: string, updates: any): 
 /**
  * Fetch AI debrief for a concluded session via GET /instructor/get_debrief.
  */
-async function fetchInstructorDebrief(sessionId: string, simulationGroupId: string): Promise<{ legacy: AIDebriefData; updated: UpdatedDebriefData } | null> {
+function parseInstructorSubmissionDetails(debrief: Record<string, unknown>): InstructorSubmissionDetails {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const records = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value) ? value.filter(isRecord) : [];
+  const arrayItems = (value: unknown): unknown[] =>
+    Array.isArray(value) ? value : [];
+  const toSimilarityScore = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const questions = new Map<string, SubmissionQuestionDetail>();
+
+  const addQuestion = (rawQuestion: unknown, index: number, addressed: boolean) => {
+    const question = isRecord(rawQuestion) ? rawQuestion : null;
+    const questionId = typeof question?.question_id === 'string' ? question.question_id : '';
+    const questionText = typeof rawQuestion === 'string'
+      ? rawQuestion
+      : typeof question?.question_text === 'string' ? question.question_text : '';
+    const key = questionId || questionText || `${addressed ? 'addressed' : 'missed'}-${index}`;
+    const existing = questions.get(key);
+    if (existing) {
+      existing.addressed ||= addressed;
+      return existing;
+    }
+
+    const detail: SubmissionQuestionDetail = {
+      questionId,
+      questionText,
+      addressed,
+      studentMatches: [],
+    };
+    questions.set(key, detail);
+    return detail;
+  };
+
+  arrayItems(debrief.questions_addressed).forEach((question, index) => {
+    const detail = addQuestion(question, index, true);
+    const matchedMessages = isRecord(question) ? records(question.matched_messages) : [];
+    for (const match of matchedMessages) {
+      detail.studentMatches.push({
+        studentText: typeof match.message_content === 'string' ? match.message_content : '',
+        similarityScore: toSimilarityScore(match.similarity_score),
+        confidenceTier: typeof match.confidence_tier === 'string' ? match.confidence_tier : undefined,
+      });
+    }
+  });
+
+  arrayItems(debrief.questions_missed).forEach((question, index) => {
+    addQuestion(question, index, false);
+  });
+
+  for (const rewrite of records(debrief.suggested_rewrites)) {
+    const questionId = typeof rewrite.matched_question_id === 'string' ? rewrite.matched_question_id : '';
+    const detail = questions.get(questionId);
+    if (!detail || typeof rewrite.original_message !== 'string') continue;
+    detail.studentMatches.push({
+      studentText: rewrite.original_message,
+      similarityScore: toSimilarityScore(rewrite.similarity_score),
+    });
+  }
+
+  const mapComparison = (value: unknown): SubmissionItemDetail[] => {
+    if (!isRecord(value)) return [];
+    const items: SubmissionItemDetail[] = [];
+    for (const item of records(value.matched)) {
+      items.push({
+        status: 'matched',
+        studentText: typeof item.student_text === 'string' ? item.student_text : '',
+        instructorText: typeof item.instructor_text === 'string' ? item.instructor_text : '',
+        instructorItemId: typeof item.instructor_id === 'string' ? item.instructor_id : undefined,
+        similarityScore: toSimilarityScore(item.score),
+        rationaleRating: typeof item.rationale_rating === 'string' ? item.rationale_rating : undefined,
+        rationaleExplanation: typeof item.rationale_explanation === 'string' ? item.rationale_explanation : undefined,
+      });
+    }
+    for (const item of records(value.missed)) {
+      items.push({
+        status: 'missed',
+        studentText: '',
+        instructorText: typeof item.instructor_text === 'string' ? item.instructor_text : '',
+        instructorItemId: typeof item.instructor_id === 'string' ? item.instructor_id : undefined,
+        similarityScore: null,
+      });
+    }
+    for (const item of records(value.additional)) {
+      items.push({
+        status: 'additional',
+        studentText: typeof item.student_text === 'string' ? item.student_text : '',
+        instructorText: '',
+        similarityScore: null,
+      });
+    }
+    return items;
+  };
+
+  return {
+    keyQuestions: Array.from(questions.values()),
+    dtps: mapComparison(debrief.dtp_comparison),
+    recommendations: mapComparison(debrief.recommendations_comparison),
+  };
+}
+
+async function fetchInstructorDebrief(sessionId: string, simulationGroupId: string): Promise<{ legacy: AIDebriefData; updated: UpdatedDebriefData; submissionDetails: InstructorSubmissionDetails } | null> {
   try {
     const data = await apiClient.request<{ generated_text?: any; status?: string; error?: string }>(
       `instructor/get_debrief?session_id=${encodeURIComponent(sessionId)}&simulation_group_id=${encodeURIComponent(simulationGroupId)}`
@@ -2190,7 +2321,11 @@ async function fetchInstructorDebrief(sessionId: string, simulationGroupId: stri
       };
     }
 
-    return { legacy, updated: { chunk1, chunk2, dtpSubmission: null, recommendationSubmission: null, evaluationIntegrity: legacy.evaluationIntegrity } };
+    return {
+      legacy,
+      updated: { chunk1, chunk2, dtpSubmission: null, recommendationSubmission: null, evaluationIntegrity: legacy.evaluationIntegrity },
+      submissionDetails: parseInstructorSubmissionDetails(debrief),
+    };
   } catch (error) {
     console.error('[fetchInstructorDebrief] failed', { sessionId, error });
     return null;

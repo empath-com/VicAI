@@ -4138,7 +4138,7 @@ curl -X DELETE "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/de
 
 ### Get Group Instructors
 
-Get all instructors assigned to a group.
+Get all instructors assigned to a group, with the number of chats for each instructor's `instructor` and `preview` enrollments in that group. `preview_chat_count` is `0` when the instructor has no such chats.
 
 **Endpoint:** `GET /admin/groupInstructors`
 
@@ -4151,9 +4151,11 @@ Get all instructors assigned to a group.
 ```json
 [
   {
+    "user_id": "uuid",
     "user_email": "instructor@example.com",
     "first_name": "John",
-    "last_name": "Smith"
+    "last_name": "Smith",
+    "preview_chat_count": 2
   }
 ]
 ```
@@ -4164,6 +4166,54 @@ Get all instructors assigned to a group.
 curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/groupInstructors?simulation_group_id=uuid" \
   -H "Authorization: eyJraWQiOiJ..."
 ```
+
+---
+
+### Get Instructor Preview Chats
+
+Get an instructor's Student View chats for a simulation group. The route requires admin access but does not check organization membership.
+
+**Endpoint:** `GET /admin/instructorPreviewChats`
+
+**Query Parameters:**
+
+- `simulation_group_id` (string, required): ID of the group
+- `instructor_id` (UUID, required): User ID returned by `GET /admin/groupInstructors`
+
+**Response (`200`):** An array of chats from `instructor` and `preview` enrollments, newest start time first (null start times last, ties ordered by chat ID). Messages are ordered by send time ascending. Each submission is returned as an array if stored as an array, otherwise as `null`. `hasDebrief` is true if the chat has a debrief with non-null generated text. No matching chats returns `[]`.
+
+```json
+[
+  {
+    "chatId": "uuid",
+    "chatName": "Student View rehearsal",
+    "startedAt": "2026-03-16T15:00:00.000Z",
+    "lastAccessed": "2026-03-16T15:01:00.000Z",
+    "endedAt": null,
+    "status": "active",
+    "notes": null,
+    "personaId": "uuid",
+    "personaName": "Taylor Morgan",
+    "hasDebrief": false,
+    "dtpSubmission": null,
+    "recommendationSubmission": null,
+    "messages": [
+      {
+        "messageId": "uuid",
+        "senderType": "user",
+        "messageContent": "Hello.",
+        "sentAt": "2026-03-16T15:00:30.000Z"
+      }
+    ]
+  }
+]
+```
+
+**Errors:**
+
+- `400`: `{"error":"simulation_group_id and instructor_id are required"}`
+- `403`: Caller does not have admin access.
+- `500`: `{"error":"Failed to fetch preview chats"}` on a database query failure.
 
 ---
 

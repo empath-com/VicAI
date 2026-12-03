@@ -18,7 +18,7 @@ const learner = {
   first_name: "Alex",
   last_name: "Rivera",
 };
-const { user_email: instructor_email, first_name, last_name } = instructor;
+const { user_email: instructor_email } = instructor;
 const target = { email: instructor_email };
 const created_at = "2026-03-16T15:00:00.000Z";
 const previous = "2026-03-09T15:00:00.000Z";
@@ -94,6 +94,21 @@ const activity = {
   patient_name: "Taylor Morgan",
   submitted_at: created_at,
 };
+const previewQuery = { simulation_group_id, instructor_id: instructor.user_id };
+const previewChat = {
+  chat_id: activity.chat_id,
+  chat_name: "Student View rehearsal",
+  started_at: created_at,
+  last_accessed: created_at,
+  ended_at: created_at,
+  status: "completed",
+  notes: "Check the medication history.",
+  dtp_submission: [{ text: "Possible duplication" }],
+  recommendation_submission: [{ text: "Reconcile the medication list" }],
+  has_debrief: true,
+  persona_id: activity.persona_id,
+  persona_name: activity.patient_name,
+};
 const systemPrompt = "Respond in character and use only the assigned patient history.";
 const oldSystemPrompt = "Answer as the patient described in the scenario.";
 const empathyPrompt = "Give specific feedback about how the learner acknowledged concerns. {patient_context} {user_text}";
@@ -149,8 +164,32 @@ const happyPaths = [
   },
   {
     route: "GET /admin/groupInstructors",
+    name: "returns instructor IDs and preview counts including zero",
     query: { simulation_group_id },
-    sql: [[{ user_email: instructor_email, first_name, last_name }]],
+    sql: [[{ ...instructor, preview_chat_count: 2 }, { ...learner, preview_chat_count: 0 }]],
+  },
+  {
+    route: "GET /admin/instructorPreviewChats",
+    name: "returns two chats with messages and array-or-null submissions",
+    query: previewQuery,
+    sql: [
+      [previewChat, {
+        ...previewChat,
+        chat_id: "00000000-0000-4000-8000-000000000405",
+        chat_name: "Earlier rehearsal",
+        started_at: previous,
+        ended_at: null,
+        notes: null,
+        dtp_submission: null,
+        recommendation_submission: { unexpected: true },
+        has_debrief: false,
+      }],
+      [
+        { message_id: "1", sender_type: "user", message_content: "What do you take?", sent_at: created_at },
+        { message_id: "2", sender_type: "assistant", message_content: "Only my usual tablets.", sent_at: "2026-03-16T15:00:01.000Z" },
+      ],
+      [{ message_id: "3", sender_type: "user", message_content: "Hello.", sent_at: previous }],
+    ],
   },
   {
     route: "GET /admin/instructorGroups",
@@ -504,6 +543,11 @@ const missingParams = [
   }),
   missing("POST /admin/create_simulation_group", "missing group body", { rawBody: true }),
   missing("GET /admin/groupInstructors", "missing simulation group ID"),
+  missing("GET /admin/instructorPreviewChats", "missing both query parameters"),
+  missing("GET /admin/instructorPreviewChats", "missing instructor ID", { query: { simulation_group_id } }),
+  missing("GET /admin/instructorPreviewChats", "missing simulation group ID", {
+    query: { instructor_id: instructor.user_id },
+  }),
   missing("GET /admin/instructorGroups", "missing instructor ID and email", { query: {} }),
   missing("POST /admin/updateGroupAccess", "missing access flag", { query: { simulation_group_id } }),
   missing("POST /admin/regenerate_access_code", "missing simulation group ID"),
@@ -573,6 +617,10 @@ const secondaryPaths = [
     sql: [[{ ...groupFields, simulation_group_id, organization_id: null, group_student_access: false }]],
   }),
   noRows("GET /admin/groupInstructors", "group has no instructors"),
+  secondary("GET /admin/instructorPreviewChats", "preview chat query fails", 500, {
+    query: previewQuery,
+    sql: [{ reject: "Unable to fetch preview chats" }],
+  }),
   secondary("GET /admin/instructorGroups", "look up groups by instructor ID instead of email", 200, {
     query: { instructor_id: instructor.user_id },
     sql: [[{ simulation_group_id, ...groupFields }]],
