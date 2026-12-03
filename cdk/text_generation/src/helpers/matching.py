@@ -9,7 +9,7 @@ import time
 import boto3
 from boto3.dynamodb.types import Binary
 
-from helpers.clients import _get_db_connection, get_bedrock_llm, logger
+from helpers.clients import _get_db_connection, logger
 from helpers.degraded import DegradedTracker
 
 
@@ -608,8 +608,8 @@ def compute_cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-def decompose_message_intents(message_content: str, bedrock_llm_id: str) -> list[str]:
-    """Use the same LLM used for text generation to decompose a student
+def decompose_message_intents(message_content: str, matching_llm) -> list[str]:
+    """Use the matching model to decompose a student
     message into individual clinical intents/questions.
 
     If the message is short or contains a single intent, returns it as-is
@@ -624,8 +624,6 @@ def decompose_message_intents(message_content: str, bedrock_llm_id: str) -> list
         return [message_content]
 
     try:
-        llm = get_bedrock_llm(bedrock_llm_id=bedrock_llm_id, streaming=False)
-
         from langchain_core.messages import HumanMessage
 
         prompt = f"""Analyze this student message from a clinical simulation and decompose it into separate clinical intents or questions. Each intent should be a self-contained statement or question that addresses a single clinical topic.
@@ -641,7 +639,7 @@ Student message: "{message_content}"
 
 JSON array:"""
 
-        resp = llm.invoke([HumanMessage(content=prompt)])
+        resp = matching_llm.invoke([HumanMessage(content=prompt)])
         text = resp.content if hasattr(resp, 'content') else str(resp)
         text = text.strip()
 
@@ -679,7 +677,7 @@ def match_message_to_questions(
     message_id: str,
     embeddings_model,
     table_name: str,
-    bedrock_llm_id: str = "",
+    matching_llm,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
 ) -> list[dict]:
     """
@@ -712,7 +710,7 @@ def match_message_to_questions(
         return matches
 
     # 2. Decompose message into individual intents
-    intents = decompose_message_intents(message_content, bedrock_llm_id)
+    intents = decompose_message_intents(message_content, matching_llm)
     logger.info(f"🧩 Matching {len(intents)} intent(s) against {len(cached_questions)} cached questions")
 
     # 3. Embed all intents in a single batch call for efficiency
@@ -794,7 +792,7 @@ def run_matching_async(
     message_id: str,
     embeddings_model,
     table_name: str,
-    bedrock_llm_id: str = "",
+    matching_llm,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
 ) -> None:
     """Run match_message_to_questions in a background daemon thread.
@@ -813,7 +811,7 @@ def run_matching_async(
                 message_id=message_id,
                 embeddings_model=embeddings_model,
                 table_name=table_name,
-                bedrock_llm_id=bedrock_llm_id,
+                matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
             )
         except Exception:

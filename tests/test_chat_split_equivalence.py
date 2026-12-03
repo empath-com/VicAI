@@ -20,6 +20,12 @@ _MODULES = (
     "chat", "clients", "conversation", "debrief", "degraded",
     "guardrails", "matching", "streaming", "submissions",
 )
+_ROUTED_DECLARATIONS = {
+    "get_bedrock_llm",  # Removed in favor of the registry.
+    "decompose_message_intents", "match_message_to_questions", "run_matching_async",
+    "get_response", "generate_streaming_response",  # Receive matching independently of chat.
+    "generate_debrief", "generate_test_debrief",  # Receive the resolved models, prompt and run tracker.
+}
 
 
 def _top_level(path):
@@ -41,14 +47,14 @@ def _declarations(nodes):
 
 def test_original_declarations_moved_exactly_once():
     frozen = _top_level(Path(chat_pre_split.__file__))
-    # The only moved-body change: never follow redirects on a credentialed callback.
+    # Preserve the existing callback hardening.
     publish = next(node for node in frozen if isinstance(node, ast.FunctionDef) and node.name == "publish_to_appsync")
     callback = next(
         node for node in ast.walk(publish) if isinstance(node, ast.Call)
         and any(kw.arg == "timeout" for kw in node.keywords)
     )
     callback.keywords.append(ast.keyword(arg="allow_redirects", value=ast.Constant(False)))
-    original = _declarations(frozen)
+    original = _declarations(n for n in frozen if getattr(n, "name", None) not in _ROUTED_DECLARATIONS)
     split = Counter()
     for module in _MODULES:
         nodes = _top_level(_HELPERS / f"{module}.py")
@@ -59,12 +65,12 @@ def test_original_declarations_moved_exactly_once():
                     isinstance(node, ast.FunctionDef) and node.name == "format_streaming_response"
                 )
             ]
-        split.update(_declarations(nodes))
+        split.update(_declarations(n for n in nodes if getattr(n, "name", None) not in _ROUTED_DECLARATIONS))
     assert split == original
 
 
 def test_both_chat_imports_preserve_the_public_api():
-    public = {name for name in dir(chat_pre_split) if not name.startswith("_")}
+    public = {name for name in dir(chat_pre_split) if not name.startswith("_")} - {"get_bedrock_llm"}
     bare = import_module("chat")
     packaged = import_module("helpers.chat")
     for shim in (bare, packaged):
@@ -148,7 +154,7 @@ initial_path = sys.path[:]
 runpy.run_path(sys.argv[1])
 sys.path[:] = [os.getcwd(), *initial_path, sys.argv[2]]
 for key in (
-    "SM_DB_CREDENTIALS", "REGION", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM",
+    "SM_DB_CREDENTIALS", "REGION", "RDS_PROXY_ENDPOINT",
     "EMBEDDING_MODEL_PARAM", "TABLE_NAME_PARAM",
 ):
     os.environ[key] = "test"

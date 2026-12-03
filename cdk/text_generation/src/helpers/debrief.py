@@ -1347,9 +1347,12 @@ def generate_debrief(
     simulation_group_id: str,
     persona_id: str,
     llm: ChatBedrock,
+    debrief_prompt: str,
+    matching_llm: ChatBedrock | None = None,
     embeddings_model=None,
     ddb_table_name: str = None,
     patient_mode: str = "interview_practice",
+    tracker: DegradedTracker | None = None,
 ) -> dict:
     """
     Orchestrates the full debrief generation flow:
@@ -1374,7 +1377,7 @@ def generate_debrief(
     logger.info(f"📋 DEBRIEF GENERATION STARTED for session={session_id}")
 
     # Initialize degradation tracker — accumulates any errors that may affect score accuracy
-    tracker = DegradedTracker()
+    tracker = tracker if tracker is not None else DegradedTracker()
 
     # TODO(refactor): Extract context gathering (transcript, recommendation, key questions, student_id) into a helper function
     # TODO(refactor): Extract _extract_json and _invoke_llm_json into module-level helper functions (duplicated in generate_test_debrief)
@@ -1400,9 +1403,6 @@ def generate_debrief(
 
     # Retrieve answer key text from S3 (empty string if none found)
     answer_key_text = retrieve_answer_key_text(simulation_group_id, persona_id)
-
-    # Fetch the debrief prompt from the DB (no fallback to hardcoded constant)
-    debrief_prompt = fetch_debrief_prompt(simulation_group_id)
 
     # 2. Check for tagged messages and decide which prompt path to use
     tagged_messages = fetch_tagged_messages(session_id, tracker=tracker)
@@ -1443,6 +1443,7 @@ def generate_debrief(
             except Exception as e:
                 logger.error(f"LLM call failed: {e}")
                 break
+        tracker.record("generate_debrief_llm", "structured_output_unavailable")
         return {}
 
     if tagged_messages:
@@ -1715,7 +1716,7 @@ def generate_debrief(
                     rec_comparison["matched"],
                     submissions["rec_entries"],
                     cached_recs,
-                    llm,
+                    matching_llm,
                     tracker=tracker,
                 )
 
@@ -1896,7 +1897,7 @@ The following is the instructor's answer key for this simulation case. Compare t
                 logger.error(f"Failed to parse debrief JSON (attempt {attempt}): {e}\nRaw: {raw_output[:500]}")
             except Exception as e:
                 logger.error(f"Debrief LLM call failed (attempt {attempt}): {e}")
-                return {"error": f"LLM call failed: {str(e)}"}
+                return {"error": "Debrief model call failed"}
 
         if debrief_data is None:
             logger.error("All debrief LLM attempts failed to produce valid JSON — using fallback")
@@ -2100,15 +2101,16 @@ def generate_test_debrief(
     debrief_prompt: str,
     embeddings_model=None,
     ddb_table_name: str = None,
+    tracker: DegradedTracker | None = None,
 ) -> dict:
     """
-    Generates a debrief using the provided prompt text without any side effects.
-    Reuses the full debrief pipeline but skips DB writes and AppSync publishing.
+    Generates a debrief with the supplied prompt without saving results or publishing.
 
     This is used by the Prompt Playground so admins can test prompt variations
     against real session data without persisting results.
     """
     logger.info(f"📋 TEST DEBRIEF GENERATION STARTED for session={session_id}")
+    tracker = tracker if tracker is not None else DegradedTracker()
 
     # TODO(refactor): Extract context gathering (transcript, recommendation, key questions) into a shared helper function with generate_debrief()
     # TODO(refactor): Extract _extract_json and _invoke_llm_json into module-level helper functions (duplicated from generate_debrief)
@@ -2171,6 +2173,7 @@ def generate_test_debrief(
             except Exception as e:
                 logger.error(f"LLM call failed: {e}")
                 break
+        tracker.record("generate_debrief_llm", "structured_output_unavailable")
         return {}
 
     if tagged_messages:
@@ -2351,10 +2354,11 @@ The following is the instructor's answer key for this simulation case. Compare t
                 logger.error(f"Failed to parse debrief JSON (attempt {attempt}): {e}\nRaw: {raw_output[:500]}")
             except Exception as e:
                 logger.error(f"Debrief LLM call failed (attempt {attempt}): {e}")
-                return {"error": f"LLM call failed: {str(e)}"}
+                return {"error": "Debrief model call failed"}
 
         if debrief_data is None:
             logger.error("All debrief LLM attempts failed to produce valid JSON — using fallback")
+            tracker.record("generate_debrief_llm", "all_json_parse_retries_exhausted")
             debrief_data = {
                 "summary": raw_output,
                 "questions_addressed": [],
@@ -2388,7 +2392,6 @@ The following is the instructor's answer key for this simulation case. Compare t
             debrief_data["overall_score"] = overall_score
 
     # NOTE: Skipping save_debrief_to_db(), save_question_interactions(), and publish_to_appsync()
-    # This is a test debrief — no side effects.
 
     logger.info(f"✅ TEST DEBRIEF GENERATION COMPLETE for session={session_id}, score={debrief_data.get('overall_score', 0.0)}")
     return debrief_data

@@ -112,6 +112,7 @@ def get_response(
     raw_prompt_mode: bool = False,
     is_initial_prompt: bool = False,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
+    matching_llm: ChatBedrock | None = None,
 ) -> dict:
     """
     Generates a response to a query using the LLM and a history-aware retriever for context.
@@ -138,7 +139,7 @@ def get_response(
     # kicks off the AI patient — it is not a real student message and should
     # never appear in debrief suggested rewrites.
     student_message_id = None
-    if not stream and not is_initial_prompt:
+    if not stream and not is_initial_prompt and not raw_prompt_mode:
         student_message_id = save_message_to_db(session_id, student_user_id, 'student', query)
         if student_message_id is not None and embeddings_model is not None and query.strip():
             run_matching_async(
@@ -147,7 +148,7 @@ def get_response(
                 message_id=student_message_id,
                 embeddings_model=embeddings_model,
                 table_name=ddb_table_name,
-                bedrock_llm_id=llm.model_id if hasattr(llm, 'model_id') else "",
+                matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
             )
     
@@ -251,7 +252,7 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
                 embeddings_model=embeddings_model,
                 ddb_table_name=ddb_table_name,
                 is_initial_prompt=is_initial_prompt,
-                bedrock_llm_id=llm.model_id if hasattr(llm, 'model_id') else "",
+                matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
             )
         else:
@@ -277,7 +278,8 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
     
     result = get_llm_output(response, llm_completion)
     
-    ai_message_id = save_message_to_db(session_id, persona_id, 'ai', result["llm_output"])
+    if not raw_prompt_mode:
+        save_message_to_db(session_id, persona_id, 'ai', result["llm_output"])
 
     # Ensure matching threads complete before we return — Lambda freezes
     # the execution environment on return, killing daemon threads.
@@ -307,7 +309,7 @@ def generate_streaming_response(
     embeddings_model=None,
     ddb_table_name: str = None,
     is_initial_prompt: bool = False,
-    bedrock_llm_id: str = "",
+    matching_llm: ChatBedrock | None = None,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
 ) -> str:
     """
@@ -360,7 +362,7 @@ def generate_streaming_response(
                     message_id=student_message_id,
                     embeddings_model=embeddings_model,
                     table_name=ddb_table_name,
-                    bedrock_llm_id=bedrock_llm_id,
+                    matching_llm=matching_llm,
                     key_question_threshold=key_question_threshold,
                 )
 

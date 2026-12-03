@@ -4,16 +4,19 @@ import json
 import boto3
 import logging
 import psycopg
+from functools import lru_cache
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from langchain_aws import BedrockEmbeddings
 from helpers.cohere_embeddings import CohereBedrockEmbeddings
 
-from helpers.streaming import format_streaming_response, get_cognito_token, set_stream_callback_url
+from helpers.streaming import format_streaming_response, get_cognito_token, publish_to_appsync, set_stream_callback_url
 from helpers.authz import authorize_generation, message_belongs_to_chat
-from helpers.clients import get_bedrock_llm
 from helpers.conversation import get_default_system_prompt, get_initial_student_query, get_student_query
 from helpers.seed_prompt import seed_prompt
+from shared.models import ModelSelectionError, get_text_model, require
+from shared.models.catalogue import default_key
+from shared.models.resolver import chat_configuration, deployment, resolve_selection
 
 # Set up basic logging
 logging.basicConfig(level=logging.INFO)
@@ -37,7 +40,6 @@ def _get_cors_origin(event):
     # Fallback: return first allowed origin (won't match but is safe)
     return _ALLOWED_ORIGINS[0] if _ALLOWED_ORIGINS else ""
 RDS_PROXY_ENDPOINT = os.environ["RDS_PROXY_ENDPOINT"]
-BEDROCK_LLM_PARAM = os.environ["BEDROCK_LLM_PARAM"]
 EMBEDDING_MODEL_PARAM = os.environ["EMBEDDING_MODEL_PARAM"]
 TABLE_NAME_PARAM = os.environ["TABLE_NAME_PARAM"]
 APPSYNC_GRAPHQL_URL = os.environ.get("APPSYNC_GRAPHQL_URL", "")
@@ -61,8 +63,6 @@ bedrock_embedding_client = boto3.client(
 # Cached resources
 connection = None
 db_secret = None
-BEDROCK_LLM_ID = None
-EMBEDDING_MODEL_ID = None
 TABLE_NAME = None
 _socket_callback_url = None
 
@@ -89,24 +89,21 @@ def get_secret(secret_name, expect_json=True):
     return db_secret
 
 
-def get_parameter(param_name, cached_var):
-    """
-    Fetch a parameter value from Systems Manager Parameter Store.
-    """
-    if cached_var is None:
-        try:
-            response = ssm_client.get_parameter(Name=param_name, WithDecryption=True)
-            cached_var = response["Parameter"]["Value"]
-        except Exception as e:
-            logger.error(f"Error fetching parameter {param_name}: {e}")
-            raise
-    return cached_var
+@lru_cache(maxsize=None)
+def get_parameter(param_name):
+    return ssm_client.get_parameter(Name=param_name, WithDecryption=True)["Parameter"]["Value"]
 
 def initialize_constants():
-    global BEDROCK_LLM_ID, EMBEDDING_MODEL_ID, TABLE_NAME, embeddings
-    BEDROCK_LLM_ID = get_parameter(BEDROCK_LLM_PARAM, BEDROCK_LLM_ID)
-    EMBEDDING_MODEL_ID = get_parameter(EMBEDDING_MODEL_PARAM, EMBEDDING_MODEL_ID)
-    TABLE_NAME = get_parameter(TABLE_NAME_PARAM, TABLE_NAME)
+    global TABLE_NAME, embeddings
+    TABLE_NAME = get_parameter(TABLE_NAME_PARAM)
+    if embeddings is None:
+        embedding_id = get_parameter(EMBEDDING_MODEL_PARAM)
+        factory = CohereBedrockEmbeddings if embedding_id.startswith("cohere.embed") else BedrockEmbeddings
+        embeddings = factory(
+            model_id=embedding_id,
+            client=bedrock_embedding_client,
+            region_name=BEDROCK_EMBEDDING_REGION,
+        )
 
 
 def _trusted_socket_callback_url():
@@ -123,20 +120,6 @@ def _trusted_socket_callback_url():
         if _socket_callback_url is None:
             logger.warning("Trusted socket callback URL unavailable; using no-callback behavior")
     return _socket_callback_url
-    if embeddings is None:
-        if EMBEDDING_MODEL_ID.startswith("cohere.embed"):
-            embeddings = CohereBedrockEmbeddings(
-                model_id=EMBEDDING_MODEL_ID,
-                client=bedrock_embedding_client,
-                region_name=BEDROCK_EMBEDDING_REGION,
-            )
-        else:
-            embeddings = BedrockEmbeddings(
-                model_id=EMBEDDING_MODEL_ID,
-                client=bedrock_embedding_client,
-                region_name=BEDROCK_EMBEDDING_REGION,
-            )
-    
 
 
 def _open_connection():
@@ -313,19 +296,37 @@ def _bedrock_client_for_region(region):
     return bedrock_runtime if region == REGION else boto3.client("bedrock-runtime", region_name=region)
 
 
+def _selected_key(purpose, session_id, *, playground_context=None):
+    with connect_to_db().cursor() as cur:
+        if playground_context is not None:
+            persona_id, group_id = playground_context
+            config = resolve_selection(cur, persona_id=persona_id, group_id=group_id)
+        else:
+            config = chat_configuration(cur, session_id)
+    return config["models"][purpose]
+
+
+def _text_deployment(key):
+    return deployment(key, get_parameter, REGION)
+
+
+def _matching_model():
+    return get_text_model(_text_deployment(default_key("matching"))).chat_model(streaming=False)
+
+
 def handler(event, context):
     set_stream_callback_url(None)
     api_request = "requestContext" in event
     if not api_request and event.get("conversationAnalytics") is True:
         from helpers.conversation_analytics import handle
         return handle(
-            event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
+            event, connect=connect_to_db, get_parameter=get_parameter,
             client_for_region=_bedrock_client_for_region, region=REGION,
         )
     if any((event.get(key) or "").endswith("/student/empathy_evaluation") for key in ("resource", "path")):
         from helpers.empathy_endpoint import handle
         return handle(
-            event, connect=connect_to_db, get_parameter=lambda name: get_parameter(name, None),
+            event, connect=connect_to_db, get_parameter=get_parameter,
             client_for_region=_bedrock_client_for_region,
             region=REGION, origin=_get_cors_origin(event),
         )
@@ -401,28 +402,76 @@ def handler(event, context):
         if status is not None:
             return authorization_error(status)
 
-    initialize_constants()
+    stream = mode not in ("debrief", "match", "test_debrief", "test_system_prompt") and (
+        query_params.get("stream", "false").lower() == "true"
+    )
+
+    def generation_error(status, message):
+        if stream:
+            publish_to_appsync(session_id, {"type": "error", "content": message})
+        return {
+            "statusCode": status,
+            "headers": {
+                "Content-Type": "application/json",
+                "Access-Control-Allow-Headers": "*",
+                "Access-Control-Allow-Origin": _get_cors_origin(event),
+                "Access-Control-Allow-Methods": "*",
+            },
+            "body": json.dumps({"error": message}),
+        }
+
+    preview_key = None
+    if mode in ("test_system_prompt", "test_debrief"):
+        purpose = "base" if mode == "test_system_prompt" else "debrief"
+        try:
+            body = json.loads(event.get("body") or "{}")
+            if not isinstance(body, dict):
+                raise ValueError()
+        except ValueError:
+            return generation_error(400, "Request body must be a JSON object.")
+        field = f"{purpose}_model_key"
+        if field in body:
+            preview_key = body[field]
+            try:
+                require(preview_key, purpose)
+            except ModelSelectionError as exc:
+                return generation_error(400, str(exc))
+
     # The socket request's callback field opts in; only SSM sets the destination.
     if "stream_callback_url" in query_params:
         set_stream_callback_url(_trusted_socket_callback_url())
+
+    try:
+        initialize_constants()
+    except Exception as exc:
+        logger.error("Could not initialize text generation (%s)", type(exc).__name__)
+        return generation_error(500, "Internal server error")
 
     # TODO(refactor): Extract CORS header construction into a helper function to eliminate repetition
     if mode == "debrief":
         # TODO(refactor): Extract debrief mode handling into a helper function
         logger.info(f"📋 DEBRIEF MODE — generating debrief for session={session_id}")
-        from helpers.debrief import generate_debrief
+        from helpers.debrief import fetch_debrief_prompt, generate_debrief
+        from helpers.debrief_runs import record_debrief_run
         patient_mode = query_params.get("patient_mode", "interview_practice")
         try:
-            llm = get_bedrock_llm(bedrock_llm_id=BEDROCK_LLM_ID, streaming=False)
-            debrief_result = generate_debrief(
-                session_id=session_id,
-                simulation_group_id=simulation_group_id,
-                persona_id=persona_id,
-                llm=llm,
-                embeddings_model=embeddings,
-                ddb_table_name=TABLE_NAME,
-                patient_mode=patient_mode,
-            )
+            model = _text_deployment(_selected_key("debrief", session_id))
+            matching_llm = _matching_model() if patient_mode == "full_assessment" else None
+            prompt = fetch_debrief_prompt(simulation_group_id)
+            with record_debrief_run(connect_to_db(), session_id, model, prompt) as (tracker, finish):
+                debrief_result = generate_debrief(
+                    session_id=session_id,
+                    simulation_group_id=simulation_group_id,
+                    persona_id=persona_id,
+                    llm=get_text_model(model).chat_model(streaming=False),
+                    debrief_prompt=prompt,
+                    matching_llm=matching_llm,
+                    embeddings_model=embeddings,
+                    ddb_table_name=TABLE_NAME,
+                    patient_mode=patient_mode,
+                    tracker=tracker,
+                )
+                finish(debrief_result)
             return {
                 "statusCode": 200,
                 "headers": {
@@ -433,6 +482,8 @@ def handler(event, context):
                 },
                 "body": json.dumps(debrief_result, default=str),
             }
+        except ModelSelectionError as exc:
+            return generation_error(422, str(exc))
         except Exception as e:
             logger.error(f"Debrief generation failed: {e}")
             logger.exception("Full debrief error:")
@@ -471,6 +522,7 @@ def handler(event, context):
                 return authorization_error(403)
 
             from helpers.matching import match_message_to_questions, get_cached_key_questions, cache_key_questions, fetch_org_thresholds
+            matching_llm = _matching_model()
             
             # Fetch org-level thresholds once per request
             org_thresholds = fetch_org_thresholds(simulation_group_id)
@@ -499,7 +551,7 @@ def handler(event, context):
                 message_id=message_id,
                 embeddings_model=embeddings,
                 table_name=TABLE_NAME,
-                bedrock_llm_id=BEDROCK_LLM_ID,
+                matching_llm=matching_llm,
                 key_question_threshold=org_thresholds["key_question_threshold"],
             )
 
@@ -513,6 +565,8 @@ def handler(event, context):
                 },
                 "body": json.dumps({"status": "matching_started"}),
             }
+        except ModelSelectionError as exc:
+            return generation_error(422, str(exc))
         except Exception as e:
             logger.error(f"Match mode failed: {e}")
             return {
@@ -530,8 +584,8 @@ def handler(event, context):
         # TODO(refactor): Extract test_debrief mode handling into a helper function
         logger.info(f"🧪 TEST DEBRIEF MODE — generating test debrief for session={session_id}")
         from helpers.debrief import generate_test_debrief
+        from helpers.debrief_runs import record_debrief_run
         try:
-            body = json.loads(event.get("body") or "{}")
             debrief_prompt = body.get("debrief_prompt", "").strip()
             if not debrief_prompt:
                 return {
@@ -545,16 +599,19 @@ def handler(event, context):
                     "body": json.dumps({"error": "debrief_prompt is required"}),
                 }
 
-            llm = get_bedrock_llm(bedrock_llm_id=BEDROCK_LLM_ID, streaming=False)
-            result = generate_test_debrief(
-                session_id=session_id,
-                simulation_group_id=simulation_group_id,
-                persona_id=persona_id,
-                llm=llm,
-                debrief_prompt=debrief_prompt,
-                embeddings_model=embeddings,
-                ddb_table_name=TABLE_NAME,
-            )
+            model = _text_deployment(preview_key or _selected_key("debrief", session_id))
+            with record_debrief_run(connect_to_db(), session_id, model, debrief_prompt) as (tracker, finish):
+                result = generate_test_debrief(
+                    session_id=session_id,
+                    simulation_group_id=simulation_group_id,
+                    persona_id=persona_id,
+                    llm=get_text_model(model).chat_model(streaming=False),
+                    debrief_prompt=debrief_prompt,
+                    embeddings_model=embeddings,
+                    ddb_table_name=TABLE_NAME,
+                    tracker=tracker,
+                )
+                finish(result)
             return {
                 "statusCode": 200,
                 "headers": {
@@ -565,6 +622,8 @@ def handler(event, context):
                 },
                 "body": json.dumps(result, default=str),
             }
+        except ModelSelectionError as exc:
+            return generation_error(422, str(exc))
         except Exception as e:
             logger.error(f"Test debrief generation failed: {e}")
             logger.exception("Full test debrief error:")
@@ -584,7 +643,6 @@ def handler(event, context):
         from helpers.vectorstore import get_vectorstore_retriever
         from helpers.conversation import get_response
         try:
-            body = json.loads(event.get("body") or "{}")
             custom_system_prompt = body.get("system_prompt", "").strip()
             message_content = body.get("message_content", "").strip()
 
@@ -616,7 +674,8 @@ def handler(event, context):
                 student_query = get_student_query(message_content)
                 is_playground_initial = False
 
-            llm = get_bedrock_llm(bedrock_llm_id=BEDROCK_LLM_ID, streaming=False)
+            key = preview_key or _selected_key("base", session_id, playground_context=(persona_id, simulation_group_id))
+            llm = get_text_model(_text_deployment(key)).chat_model(streaming=False)
 
             db_secret = get_secret(DB_SECRET_NAME)
             vectorstore_config_dict = {
@@ -666,6 +725,8 @@ def handler(event, context):
                     "llm_output": response.get("llm_output", "LLM failed to create response"),
                 }),
             }
+        except ModelSelectionError as exc:
+            return generation_error(422, str(exc))
         except Exception as e:
             logger.error(f"Test system prompt chat failed: {e}")
             logger.exception("Full test system prompt error:")
@@ -792,25 +853,15 @@ def handler(event, context):
             logger.warning(f"Error checking message limit (failing open): {e}")
             # Fail open — allow the message through if limit check fails
 
-    # Check if streaming is requested
-    query_params = event.get("queryStringParameters", {})
-    stream = query_params.get("stream", "false").lower() == "true"
-    
     try:
-        logger.info("Creating Bedrock LLM instance.")
-        llm = get_bedrock_llm(bedrock_llm_id=BEDROCK_LLM_ID, streaming=stream)
+        key = _selected_key("base", session_id)
+        llm = get_text_model(_text_deployment(key)).chat_model(streaming=stream)
+        matching_llm = _matching_model() if not is_initial_prompt else None
+    except ModelSelectionError as exc:
+        return generation_error(422, str(exc))
     except Exception as e:
-        logger.error(f"Error getting LLM from Bedrock: {e}")
-        return {
-            'statusCode': 500,
-            "headers": {
-                "Content-Type": "application/json",
-                "Access-Control-Allow-Headers": "*",
-                "Access-Control-Allow-Origin": _get_cors_origin(event),
-                "Access-Control-Allow-Methods": "*",
-            },
-            'body': json.dumps('Error getting LLM from Bedrock')
-        }
+        logger.error("Could not configure chat models (%s)", type(e).__name__)
+        return generation_error(500, "Could not configure the conversation model.")
 
     # TODO(refactor): Extract vectorstore config assembly into a helper function
     try:
@@ -880,6 +931,7 @@ def handler(event, context):
             ddb_table_name=TABLE_NAME,
             is_initial_prompt=is_initial_prompt,
             key_question_threshold=org_thresholds["key_question_threshold"],
+            matching_llm=matching_llm,
         )
     except Exception as e:
         logger.error(f"Error getting response: {e}")

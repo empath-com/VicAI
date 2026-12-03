@@ -18,6 +18,7 @@ import * as cr from "aws-cdk-lib/custom-resources";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 import { getBooleanContext } from "../context-helpers";
+import { isModelId, isObject, loadModelCatalogue } from "../model-catalogue";
 import { getSocketCallbackUrlParameterName } from "../socket-callback-parameter";
 
 interface EmbeddingStorageBucketProps {
@@ -275,10 +276,38 @@ interface ModelParametersProps {
 }
 
 const studentResponseDeployment = "us.anthropic.claude-sonnet-4-6";
-const judgeProfileRegions: Record<string, string[]> = {
+const profileRegions: Record<string, string[]> = {
   ca: ["ca-central-1", "ca-west-1"],
   us: ["us-east-1", "us-east-2", "us-west-2"],
 };
+
+function grantTextModel(stack: cdk.Stack, fn: lambda.Function, modelId: string, streaming: boolean) {
+  const actions = ["bedrock:InvokeModel"];
+  if (streaming) actions.push("bedrock:InvokeModelWithResponseStream");
+  const foundation = (region: string, model: string) =>
+    `arn:${stack.partition}:bedrock:${region}::foundation-model/${model}`;
+  const profile = /^(ca|us|eu|global)\.(.+)$/.exec(modelId);
+  if (!profile) {
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources: [foundation(stack.region, modelId)] }));
+    return;
+  }
+  const [, geography, model] = profile;
+  const source = geography === "ca" ? "ca-central-1" : geography === "us" ? "us-east-1" : stack.region;
+  const arn = `arn:${stack.partition}:bedrock:${source}:${stack.account}:inference-profile/${modelId}`;
+  // EU/global destinations depend on the qualified profile. Never guess or grant a wildcard.
+  const regions: unknown = modelId === "ca.amazon.nova-lite-v1:0"
+    ? [...profileRegions.ca, "us-east-1"]
+    : profileRegions[geography] ?? stack.node.tryGetContext("modelProfileRegions")?.[modelId];
+  if (!Array.isArray(regions) || !regions.length ||
+      !regions.every(r => typeof r === "string" && /^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(r))) {
+    throw new Error(`Specify destination regions in modelProfileRegions for ${modelId}`);
+  }
+  fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources: [arn] }));
+  fn.addToRolePolicy(new iam.PolicyStatement({
+    actions, resources: regions.map(region => foundation(region, model)),
+    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": arn } },
+  }));
+}
 
 export function createModelParameters(stack: cdk.Stack, props: ModelParametersProps) {
   const {
@@ -391,10 +420,30 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     parameterName: `/${id}/EmpathyModelId`,
     stringValue: judgeId,
   });
-  const empathySample = new ssm.StringParameter(stack, "EmpathySampleModelParameter", {
-    parameterName: `/${id}/EmpathySampleModelId`,
-    stringValue: studentResponseDeployment,
-  });
+  const slots = new Map<string, { parameter: ssm.StringParameter; modelId: string }>([
+    ["bedrock_llm", { parameter: bedrockLLMParameter, modelId: studentResponseDeployment }],
+    ["empathy_judge", { parameter: empathyModel, modelId: judgeId }],
+    ["conversation_analytics", { parameter: analyticsModel, modelId: analyticsModelId }],
+  ]);
+  const enabled = loadModelCatalogue().filter(model => model.enabled);
+  for (const slot of slots.keys()) {
+    if (!enabled.some(m => m.slot === slot)) throw new Error(`Missing enabled legacy model slot: ${slot}`);
+  }
+  const overrides: unknown = stack.node.tryGetContext("modelIds");
+  if (overrides !== undefined && (!isObject(overrides) || Object.entries(overrides).some(([key, value]) =>
+    !enabled.some(m => m.key === key && m.slot === key && !slots.has(key)) || !isModelId(value)))) {
+    throw new Error("modelIds must map enabled non-legacy model keys to Bedrock model or profile IDs.");
+  }
+  for (const model of enabled) {
+    if (slots.has(model.slot)) continue;
+    if (model.slot !== model.key) throw new Error(`Unknown parameter slot for ${model.key}: ${model.slot}`);
+    const override = overrides?.[model.key];
+    const modelId = typeof override === "string" ? override : model.modelId;
+    const parameter = new ssm.StringParameter(stack, `ModelParameter-${model.key}`, {
+      parameterName: `/${id}/Models/${model.key}`, stringValue: modelId,
+    });
+    slots.set(model.slot, { parameter, modelId });
+  }
 
   /**
    * ECR Image Waiter Custom Resource
@@ -511,7 +560,9 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         REGION: stack.region,
         BEDROCK_LLM_PARAM: bedrockLLMParameter.parameterName,
         EMPATHY_MODEL_PARAM: empathyModel.parameterName,
-        EMPATHY_SAMPLE_MODEL_PARAM: empathySample.parameterName,
+        MODEL_PARAMETERS: stack.toJsonString(Object.fromEntries(
+          Array.from(slots, ([slot, { parameter }]) => [slot, parameter.parameterName]),
+        )),
         CONVERSATION_ANALYTICS_MODEL_PARAM: analyticsModel.parameterName,
         EMBEDDING_MODEL_PARAM: embeddingModelParameter.parameterName,
         TABLE_NAME_PARAM: tableNameParameter.parameterName,
@@ -563,7 +614,8 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
       "bedrock:ApplyGuardrail", // Required for guardrails
     ],
     resources: [
-      // Claude Sonnet 4.6 — US cross-region inference profile
+      // Claude Sonnet 4.6 — US cross-region inference profile (the student-chat
+      // baseline; kept as deployed, catalogue grants below are additive)
       "arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-sonnet-4-6",
       "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
       "arn:aws:bedrock:" +
@@ -578,36 +630,9 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
 
   // Attach the custom Bedrock policy to Lambda function
   textGenLambdaDockerFunc.addToRolePolicy(bedrockPolicyStatement);
-
-  // Converse is authorized by bedrock:InvokeModel. Restrict foundation-model
-  // access to requests routed through this one inference profile.
-  const judgeRegion = profile[1] === "us" ? "us-east-1" : stack.region;
-  const judgeProfileArn = `arn:${stack.partition}:bedrock:${judgeRegion}:${stack.account}:inference-profile/${judgeId}`;
-  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
-    actions: ["bedrock:InvokeModel"],
-    resources: [judgeProfileArn],
-  }));
-  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
-    actions: ["bedrock:InvokeModel"],
-    resources: judgeProfileRegions[profile[1]].map(region =>
-      `arn:${stack.partition}:bedrock:${region}::foundation-model/${profile[2]}`),
-    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": judgeProfileArn } },
-  }));
-
-  const analyticsUS = analyticsModelId.startsWith("us.");
-  const analyticsRegion = analyticsUS ? "us-east-1" : stack.region;
-  const analyticsProfileArn = `arn:${stack.partition}:bedrock:${analyticsRegion}:${stack.account}:inference-profile/${analyticsModelId}`;
-  const analyticsDestinationRegions = analyticsUS ? judgeProfileRegions.us : ["ca-central-1", "ca-west-1", "us-east-1"];
-  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
-    actions: ["bedrock:InvokeModel"],
-    resources: [analyticsProfileArn],
-  }));
-  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
-    actions: ["bedrock:InvokeModel"],
-    resources: analyticsDestinationRegions.map(region =>
-      `arn:${stack.partition}:bedrock:${region}::foundation-model/amazon.nova-lite-v1:0`),
-    conditions: { ArnEquals: { "bedrock:InferenceProfileArn": analyticsProfileArn } },
-  }));
+  for (const model of enabled) {
+    if (model.text) grantTextModel(stack, textGenLambdaDockerFunc, slots.get(model.slot)!.modelId, model.streaming);
+  }
 
   // Grant access to Secret Manager
   textGenLambdaDockerFunc.addToRolePolicy(
@@ -643,10 +668,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
       effect: iam.Effect.ALLOW,
       actions: ["ssm:GetParameter"],
       resources: [
-        bedrockLLMParameter.parameterArn,
-        empathyModel.parameterArn,
-        empathySample.parameterArn,
-        analyticsModel.parameterArn,
+        ...Array.from(slots.values(), ({ parameter }) => parameter.parameterArn),
         embeddingModelParameter.parameterArn,
         tableNameParameter.parameterArn,
         stack.formatArn({ service: "ssm", resource: `parameter${socketCallbackUrlParameterName}` }),

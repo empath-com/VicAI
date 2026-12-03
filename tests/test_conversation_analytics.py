@@ -37,13 +37,19 @@ def worker(monkeypatch):
     return conn, cur, client, deps
 
 
-def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker):
+@pytest.mark.parametrize("configured", [False, True])
+def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker, monkeypatch, configured):
     conn, cur, client, deps = worker
+    if configured:
+        monkeypatch.setenv("MODEL_PARAMETERS", json.dumps({"conversation_analytics": "/configured/analytics"}))
+        deps["get_parameter"].return_value = "ca.amazon.nova-lite-v1:0"
+    else:
+        monkeypatch.delenv("MODEL_PARAMETERS", raising=False)
     assert handle({"session_id": CHAT}, **deps) == {"chat_id": CHAT, "status": "completed"}
-    deps["get_parameter"].assert_called_once_with("/test/analytics")
-    deps["client_for_region"].assert_called_once_with("us-east-1")
+    deps["get_parameter"].assert_called_once_with("/configured/analytics" if configured else "/test/analytics")
+    deps["client_for_region"].assert_called_once_with("ca-central-1" if configured else "us-east-1")
     request = client.invoke_model.call_args.kwargs
-    assert request["modelId"] == "us.amazon.nova-lite-v1:0"
+    assert request["modelId"] == deps["get_parameter"].return_value
     body = json.loads(request["body"])
     assert body["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL_NAME}}
     assert "Practitioner: private opening\nPatient: private answer" in body["messages"][0]["content"][0]["text"]
@@ -52,7 +58,7 @@ def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker)
     assert "ORDER BY sent_at, CASE WHEN sender_type = 'student' THEN 0 ELSE 1 END, message_id" in transcript_query
     for clause in (r"message_content ~ '\S'", "Begin the conversation", "POSITION('SESSION COMPLETED'"):
         assert clause in transcript_query
-    assert "nova-lite" in next(sql for sql, _ in queries if "INSERT INTO model_runs" in sql)
+    assert next(params for sql, params in queries if "INSERT INTO model_runs" in sql)[2] == "nova-lite"
     snapshot = next(params for sql, params in queries if "INSERT INTO conversation_analytics_snapshots" in sql)
     assert snapshot[:-1] == (CHAT, RUBRIC_VERSION, 1, 30, 60, 80, True)
     assert json.loads(snapshot[-1]) == {"rubric_version": RUBRIC_VERSION, "transcript_truncated": False}

@@ -88,6 +88,9 @@ def db():
 
 @pytest.fixture
 def app(monkeypatch, db):
+    from contextlib import nullcontext
+    from helpers import debrief_runs
+
     for key in ("SM_DB_CREDENTIALS", "REGION", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM",
                 "EMBEDDING_MODEL_PARAM", "TABLE_NAME_PARAM"):
         monkeypatch.setenv(key, "test")
@@ -95,7 +98,11 @@ def app(monkeypatch, db):
     for module, name, result in [
         (main, "initialize_constants", None),
         (main, "connect_to_db", db),
-        (main, "get_bedrock_llm", None),
+        (main, "_selected_key", "claude-sonnet-4-6"),
+        (main, "_text_deployment", {"key": "claude-sonnet-4-6", "id": "test", "region": "test"}),
+        (main, "get_text_model", Mock()),
+        (debrief, "fetch_debrief_prompt", "system"),
+        (debrief_runs, "record_debrief_run", nullcontext((None, Mock()))),
         (main, "get_system_prompt", "system"),
         (main, "get_persona_details", ("patient", 42, "prompt", False)),
         (main, "get_secret", dict.fromkeys(("dbname", "username", "password", "port"))),
@@ -210,7 +217,7 @@ def test_async_debrief_does_not_require_api_authorization(app):
     request = event("debrief")
     del request["requestContext"]
     assert app.handler(request, None)["statusCode"] == 200
-    app.connect_to_db.assert_not_called()
+    app.connect_to_db.assert_called_once_with()  # Run provenance, not API authorization.
     assert debrief.generate_debrief.call_args.kwargs["session_id"] == CHAT
 
 

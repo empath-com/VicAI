@@ -17,7 +17,7 @@ from langchain_community.chat_message_histories import DynamoDBChatMessageHistor
 from pydantic import BaseModel, Field
 
 from helpers.streaming import set_stream_callback_url, get_cognito_token, publish_to_appsync
-from helpers.clients import logger, get_bedrock_llm
+from helpers.clients import logger
 from helpers.guardrails import apply_text_guardrail
 from helpers.degraded import DegradedTracker, safe_result
 from helpers.matching import (

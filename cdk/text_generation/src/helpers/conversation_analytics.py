@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 from uuid import UUID, uuid4
 
 from shared.evaluation_tool_specs import (
@@ -10,6 +9,8 @@ from shared.evaluation_tool_specs import (
     CONVERSATION_RECOMMENDATION_TOPICS,
     get_conversation_analytics_tool_spec,
 )
+from shared.models.catalogue import default_key, require
+from shared.models.resolver import deployment
 
 logger = logging.getLogger(__name__)
 RUBRIC_VERSION = "conversation-analytics-v1"
@@ -134,6 +135,7 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
     if conn is None:
         raise RuntimeError("Conversation analytics database unavailable")
     run_id = str(uuid4())
+    model_key = default_key("analytics")
 
     # Claim in a short transaction. The 6-minute lease outlives the 300s Lambda timeout.
     with conn.transaction(), conn.cursor() as cur:
@@ -178,8 +180,8 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
         cur.execute("""
             INSERT INTO model_runs (run_id, chat_id, purpose, model_key, prompt_version,
                                     schema_version, status, idempotency_key)
-            VALUES (%s, %s, 'conversation_analytics', 'nova-lite', %s, %s, 'running', %s)
-        """, (run_id, chat_id, RUBRIC_VERSION, RUBRIC_VERSION, f"conversation_analytics:{chat_id}:{attempt}"))
+            VALUES (%s, %s, 'conversation_analytics', %s, %s, %s, 'running', %s)
+        """, (run_id, chat_id, model_key, RUBRIC_VERSION, RUBRIC_VERSION, f"conversation_analytics:{chat_id}:{attempt}"))
 
     error = "Could not load conversation transcript"
     try:
@@ -198,10 +200,9 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
             return {"chat_id": chat_id, "status": "failed"}
         transcript, truncated = _build_transcript(messages)
         error = "Could not resolve analytics model configuration"
-        model_id = get_parameter(os.environ["CONVERSATION_ANALYTICS_MODEL_PARAM"])
-        if not model_id or not model_id.strip():
-            raise ValueError(error)
-        model_region = "us-east-1" if model_id.startswith("us.") else region
+        require(model_key, "analytics")
+        model = deployment(model_key, get_parameter, region)
+        model_id, model_region = model["id"], model["region"]
         with conn.cursor() as cur:
             cur.execute("UPDATE model_runs SET model_id = %s, region = %s WHERE run_id = %s",
                         (model_id, model_region, run_id))

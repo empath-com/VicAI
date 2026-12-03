@@ -3,63 +3,27 @@
 import hashlib
 import json
 import logging
-import os
 from uuid import UUID, uuid4
 
-from shared.empathy_settings import resolve_empathy_settings
 from shared.evaluation_tool_specs import get_schema_snapshot
+from shared.models import ModelSelectionError, require
+from shared.models.resolver import chat_configuration, deployment, ensure_distinct
 from shared.prompts import DEFAULT_PRACTITIONER_ROLE, DEFAULT_SIMULATED_ROLE, get_empathy_prompt
 
 from .empathy import EmpathyEvaluationError, build_empathy_response, evaluate_empathy
 
 
-_JUDGE = "claude-haiku-5-5"
-_SONNET = "claude-sonnet-4-6"
-# Not a valid stored catalogue key; distinguishes inheritance from an explicit
-# Sonnet selection when the deployment's purpose-specific SSM default differs.
-_INHERITED_SAMPLE = "@deployment-sample"
-_MODEL_PARAMETERS = {
-    _JUDGE: "EMPATHY_MODEL_PARAM",
-    _SONNET: "BEDROCK_LLM_PARAM",
-    _INHERITED_SAMPLE: "EMPATHY_SAMPLE_MODEL_PARAM",
-}
-
-
-def _deployment(key, get_parameter, region):
-    if key not in _MODEL_PARAMETERS:
-        raise ValueError(f"Unsupported empathy model key: {key}")
-    model_id = get_parameter(os.environ[_MODEL_PARAMETERS[key]])
-    if not model_id or not model_id.strip():
-        raise ValueError("Empty empathy model deployment")
-    return {
-        "key": _SONNET if key == _INHERITED_SAMPLE else key,
-        "id": model_id,
-        "region": "us-east-1" if model_id.startswith("us.") else region,
-    }
-
-
-def _configuration(cur, group_id, org_id, get_parameter, region):
+def _configuration(cur, chat_id, group_id, org_id, get_parameter, region):
     cur.execute("SELECT user_role, ai_persona FROM organizations WHERE organization_id = %s", (org_id,))
     user_role, ai_persona = cur.fetchone() or (None, None)
     roles = dict(practitioner_role=(user_role or "").strip() or DEFAULT_PRACTITIONER_ROLE,
                  simulated_role=(ai_persona or "").strip() or DEFAULT_SIMULATED_ROLE)
     prompt, tool = get_empathy_prompt(cur, group_id, **roles)
-    settings = resolve_empathy_settings(
-        cur, group_id, default_tool=tool, use_tool_override=False,
-        default_judge_model_key=_JUDGE, allow_deployment_sample=True,
-    )
-    if not settings.enabled:
-        return None
-    judge = _deployment(settings.judge_model_key, get_parameter, region)
-    sample = _deployment(settings.sample_model_key or _INHERITED_SAMPLE, get_parameter, region)
-    # Two regional profiles for the same foundation model aren't two models.
-    def foundation_id(deployment):
-        model_id = deployment["id"]
-        return model_id[3:] if model_id.startswith(("ca.", "us.")) else model_id
-
-    if judge["key"] == sample["key"] or foundation_id(judge) == foundation_id(sample):
-        raise ValueError("Empathy judge and sample models must differ")
-    return dict(tool=settings.tool, schema=get_schema_snapshot(settings.tool),
+    models = chat_configuration(cur, chat_id)["models"]
+    judge = deployment(models["empathy_judge"], get_parameter, region)
+    sample = deployment(models["empathy_sample"], get_parameter, region)
+    ensure_distinct(judge, sample)
+    return dict(tool=tool, schema=get_schema_snapshot(tool),
                 judge=judge, sample=sample, prompt=prompt,
                 **roles,
                 prompt_version=hashlib.sha256(prompt.encode()).hexdigest())
@@ -145,14 +109,18 @@ def score_message(conn, message_id, email, force, *, get_parameter, client_for_r
             config = pending["config"]
             if config["schema"] != get_schema_snapshot(config["tool"]):
                 return 409, {"error": "Pinned schema changed; use force=true for a new evaluation"}
+            try:
+                require(config["judge"]["key"], "empathy_judge")
+                require(config["sample"]["key"], "empathy_sample")
+                ensure_distinct(config["judge"], config["sample"])
+            except ModelSelectionError as exc:
+                return 422, {"error": str(exc)}
             key, attempt = pending["key"], pending["attempt"] + 1
         else:
             try:
-                config = _configuration(cur, group, org, get_parameter, region)
-            except ValueError as exc:
+                config = _configuration(cur, chat_id, group, org, get_parameter, region)
+            except ModelSelectionError as exc:
                 return 422, {"error": str(exc)}
-            if not config:
-                return 200, {"empathy_evaluation": None, "skipped": "empathy_disabled"}
             key = f"empathy:{message_id}:{uuid4()}" if force else f"empathy:{message_id}"
             attempt = 1
         job = dict(config=config, key=key, attempt=attempt, run_id=str(uuid4()))

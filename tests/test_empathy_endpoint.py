@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from shared.evaluation_tool_specs import CARE_CRITERIA, get_schema_snapshot
+from shared.models.resolver import chat_configuration
 
 
 MID = "e16528f9-8c76-404d-9f8c-bb41833c9aa8"
@@ -25,22 +26,24 @@ class Database:
         self.sql.executescript("""
             CREATE TABLE messages(message_id, chat_id, sender_type, message_content, empathy_evaluation);
             CREATE TABLE chats(chat_id, student_interaction_id, config_snapshot);
-            CREATE TABLE student_interactions(student_interaction_id, enrollment_id);
+            CREATE TABLE student_interactions(student_interaction_id, enrollment_id, persona_id);
             CREATE TABLE enrollments(enrollment_id, user_id, simulation_group_id);
+            CREATE TABLE personas(persona_id, simulation_group_id, base_model_key, voice_module_key, voice_model_key);
             CREATE TABLE users(user_id, user_email);
             CREATE TABLE organizations(organization_id, default_empathy_model_key, default_empathy_sample_model_key,
-                    user_role, ai_persona);
+                    user_role, ai_persona, default_base_model_key, default_debrief_model_key);
             CREATE TABLE simulation_groups(simulation_group_id, organization_id, empathy_enabled, empathy_tool_override,
-                    empathy_model_key, empathy_sample_model_key, empathy_prompt_override);
+                    empathy_model_key, empathy_sample_model_key, empathy_prompt_override, debrief_model_key);
             CREATE TABLE empathy_prompt_history(history_id, organization_id, empathy_tool, prompt_content, created_at);
             CREATE TABLE model_runs(run_id PRIMARY KEY, message_id, chat_id, purpose, model_key, model_id,
                 region, prompt_version, schema_version, sample_model_key, sample_point, sample_count,
                 status, error, idempotency_key UNIQUE, created_at DEFAULT CURRENT_TIMESTAMP);
             INSERT INTO chats VALUES ('chat','si','{"unrelated":123}');
-            INSERT INTO student_interactions VALUES ('si','enrollment');
+            INSERT INTO student_interactions VALUES ('si','enrollment','persona');
             INSERT INTO enrollments VALUES ('enrollment','user','group');
-            INSERT INTO organizations VALUES ('org',NULL,NULL,NULL,NULL);
-            INSERT INTO simulation_groups VALUES ('group','org',1,NULL,NULL,NULL,NULL);
+            INSERT INTO personas VALUES ('persona','group',NULL,NULL,NULL);
+            INSERT INTO organizations VALUES ('org',NULL,NULL,NULL,NULL,NULL,NULL);
+            INSERT INTO simulation_groups VALUES ('group','org',1,NULL,NULL,NULL,NULL,NULL);
         """)
         self.sql.execute("INSERT INTO messages VALUES (?,'chat','student','Tell me more.',NULL)", (MID,))
         self.sql.execute("INSERT INTO users VALUES ('user',?)", (EMAIL,))
@@ -64,6 +67,7 @@ class Database:
                     return cursor.execute("SELECT message_id, sender_type, message_content, '' FROM messages "
                                           "WHERE message_id = ?", (args[2],))
                 q = q.replace("FOR UPDATE OF m", "").replace("::text", "").replace("::uuid", "")
+                q = q.replace("c.config_snapshot ? 'resolved'", "json_type(c.config_snapshot, '$.resolved') IS NOT NULL")
                 q = q.replace("clock_timestamp() - interval '16 minutes'", "datetime('now','-16 minutes')")
                 q = q.replace("jsonb_set(", "json_set(").replace("ARRAY[%s][]", "'$.' || %s")
                 q = q.replace(", %s::jsonb) WHERE", ", json(%s)) WHERE").replace("::jsonb", "")
@@ -103,10 +107,11 @@ def judge_response(**kwargs):
 
 @pytest.fixture
 def api(monkeypatch):
-    for key in ("SM_DB_CREDENTIALS", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM", "EMPATHY_SAMPLE_MODEL_PARAM",
+    for key in ("SM_DB_CREDENTIALS", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM",
                 "EMPATHY_MODEL_PARAM", "EMBEDDING_MODEL_PARAM", "TABLE_NAME_PARAM"):
         monkeypatch.setenv(key, key)
     monkeypatch.setenv("REGION", "ca-central-1")
+    monkeypatch.delenv("MODEL_PARAMETERS", raising=False)
     main = importlib.import_module("main")
     db = Database()
     judge = Mock()
@@ -115,9 +120,8 @@ def api(monkeypatch):
     payload = dict(POINT, samples=[{"suggested_response": "What concerns you?", "rationale": "Invites detail."}])
     sample.converse.return_value = {"stopReason": "end_turn", "output": {"message": {"content": [
         {"text": json.dumps(payload)}]}}}
-    ids = {"BEDROCK_LLM_PARAM": "us.explicit-sonnet", "EMPATHY_SAMPLE_MODEL_PARAM": "us.sample-default",
-           "EMPATHY_MODEL_PARAM": "ca.judge"}
-    fetch = Mock(side_effect=lambda name, _: ids[name])
+    ids = {"BEDROCK_LLM_PARAM": "us.sample-sonnet", "EMPATHY_MODEL_PARAM": "ca.judge"}
+    fetch = Mock(side_effect=ids.__getitem__)
     monkeypatch.setattr(main, "get_parameter", fetch)
     monkeypatch.setattr(main, "REGION", "ca-central-1")
     monkeypatch.setattr(main, "bedrock_runtime", judge)
@@ -178,13 +182,14 @@ def test_pass_provenance_replay_and_force(api):
     ev = result["empathy_evaluation"]
     assert set(result) == {"empathy_evaluation", "summary", "empathy_feedback_markdown"}
     assert result["summary"] == {"criteria_hit": 30, "max_per_message": 50}
-    assert (ev["judge_model"], ev["example_model"]) == (ids["EMPATHY_MODEL_PARAM"], ids["EMPATHY_SAMPLE_MODEL_PARAM"])
+    assert (ev["judge_model"], ev["example_model"]) == (ids["EMPATHY_MODEL_PARAM"], ids["BEDROCK_LLM_PARAM"])
     snapshot = get_schema_snapshot("CARE")
     assert (ev["schema_identifier"], ev["schema_version"]) == (snapshot["identifier"], snapshot["version"])
     rows = db.sql.execute("SELECT run_id, purpose, model_key, region, sample_point, sample_count, status "
                           "FROM model_runs ORDER BY rowid").fetchall()
     assert rows == [(ev["run_id"], "empathy_evaluation", "claude-haiku-5-5", "ca-central-1", None, None, "succeeded"),
                     (ev["sample_run_ids"]["0"], "empathy_evaluation", "claude-sonnet-4-6", "us-east-1", 0, 1, "succeeded")]
+    assert db.sql.execute("SELECT DISTINCT sample_model_key FROM model_runs").fetchall() == [("claude-sonnet-4-6",)]
     assert json.loads(db.sql.execute("SELECT config_snapshot FROM chats").fetchone()[0]) == {"unrelated": 123}
     fetch.reset_mock()
     assert call() == (200, result)
@@ -227,6 +232,26 @@ def test_failed_samples_visible_pinned_retry_and_concurrent_claim(api):
     fetch.assert_not_called()
     assert body["empathy_evaluation"]["run_id"] != failed["run_id"]
     assert judge.converse.call_count == sample.converse.call_count == 2
+
+
+def test_fresh_and_forced_empathy_runs_use_chat_pin(api):
+    db, call, judge, sample, fetch, ids = api
+    with db.cursor() as cur:
+        config = chat_configuration(cur, "chat")
+    db.sql.execute("UPDATE chats SET config_snapshot=json_set(config_snapshot,'$.resolved',json(?))",
+                   (json.dumps(config),))
+    db.sql.execute("UPDATE simulation_groups SET empathy_model_key='invalid-live-judge'")
+    db.sql.execute("UPDATE organizations SET default_empathy_sample_model_key='invalid-live-sample'")
+
+    for params in ({}, {"force": "true"}):
+        status, response = call(**params)
+        assert status == 200
+        evaluation = response["empathy_evaluation"]
+        assert (evaluation["judge_model"], evaluation["example_model"]) == (
+            ids["EMPATHY_MODEL_PARAM"], ids["BEDROCK_LLM_PARAM"],
+        )
+    assert judge.converse.call_count == sample.converse.call_count == 2
+    assert {args[0] for args, _ in fetch.call_args_list} == set(ids)
 
 
 def test_organization_roles_and_prompt_tool_are_used_together(api):
