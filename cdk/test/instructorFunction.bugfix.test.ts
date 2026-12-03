@@ -13,19 +13,10 @@
  * - Code references session_name instead of chat_name
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
 import * as fc from 'fast-check';
+import { getEndpointCode } from './helpers/instructorRouteSource';
 
 describe('Bug Condition Exploration: Database Operations Use Correct Schema Names', () => {
-  let instructorFunctionCode: string;
-
-  beforeAll(() => {
-    // Read the instructor function source code
-    const filePath = path.join(__dirname, '../lambda/lib/instructorFunction.js');
-    instructorFunctionCode = fs.readFileSync(filePath, 'utf-8');
-  });
-
   /**
    * Property 1: Bug Condition - Database Operations Use Correct Schema Names
    * 
@@ -39,13 +30,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
   describe('Property 1: Code uses correct database schema names', () => {
     
     test('POST /instructor/create_patient endpoint - uses persona_id in user_engagement_log insertion', () => {
-      // Find the create_patient endpoint
-      const createPatientMatch = instructorFunctionCode.match(
-        /case "POST \/instructor\/create_patient":([\s\S]*?)break;/
-      );
-      
-      expect(createPatientMatch).toBeTruthy();
-      const createPatientCode = createPatientMatch![1];
+      const createPatientCode = getEndpointCode('POST /instructor/create_patient');
       
       // Bug 1: Uses patient_id in field access on query results
       // EXPECTED: Should use persona_id to access the returned field
@@ -78,13 +63,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('GET /instructor/analytics endpoint - queries chats table and uses persona_id for data matching', () => {
-      // Find the analytics endpoint
-      const analyticsMatch = instructorFunctionCode.match(
-        /case "GET \/instructor\/analytics":([\s\S]*?)break;/
-      );
-      
-      expect(analyticsMatch).toBeTruthy();
-      const analyticsCode = analyticsMatch![1];
+      const analyticsCode = getEndpointCode('GET /instructor/analytics');
       
       // Bug 3: Queries sessions table instead of chats
       // EXPECTED: Should query chats table, not sessions
@@ -109,13 +88,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('GET /instructor/view_student_messages endpoint - joins chats table', () => {
-      // Find the view_student_messages endpoint (use greedy match up to next case to capture full endpoint)
-      const messagesMatch = instructorFunctionCode.match(
-        /case "GET \/instructor\/view_student_messages":([\s\S]*?)(?=case ")/
-      );
-      
-      expect(messagesMatch).toBeTruthy();
-      const messagesCode = messagesMatch![1];
+      const messagesCode = getEndpointCode('GET /instructor/view_student_messages');
       
       // Bug 6: Joins sessions table instead of chats
       // EXPECTED: Should join chats table, not sessions
@@ -124,13 +97,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('PUT /instructor/update_metadata endpoint - uses persona_id variable', () => {
-      // Find the update_metadata endpoint
-      const metadataMatch = instructorFunctionCode.match(
-        /case "PUT \/instructor\/update_metadata":([\s\S]*?)break;/
-      );
-      
-      expect(metadataMatch).toBeTruthy();
-      const metadataCode = metadataMatch![1];
+      const metadataCode = getEndpointCode('PUT /instructor/update_metadata');
       
       // Bug 7: Uses patient_id variable name
       // EXPECTED: Should use persona_id variable consistently
@@ -141,13 +108,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('GET /instructor/ingestion_status endpoint - uses persona_id consistently', () => {
-      // Find the ingestion_status endpoint
-      const ingestionMatch = instructorFunctionCode.match(
-        /case "GET \/instructor\/ingestion_status":([\s\S]*?)break;/
-      );
-      
-      expect(ingestionMatch).toBeTruthy();
-      const ingestionCode = ingestionMatch![1];
+      const ingestionCode = getEndpointCode('GET /instructor/ingestion_status');
       
       // Bug 8: Destructures persona_id but uses patient_id in query
       // EXPECTED: Should use persona_id consistently throughout
@@ -161,13 +122,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('GET /instructor/student_patients_messages endpoint - queries chats table', () => {
-      // Find the student_patients_messages endpoint (use greedy match up to next case to capture full endpoint)
-      const studentPatientsMatch = instructorFunctionCode.match(
-        /case "GET \/instructor\/student_patients_messages":([\s\S]*?)(?=case ")/
-      );
-      
-      expect(studentPatientsMatch).toBeTruthy();
-      const studentPatientsCode = studentPatientsMatch![1];
+      const studentPatientsCode = getEndpointCode('GET /instructor/student_patients_messages');
       
       // Bug 9: Queries sessions table instead of chats
       // EXPECTED: Should query chats table, not sessions
@@ -182,13 +137,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('PUT /instructor/reorder_patient endpoint - uses persona_id consistently', () => {
-      // Find the reorder_patient endpoint
-      const reorderMatch = instructorFunctionCode.match(
-        /case "PUT \/instructor\/reorder_patient":([\s\S]*?)break;/
-      );
-      
-      expect(reorderMatch).toBeTruthy();
-      const reorderCode = reorderMatch![1];
+      const reorderCode = getEndpointCode('PUT /instructor/reorder_patient');
       
       // Bug 11: Uses patient_id in query instead of persona_id
       // EXPECTED: Should use persona_id consistently
@@ -209,13 +158,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('PUT /instructor/edit_patient endpoint - uses persona_id in user_engagement_log', () => {
-      // Find the edit_patient endpoint
-      const editMatch = instructorFunctionCode.match(
-        /case "PUT \/instructor\/edit_patient":([\s\S]*?)break;/
-      );
-      
-      expect(editMatch).toBeTruthy();
-      const editCode = editMatch![1];
+      const editCode = getEndpointCode('PUT /instructor/edit_patient');
       
       // Bug 12: Uses patient_id in user_engagement_log INSERT
       // EXPECTED: Should use persona_id column
@@ -230,13 +173,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
     });
 
     test('PUT /instructor/toggle_llm_completion endpoint - uses persona_id parameter', () => {
-      // Find the toggle_llm_completion endpoint
-      const toggleMatch = instructorFunctionCode.match(
-        /case "PUT \/instructor\/toggle_llm_completion":([\s\S]*?)break;/
-      );
-      
-      expect(toggleMatch).toBeTruthy();
-      const toggleCode = toggleMatch![1];
+      const toggleCode = getEndpointCode('PUT /instructor/toggle_llm_completion');
       
       // Bug 13: Destructures patient_id from query parameters
       // EXPECTED: Should destructure persona_id (or use patient_id but reference persona_id in queries)
@@ -278,17 +215,7 @@ describe('Bug Condition Exploration: Database Operations Use Correct Schema Name
             'PUT /instructor/toggle_llm_completion'
           ),
           (endpoint) => {
-            // Extract endpoint code
-            const endpointPattern = new RegExp(
-              `case "${endpoint.replace(/\//g, '\\/')}":[\\s\\S]*?break;`
-            );
-            const match = instructorFunctionCode.match(endpointPattern);
-            
-            if (!match) {
-              return true; // Skip if endpoint not found
-            }
-            
-            const endpointCode = match[0];
+            const endpointCode = getEndpointCode(endpoint);
             
             // Property: Code should not reference sessions table
             const hasSessionsTable = /FROM "sessions"|JOIN "sessions"/.test(endpointCode);

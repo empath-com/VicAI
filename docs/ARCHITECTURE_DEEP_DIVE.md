@@ -83,7 +83,9 @@ Amazon Cognito User Pool handles sign-up, sign-in, and email verification. A cus
 
 ### API Layer
 
-Amazon API Gateway (REST) routes requests to monolithic Lambda handlers per role: `studentFunction.js`, `instructorFunction.js`, and `adminFunction.js`. Each handler uses `httpMethod + resource` switch routing. An OpenAPI/Swagger definition drives the API Gateway configuration.
+Amazon API Gateway (REST) routes requests to Lambda entry points per role: `studentFunction.js`, `instructorFunction.js`, and `adminFunction.js`. Each entry point uses the shared request pipeline (`cdk/lambda/lib/shared/`) to dispatch `METHOD /resource` keys to domain modules under `cdk/lambda/lib/student/`, `cdk/lambda/lib/instructor/` and `cdk/lambda/adminFunction/routes/`. An OpenAPI/Swagger definition drives the API Gateway configuration.
+
+For Phase 3 route moves, run `npx jest equivalence` from `cdk/`. The suite replays the live handlers against the frozen monoliths and compares responses, SQL and SDK calls, including cold-start database initialization. Keep each route's validation and error body in the route itself. Initialization and handler-wide role lookup failures stay outside the route error boundary and reject the Lambda invocation. The role and sign-up Lambda assets exclude `__tests__` at every depth.
 
 ### Real-time Streaming
 

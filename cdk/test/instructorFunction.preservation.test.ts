@@ -23,32 +23,10 @@
  * - DELETE /instructor/delete_patient
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
 import * as fc from 'fast-check';
+import { getEndpointCode } from './helpers/instructorRouteSource';
 
 describe('Preservation Property: Non-Buggy Database Operations', () => {
-  let instructorFunctionCode: string;
-
-  beforeAll(() => {
-    const filePath = path.join(__dirname, '../lambda/lib/instructorFunction.js');
-    instructorFunctionCode = fs.readFileSync(filePath, 'utf-8');
-  });
-
-  /**
-   * Helper: extract the FULL code block for a given endpoint.
-   * Uses the switch case labels to delimit endpoint boundaries.
-   */
-  function getEndpointCode(endpoint: string): string | null {
-    const escaped = endpoint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // Match from this case label to the next case label or the default/end of switch
-    const pattern = new RegExp(
-      `case "${escaped}":[\\s\\S]*?(?=\\n\\s*case "|\\n\\s*default:)`,
-    );
-    const match = instructorFunctionCode.match(pattern);
-    return match ? match[0] : null;
-  }
-
   // ─── Individual endpoint preservation tests ───
 
   describe('GET /instructor/groups - correct table/column naming (Req 3.1, 3.2)', () => {
