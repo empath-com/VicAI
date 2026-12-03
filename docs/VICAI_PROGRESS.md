@@ -2,14 +2,14 @@
 
 Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in the repository) defines the merge phases; the decisions below supersede its branch and VicAI network instructions. **Deployable is an acceptance goal, not a deployment result.**
 
-## Status at a glance - 2026-12-02
+## Status at a glance - 2026-12-03
 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Import, tooling isolation, inventory and guides | Complete, with pre-existing gaps noted below |
 | 1 | CDK restructure and CI/CD integration | Complete for the owner's scope: restructure and idle mode verified offline and by a live staging diff; CI/CD connections deferred by the owner |
 | 2 | Schema union, data and Cognito user migration | Built and tested locally; no data or user migration run (owner instruction); migrations 004–006 apply on the next deploy |
-| 3 | Role Lambdas on a shared request pipeline | Pending |
+| 3 | Role Lambdas on a shared request pipeline | Complete offline: routes moved 1:1 behind a shared pipeline, EC routes added and exposed; not yet deployed to staging. Analytics generation and model selection wait for Phases 4/4A |
 | 4 | Split Python generation helpers and prompts | Pending |
 | 4A | Model catalogue, selection persistence and routing | Pending |
 | 5 | Two voice modules, shared contract and transport decision | Pending; retain existing Sonic path |
@@ -56,6 +56,20 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - [x] Cognito user migration trigger (`b5866d93`), off unless `EC_USER_POOL_ID`/`EC_USER_POOL_CLIENT_ID`/`EC_USER_POOL_REGION` are set; cross-account forgotten-password lookups through an optional `EC_MIGRATION_ROLE_ARN`; `cognito_sub` backfill on sign-in within Cognito's time limit; browser password-flow retry only when built with `VITE_EC_MIGRATION_SIGNIN=true`. Reviewed by GPT-6.1 Sol (five findings fixed). With the keys unset, templates are unchanged. **Not enabled.** See [EC_USER_MIGRATION.md](EC_USER_MIGRATION.md).
 - [ ] Owner decisions before a real migration: EC pool account and role, migration window, `docs/dbschema.png` regeneration, S3 object copy and re-ingestion.
 - Note: `simulation_groups.analytics_enabled` defaults to true as the proposal specifies, so existing GENRx2 groups will produce analytics jobs once Phase 3/4 wire analytics into conclude.
+
+## Phase 3 checklist
+
+- [x] Shared request pipeline and helpers in `cdk/lambda/lib/shared/` (`93872b2c`, `e162efda`), with an equivalence harness that replays every pre-Phase-3 route against frozen copies of the old handlers (SQL, parameters, SDK calls, status, body and headers).
+- [x] Routes moved 1:1 into domain modules: admin 48 (`1bb04692`), student 27 (`67a0cfea`), instructor 68 (`78a81af2`). Equivalence suite unchanged.
+- [x] EC routes added (`21f5ca07`): persona duplication and prompt history, Polly voices and samples, empathy summaries, conversation analytics (read-only), session activity and chat rename, admin stats and the natural-language analytics query (read-only transaction, 3 s timeout, 200-row cap, server-generated organization filter).
+- [x] OpenAPI paths for the 13 new operations, a 1:1 OpenAPI-to-router parity test and a legacy-identifier SQL test (`c4d9774c`).
+- [x] Review by GPT-6.1 Sol; findings fixed (`6c123998`): admin access on the new routes scoped to the caller's organization; persona duplication wired to the ingestion bucket with prefix-scoped `PutObject` and independent cleanup; heartbeats credit at most server-observed time; objective rates count evaluated student attempts only; the admin empathy prompt falls back to the global seed.
+- Intentional behaviour change: `PUT /instructor/edit_patient` now requires group ownership (admins: same organization) and that the persona belongs to the group. Before, any instructor could edit any persona by ID. It also records prompt history.
+- Not exposed, deliberately (listed in the parity test): router routes that GENRx2 never put in OpenAPI (`/student/patient_context`, `/session/messages`, `/instructor/update_voice_settings`, `/admin/update_user_token_limit`, `/admin/update_all_token_limits`). The socket server calls `/student/patient_context` through the text-generation endpoint; check that path in Phase 5.
+- Existing OpenAPI drift recorded in the parity test: `/instructor/generate_access_code` and `get_access_code` are integrated with the admin Lambda; four `/admin/*coverage*`/`*analytics` paths and `/student/update_session_name` have no router route.
+- Existing GENRx2 routes keep their global admin bypass (no organization check); the new EC routes do not. Decide whether to scope the old routes too.
+- Deferred: conversation-analytics backfill routes and the conclude-time analytics fold-in (Phase 4, needs the generator); model-selection fields (Phase 4A); EC log metric filters, alarms and dashboard (follow the pipeline's log events once deployed).
+- [ ] Deploy to VicAI staging and smoke-test each role.
 
 ## Today: VicAI deployable
 
