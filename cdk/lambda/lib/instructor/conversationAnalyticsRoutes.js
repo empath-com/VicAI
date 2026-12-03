@@ -13,14 +13,21 @@ function normalizeRows(rows, numericFields = []) {
 // Groups the caller may read: same organization as the caller, and administrator,
 // creator, group instructor or instructor enrollment.
 function ownedGroupIds(sql, email, isAdmin) {
+  if (isAdmin) {
+    return sql`(
+      SELECT og.simulation_group_id
+      FROM "simulation_groups" og
+      JOIN "users" cu ON cu.organization_id = og.organization_id
+      WHERE cu.user_email = ${email}
+    )`;
+  }
   return sql`(
     SELECT og.simulation_group_id
     FROM "simulation_groups" og
     JOIN "users" cu ON cu.user_email = ${email}
     WHERE cu.organization_id = og.organization_id
       AND (
-        ${isAdmin}::boolean
-        OR og.created_by = cu.user_id
+        og.created_by = cu.user_id
         OR EXISTS (SELECT 1 FROM "group_instructors" gi WHERE gi.simulation_group_id = og.simulation_group_id AND gi.user_id = cu.user_id)
         OR EXISTS (
           SELECT 1 FROM "enrollments" ie
@@ -40,7 +47,19 @@ module.exports = {
     const studentId = query.student_user_id || null;
 
     try {
-      const owned = ownedGroupIds(sql, userEmailAttribute, userRoles.includes("admin"));
+      const isAdmin = userRoles.includes("admin");
+      if (isAdmin) {
+        const [caller] = await sql`
+          SELECT organization_id FROM "users" WHERE user_email = ${userEmailAttribute};
+        `;
+        if (!caller?.organization_id) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden: organization membership required" });
+          return;
+        }
+      }
+
+      const owned = ownedGroupIds(sql, userEmailAttribute, isAdmin);
       const groups = await sql`
         SELECT sg.simulation_group_id, sg.group_name
         FROM "simulation_groups" sg
@@ -155,7 +174,8 @@ module.exports = {
           COUNT(c.chat_id) FILTER (WHERE c.status = 'concluded') AS completed_attempts,
           ROUND(AVG(cas.communication_score), 1) AS average_communication_score,
           ROUND(100.0 * COUNT(c.chat_id) FILTER (WHERE c.status = 'concluded') / NULLIF(COUNT(c.chat_id), 0), 1) AS completion_rate,
-          ROUND(100.0 * AVG(CASE WHEN cas.objective_achieved THEN 1 ELSE 0 END), 1) AS objective_achievement_rate
+          COUNT(cas.objective_achieved) AS objective_evaluated_attempts,
+          ROUND(100.0 * AVG(cas.objective_achieved::integer), 1) AS objective_achievement_rate
         FROM "personas" p
         LEFT JOIN "student_interactions" si ON p.persona_id = si.persona_id
         LEFT JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id AND e.enrollment_type = 'student'
@@ -258,7 +278,7 @@ module.exports = {
         })),
         completion_by_case: normalizeRows(completionByCase, [
           "total_attempts", "completed_attempts", "average_communication_score",
-          "completion_rate", "objective_achievement_rate",
+          "completion_rate", "objective_achievement_rate", "objective_evaluated_attempts",
         ]),
         student_engagement: normalizeRows(studentEngagement, ["login_count", "cases_completed", "active_duration_seconds"]),
         unfinished_attempts: normalizeRows(unfinishedAttempts, ["count"]),

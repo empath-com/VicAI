@@ -2,7 +2,8 @@ const { EMPTY_SUMMARY, summarizeEvaluation } = require("../shared/empathyCriteri
 
 module.exports = {
   "GET /student/empathy_summary": async ({
-    event, sqlConnection, response, userEmailAttribute, logger, verifyEnrollment, verifySessionOwnership,
+    event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment, verifySessionOwnership,
+    verifyGroupInCallerOrganization, verifyChatInCallerOrganization,
   }) => {
     const { simulation_group_id: simulationGroupId, session_id: sessionId, patient_id: personaId } =
       event.queryStringParameters || {};
@@ -13,6 +14,17 @@ module.exports = {
     }
 
     try {
+      // This route has no admin bypass for enrollment or chat ownership.
+      if (await isAdmin(sqlConnection, userEmailAttribute)) {
+        const group = await verifyGroupInCallerOrganization(sqlConnection, simulationGroupId, userEmailAttribute);
+        const chatInScope = group.authorized && (!sessionId ||
+          (await verifyChatInCallerOrganization(sqlConnection, sessionId, userEmailAttribute)).authorized);
+        if (!chatInScope) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
+      }
       const enrollment = await verifyEnrollment(sqlConnection, simulationGroupId, userEmailAttribute);
       if (!enrollment.authorized) {
         response.statusCode = 403;
@@ -69,6 +81,7 @@ module.exports = {
 
   "GET /student/empathy_enabled": async ({
     event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment,
+    verifyGroupInCallerOrganization,
   }) => {
     const simulationGroupId = event.queryStringParameters?.simulation_group_id;
     if (!simulationGroupId) {
@@ -78,13 +91,12 @@ module.exports = {
     }
 
     try {
-      if (!(await isAdmin(sqlConnection, userEmailAttribute))) {
-        const enrollment = await verifyEnrollment(sqlConnection, simulationGroupId, userEmailAttribute);
-        if (!enrollment.authorized) {
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden" });
-          return;
-        }
+      const verifyAccess = await isAdmin(sqlConnection, userEmailAttribute)
+        ? verifyGroupInCallerOrganization : verifyEnrollment;
+      if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden" });
+        return;
       }
 
       const group = await sqlConnection`

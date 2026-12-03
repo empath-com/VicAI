@@ -150,12 +150,22 @@ module.exports = {
     try {
       const organizationId = await requireOrganization(ctx);
       if (!organizationId) return;
-      const [current, ...history] = await sql`
+      const [organizationPrompt, ...history] = await sql`
         SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at
         FROM "empathy_prompt_history"
         WHERE organization_id = ${organizationId}
         ORDER BY created_at DESC NULLS LAST, history_id DESC;
       `;
+      let current = organizationPrompt;
+      if (!current) {
+        [current] = await sql`
+          SELECT prompt_content, empathy_tool
+          FROM "empathy_prompt_history"
+          WHERE organization_id IS NULL
+          ORDER BY created_at DESC NULLS LAST, history_id DESC
+          LIMIT 1;
+        `;
+      }
       return {
         current_prompt: current?.prompt_content || "",
         current_empathy_tool: current?.empathy_tool || "CARE",

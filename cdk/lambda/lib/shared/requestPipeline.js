@@ -44,6 +44,7 @@ function createRoleRequestHandler({
   service = "lambda-api",
   context = {},
 }) {
+  if (!Object.hasOwn(ownedQueryParamsByRole, role)) throw new Error(`Unknown role: "${role}"`);
   const routeMap = buildRouteMap(routeDomains);
   return async (event, lambdaContext) => {
     moduleLogger.init(event, lambdaContext);
@@ -62,7 +63,7 @@ function createRoleRequestHandler({
     else logger.info("Lambda request received", { event: "lambda_request_received" });
 
     // This preamble is deliberately outside the route error boundary.
-    const owned = ownedQueryParamsByRole[role] ?? [];
+    const owned = ownedQueryParamsByRole[role];
     const authorizer = role === "admin" ? undefined : event.requestContext.authorizer;
     const userEmailAttribute = role === "student" ? authorizer.email || null
       : instructor ? authorizer.email : authorizer?.email;

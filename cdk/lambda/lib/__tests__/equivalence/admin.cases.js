@@ -102,6 +102,10 @@ const empathyListQuery = [
   'SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at FROM "empathy_prompt_history" WHERE organization_id = $1 ORDER BY created_at DESC NULLS LAST, history_id DESC;',
   [organization_id],
 ];
+const empathySeedQuery = [
+  'SELECT prompt_content, empathy_tool FROM "empathy_prompt_history" WHERE organization_id IS NULL ORDER BY created_at DESC NULLS LAST, history_id DESC LIMIT 1;',
+  [],
+];
 const empathyRestoreQuery = [
   'SELECT prompt_content, empathy_tool FROM "empathy_prompt_history" WHERE history_id = $1 AND organization_id = $2 LIMIT 1;',
   [history_id, organization_id],
@@ -586,11 +590,13 @@ const secondaryPaths = [
   secondary("POST /admin/update_all_token_limits", "token limit below minimum", 400, {
     body: { token_limit: 999 }, rawBody: true,
   }),
-  secondary("GET /admin/empathy_prompts", "empty prompt history", 200, {
+  secondary("GET /admin/empathy_prompts", "empty organization history falls back to the global seed", 200, {
     sql: [[], []],
     intentionalChange: {
-      sql: [[{ organization_id }], []], queries: [empathyOrgQuery, empathyListQuery],
-      body: { current_prompt: "", current_empathy_tool: "CARE", history: [] },
+      // The global seed supplies the current prompt, but never appears in organization history.
+      sql: [[{ organization_id }], [], [{ prompt_content: empathyPrompt, empathy_tool: "CARE" }]],
+      queries: [empathyOrgQuery, empathyListQuery, empathySeedQuery],
+      body: { current_prompt: empathyPrompt, current_empathy_tool: "CARE", history: [] },
     },
   }),
   secondary("POST /admin/update_empathy_prompt", "blank prompt content", 400, {

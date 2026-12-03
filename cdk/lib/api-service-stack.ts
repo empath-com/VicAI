@@ -22,6 +22,7 @@ import {
   createEmbeddingStorageBucket,
   createModelParameters,
   createRoleLambdas,
+  configureInstructorPersonaAssets,
   createGenerationResources,
 } from "./constructs/business-lambdas";
 import { createFileLambdas, createPresignedUrlLambda } from "./constructs/file-lambdas";
@@ -116,7 +117,7 @@ export class ApiServiceStack extends cdk.Stack {
     const lambdaProps = { id, db, vpcStack, apiLambdaSg };
     const apiLambdaProps = { ...lambdaProps, api, allowedOriginsEnv };
     const modelParameters = createModelParameters(this, { id, dynamoTableName });
-    const { lambdaStudentFunction, lambdaAdminFunction } = createRoleLambdas(this, {
+    const { lambdaStudentFunction, lambdaInstructorFunction, lambdaAdminFunction } = createRoleLambdas(this, {
       ...apiLambdaProps, lambdaRole, userPool, postgres, embeddingStorageBucket,
       bedrockLLMParameter: modelParameters.bedrockLLMParameter,
     });
@@ -136,6 +137,7 @@ export class ApiServiceStack extends cdk.Stack {
       guardrailId, conversationTable, embeddingStorageBucket, lambdaStudentFunction,
     });
     const dataIngestionBucket = createDataIngestionBucket(this, { id, allowedOrigins });
+    configureInstructorPersonaAssets(lambdaInstructorFunction, dataIngestionBucket);
     const docs = createDocsDistribution(this, { id, stackPrefix, dataIngestionBucket, allowedOrigins, cloudFrontWafArn });
     const fileProps = { ...apiLambdaProps, dataIngestionBucket, psycopgLayer, powertoolsLayer, corsLayer };
     createPresignedUrlLambda(this, fileProps);

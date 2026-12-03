@@ -105,6 +105,35 @@ test("body-based empathy restore defaults an unrecognized tool to the CARE snaps
   expect(replay.queries[2].params).toEqual([orgId, "Prompt", "CARE", "submit_empathy_evaluation", "strict", "1"]);
 });
 
+describe("GET /admin/empathy_prompts", () => {
+  const route = "GET /admin/empathy_prompts";
+
+  test("returns the latest global seed as current only when organization history is empty", async () => {
+    const replay = setup([admin, org, [], [{ prompt_content: "Seed prompt", empathy_tool: "PRISM" }]]);
+    expect(await replay.call(route)).toEqual({
+      status: 200, body: { current_prompt: "Seed prompt", current_empathy_tool: "PRISM", history: [] },
+    });
+    expect(replay.queries[2]).toMatchObject({ params: [orgId] });
+    expect(replay.queries[2].text).toContain("WHERE organization_id = $1");
+    expect(replay.queries[3].text).toContain("WHERE organization_id IS NULL ORDER BY created_at DESC NULLS LAST, history_id DESC LIMIT 1");
+  });
+
+  test("uses organization prompts without querying the seed when organization history exists", async () => {
+    const previous = { history_id: "previous", prompt_content: "Earlier prompt", empathy_tool: "CARE" };
+    const replay = setup([admin, org, [{ prompt_content: "Organization prompt", empathy_tool: "NURSE" }, previous]]);
+    expect(await replay.call(route)).toEqual({
+      status: 200, body: { current_prompt: "Organization prompt", current_empathy_tool: "NURSE", history: [previous] },
+    });
+  });
+
+  test("preserves the empty response when no global seed exists either", async () => {
+    const replay = setup([admin, org, [], []]);
+    expect(await replay.call(route)).toEqual({
+      status: 200, body: { current_prompt: "", current_empathy_tool: "CARE", history: [] },
+    });
+  });
+});
+
 test.each([
   "DELETE FROM users",
   "WITH a_data AS (UPDATE users SET user_id = 'x' RETURNING *) SELECT * FROM a_data",

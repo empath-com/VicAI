@@ -4,23 +4,46 @@ function copySource(bucket, key) {
   return `${bucket}/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
 }
 
-// The S3 SDK is loaded on first use; personas without stored files never need it.
+// Load the S3 SDK only for duplication requests.
 function s3() {
   const sdk = require("@aws-sdk/client-s3");
   return { sdk, client: new sdk.S3Client({}) };
 }
 
-async function deleteCopiedObjects(bucket, keys) {
+async function deleteCopiedObjects(bucket, keys, logger) {
   const { sdk, client } = s3();
   for (let index = 0; index < keys.length; index += 1000) {
-    await client.send(new sdk.DeleteObjectsCommand({
-      Bucket: bucket,
-      Delete: { Objects: keys.slice(index, index + 1000).map((Key) => ({ Key })) },
-    }));
+    try {
+      const { Errors } = await client.send(new sdk.DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: { Objects: keys.slice(index, index + 1000).map((Key) => ({ Key })) },
+      }));
+      if (Errors?.length) logger.error("Duplicate S3 cleanup partially failed", { errors: Errors });
+    } catch (error) {
+      logger.error("Duplicate S3 cleanup failed", { error: error.message, stack: error.stack });
+    }
   }
 }
 
-async function copyPersonaAssets(bucket, sourcePrefix, destinationPrefix, sourcePersonaId, destinationPersonaId, copiedKeys) {
+function assetPathUnderPrefix(key, prefix) {
+  if (typeof key !== "string" || !key.startsWith(prefix)) {
+    throw new Error("Persona asset key is outside its expected prefix");
+  }
+  const path = key.slice(prefix.length);
+  if (path.includes("\\") || path.split("/").some((part) => part === "." || part === "..")) {
+    throw new Error("Persona asset key contains an unsafe path");
+  }
+  return path;
+}
+
+function renameProfilePicture(path, sourcePersonaId, destinationPersonaId) {
+  const profilePrefix = `profile_picture/${sourcePersonaId}_profile_pic.`;
+  return path.startsWith(profilePrefix)
+    ? `profile_picture/${destinationPersonaId}_profile_pic.${path.slice(profilePrefix.length)}`
+    : path;
+}
+
+async function copyPersonaAssets(bucket, sourcePrefix, destinationPrefix, sourcePersonaId, destinationPersonaId, attemptedKeys) {
   const { sdk, client } = s3();
   let continuationToken;
   do {
@@ -28,17 +51,18 @@ async function copyPersonaAssets(bucket, sourcePrefix, destinationPrefix, source
       Bucket: bucket, Prefix: sourcePrefix, ContinuationToken: continuationToken,
     }));
     for (const { Key: sourceKey } of page.Contents || []) {
-      const assetPath = sourceKey.slice(sourcePrefix.length).replace(
-        `profile_picture/${sourcePersonaId}_profile_pic.`,
-        `profile_picture/${destinationPersonaId}_profile_pic.`,
+      const assetPath = renameProfilePicture(
+        assetPathUnderPrefix(sourceKey, sourcePrefix), sourcePersonaId, destinationPersonaId,
       );
       const destinationKey = `${destinationPrefix}${assetPath}`;
+      // Include in-flight copies: a failed request can have reached S3.
+      attemptedKeys.push(destinationKey);
       await client.send(new sdk.CopyObjectCommand({
         Bucket: bucket, CopySource: copySource(bucket, sourceKey), Key: destinationKey,
       }));
-      copiedKeys.push(destinationKey);
     }
     continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    if (page.IsTruncated && !continuationToken) throw new Error("Missing S3 continuation token");
   } while (continuationToken);
 }
 
@@ -50,6 +74,7 @@ function forbidden(response) {
 module.exports = {
   "GET /instructor/persona_prompt_history": async ({
     event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyPersonaOwnership,
+    verifyPersonaInCallerOrganization,
   }) => {
     const { persona_id: personaId, prompt_kind: promptKind = "text" } = event.queryStringParameters || {};
     if (!personaId) {
@@ -64,13 +89,13 @@ module.exports = {
     }
 
     try {
-      if (!userRoles.includes("admin")) {
-        const authz = await verifyPersonaOwnership(sqlConnection, personaId, userEmailAttribute);
-        if (!authz.authorized) {
-          logger.warn("Forbidden: instructor does not own persona", { personaId, userEmailAttribute });
-          forbidden(response);
-          return;
-        }
+      const admin = userRoles.includes("admin");
+      const verifyAccess = admin ? verifyPersonaInCallerOrganization : verifyPersonaOwnership;
+      const authz = await verifyAccess(sqlConnection, personaId, userEmailAttribute);
+      if (!authz.authorized) {
+        logger.warn("Forbidden: caller cannot access persona", { personaId, userEmailAttribute });
+        forbidden(response);
+        return;
       }
 
       const history = await sqlConnection`
@@ -92,6 +117,7 @@ module.exports = {
   "POST /instructor/duplicate_patient": async ({
     event, sqlConnection, response, userEmailAttribute, userRoles, logger,
     verifyPersonaOwnership, verifyGroupOwnership,
+    verifyPersonaInCallerOrganization, verifyGroupInCallerOrganization,
   }) => {
     const { source_persona_id: sourcePersonaId, destination_simulation_group_id: destinationGroupId } =
       event.queryStringParameters || {};
@@ -118,18 +144,19 @@ module.exports = {
     }
 
     try {
-      if (!userRoles.includes("admin")) {
-        const sourceAuthz = await verifyPersonaOwnership(sqlConnection, sourcePersonaId, userEmailAttribute);
-        const destinationAuthz = sourceAuthz.authorized
-          ? await verifyGroupOwnership(sqlConnection, destinationGroupId, userEmailAttribute)
-          : { authorized: false };
-        if (!destinationAuthz.authorized) {
-          logger.warn("Forbidden: instructor does not own the persona or destination group", {
-            sourcePersonaId, destinationGroupId, userEmailAttribute,
-          });
-          forbidden(response);
-          return;
-        }
+      const admin = userRoles.includes("admin");
+      const verifySource = admin ? verifyPersonaInCallerOrganization : verifyPersonaOwnership;
+      const verifyDestination = admin ? verifyGroupInCallerOrganization : verifyGroupOwnership;
+      const sourceAuthz = await verifySource(sqlConnection, sourcePersonaId, userEmailAttribute);
+      const destinationAuthz = sourceAuthz.authorized
+        ? await verifyDestination(sqlConnection, destinationGroupId, userEmailAttribute)
+        : { authorized: false };
+      if (!destinationAuthz.authorized) {
+        logger.warn("Forbidden: caller cannot access the persona or destination group", {
+          sourcePersonaId, destinationGroupId, userEmailAttribute,
+        });
+        forbidden(response);
+        return;
       }
 
       const sources = await sqlConnection`
@@ -146,7 +173,7 @@ module.exports = {
       }
 
       const destinations = await sqlConnection`
-        SELECT organization_id FROM "simulation_groups"
+        SELECT simulation_group_id, organization_id FROM "simulation_groups"
         WHERE simulation_group_id = ${destinationGroupId};
       `;
       if (!destinations.length) {
@@ -170,15 +197,18 @@ module.exports = {
         personaName = `Copy ${copyNumber} of ${source.persona_name}`;
       }
 
-      const sourcePrefix = `${source.simulation_group_id}/${sourcePersonaId}/`;
-      // Rows without a filepath under the source prefix have no S3 object to copy.
+      const bucket = process.env.DATA_INGESTION_BUCKET;
+      if (!bucket) throw new Error(BUCKET_MISSING);
+
+      const sourcePrefix = `${source.simulation_group_id}/${source.persona_id}/`;
+      // The listing is authoritative for S3 copies, including assets without a data row.
       const personaData = (await sqlConnection`
-        SELECT filetype, filename, filepath, metadata, file_number, display_name, s3_bucket_reference
+        SELECT filetype, filename, filepath, metadata, file_number, display_name
         FROM "persona_data"
         WHERE persona_id = ${sourcePersonaId};
       `).filter((file) => file.filepath?.startsWith(sourcePrefix));
-      const bucket = personaData[0]?.s3_bucket_reference || process.env.DATA_INGESTION_BUCKET;
-      if (personaData.length > 0 && !bucket) throw new Error(BUCKET_MISSING);
+      const filePaths = personaData.map((file) => assetPathUnderPrefix(file.filepath, sourcePrefix));
+      const destinationGroupPrefix = `${destinations[0].simulation_group_id}/`;
 
       const [{ next_persona_number: personaNumber }] = await sqlConnection`
         SELECT COALESCE(MAX(persona_number), 0) + 1 AS next_persona_number
@@ -200,15 +230,16 @@ module.exports = {
           RETURNING *;
         `;
 
-        const newPrefix = `${destinationGroupId}/${newPersona.persona_id}/`;
-        for (const file of personaData) {
+        const newPrefix = `${destinationGroupPrefix}${newPersona.persona_id}/`;
+        for (const [index, file] of personaData.entries()) {
+          const path = renameProfilePicture(filePaths[index], source.persona_id, newPersona.persona_id);
           await sql`
             INSERT INTO "persona_data" (
               file_id, persona_id, filetype, filename, filepath, s3_bucket_reference,
               metadata, file_number, display_name, time_uploaded
             ) VALUES (
               uuid_generate_v4(), ${newPersona.persona_id}, ${file.filetype}, ${file.filename},
-              ${newPrefix + file.filepath.slice(sourcePrefix.length)}, ${bucket},
+              ${newPrefix + path}, ${bucket},
               ${file.metadata}, ${file.file_number}, ${file.display_name}, CURRENT_TIMESTAMP
             );
           `;
@@ -267,26 +298,37 @@ module.exports = {
         return newPersona;
       });
 
-      if (bucket) {
-        const copiedKeys = [];
+      // S3 copy notifications can trigger ingestion immediately, so commit the
+      // persona and its data rows first, then compensate if copying fails.
+      const attemptedKeys = [];
+      try {
+        await copyPersonaAssets(
+          bucket, sourcePrefix, `${destinationGroupPrefix}${duplicate.persona_id}/`,
+          source.persona_id, duplicate.persona_id, attemptedKeys,
+        );
+        response.body = JSON.stringify(duplicate);
+      } catch (copyError) {
         try {
-          await copyPersonaAssets(
-            bucket, sourcePrefix, `${destinationGroupId}/${duplicate.persona_id}/`,
-            sourcePersonaId, duplicate.persona_id, copiedKeys,
-          );
-        } catch (copyError) {
-          try {
-            await deleteCopiedObjects(bucket, copiedKeys);
-            await sqlConnection`DELETE FROM "personas" WHERE persona_id = ${duplicate.persona_id};`;
-          } catch (cleanupError) {
-            logger.error("Duplicate cleanup failed", { error: cleanupError.message, stack: cleanupError.stack });
-          }
-          throw copyError;
+          await sqlConnection.begin(async (sql) => {
+            await sql`
+              DELETE FROM "user_engagement_log"
+              WHERE persona_id = ${duplicate.persona_id}
+                AND engagement_type = 'instructor_duplicated_patient';
+            `;
+            await sql`DELETE FROM "personas" WHERE persona_id = ${duplicate.persona_id};`;
+          });
+        } catch (cleanupError) {
+          logger.error("Duplicate database cleanup failed", { error: cleanupError.message, stack: cleanupError.stack });
         }
+        try {
+          if (attemptedKeys.length) await deleteCopiedObjects(bucket, attemptedKeys, logger);
+        } catch (cleanupError) {
+          logger.error("Duplicate S3 cleanup failed", { error: cleanupError.message, stack: cleanupError.stack });
+        }
+        throw copyError;
       }
 
       response.statusCode = 201;
-      response.body = JSON.stringify(duplicate);
     } catch (err) {
       response.statusCode = 500;
       logger.error("Operation failed", { error: err.message, stack: err.stack });

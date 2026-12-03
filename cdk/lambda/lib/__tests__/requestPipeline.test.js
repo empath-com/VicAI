@@ -47,6 +47,10 @@ function setup(options = {}) {
   return { sql, run, getDbConnection, handler };
 }
 
+test.each([undefined, "unknown", "toString"])("rejects unknown role %p at construction", (role) => {
+  expect(() => pipeline.createRoleRequestHandler({ role, routeDomains: [] })).toThrow("Unknown role");
+});
+
 test("uses authorizer email and exposes SQL, authz helpers and request logging", async () => {
   const handler = jest.fn(({ userEmailAttribute }) => {
     moduleLogger.info("Route module message");

@@ -33,6 +33,14 @@ const orgQuery = { organization_id: orgId };
 const instructorLookup = [{ user_id: instructorId }];
 const studentLookup = [{ user_id: studentId }];
 const authorized = [{ "?column?": 1 }];
+const editGroupOwnershipQuery = [
+  "SELECT 1 FROM users u WHERE u.user_email = $1 AND ( EXISTS ( SELECT 1 FROM simulation_groups sg WHERE sg.simulation_group_id = $2 AND sg.created_by = u.user_id ) OR EXISTS ( SELECT 1 FROM group_instructors gi WHERE gi.simulation_group_id = $3 AND gi.user_id = u.user_id ) OR EXISTS ( SELECT 1 FROM enrollments e WHERE e.simulation_group_id = $4 AND e.user_id = u.user_id AND e.enrollment_type = 'instructor' ) );",
+  [instructorEmail, groupId, groupId, groupId],
+];
+const editPersonaMembershipQuery = [
+  'SELECT persona_prompt, voice_persona_prompt FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
+  [personaId, groupId],
+];
 
 const groupBody = {
   group_name: "Medication review workshop",
@@ -189,17 +197,19 @@ const happyPaths = [
     query: groupPersonaQuery,
     body: { ...patientBody, voice_enabled: false, voice_id: "tiffany" },
     sql: [[], [], []],
-    // Live route also reads the stored prompts and records replaced ones in persona_prompt_history.
+    // Live route requires access to the supplied group and persona membership,
+    // updates only within that group, and retains replaced prompts in history.
     intentionalChange: {
-      sql: [[], [{ persona_prompt: "Old text prompt", voice_persona_prompt: "Old voice prompt" }], [], [], [], []],
+      sql: [authorized, [{ persona_prompt: "Old text prompt", voice_persona_prompt: "Old voice prompt" }],
+        [], [{ persona_id: personaId }], [], [], []],
       queries: [
+        editGroupOwnershipQuery,
+        editPersonaMembershipQuery,
         ['SELECT * FROM "personas" WHERE simulation_group_id = $1 AND persona_name = $2 AND persona_id != $3;',
           [groupId, patientBody.persona_name, personaId]],
-        ['SELECT persona_prompt, voice_persona_prompt FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
-          [personaId, groupId]],
-        ['UPDATE "personas" SET persona_name = $1, persona_age = $2, persona_gender = $3, persona_prompt = $4, voice_enabled = $5, voice_id = $6, voice_persona_prompt = $7 WHERE persona_id = $8;',
+        ['UPDATE "personas" SET persona_name = $1, persona_age = $2, persona_gender = $3, persona_prompt = $4, voice_enabled = $5, voice_id = $6, voice_persona_prompt = $7 WHERE persona_id = $8 AND simulation_group_id = $9 RETURNING persona_id;',
           [patientBody.persona_name, patientBody.persona_age, patientBody.persona_gender, patientBody.persona_prompt,
-            false, "tiffany", patientBody.voice_persona_prompt, personaId]],
+            false, "tiffany", patientBody.voice_persona_prompt, personaId, groupId]],
         ...[["text", "Old text prompt"], ["voice", "Old voice prompt"]].map(([kind, content]) => [
           'INSERT INTO "persona_prompt_history" (persona_id, prompt_kind, prompt_content, modified_by) VALUES ( $1, $2, $3, (SELECT user_id FROM "users" WHERE user_email = $4) );',
           [personaId, kind, content, instructorEmail]]),
@@ -710,7 +720,15 @@ const secondaryPaths = [
   ["PUT update_metadata", "inserts metadata when no record exists", 200, { sql: [[], [], [file]] }],
   ["POST create_patient", "duplicate patient name", 400, { sql: [[patient]] }],
   ["PUT reorder_patient", "empty persona name", 400, { body: { persona_name: "" } }],
-  ["PUT edit_patient", "duplicate patient name", 400, { sql: [[patient]] }],
+  ["PUT edit_patient", "duplicate patient name", 400, {
+    sql: [[patient]],
+    intentionalChange: {
+      sql: [authorized, [patient], [patient]],
+      queries: [editGroupOwnershipQuery, editPersonaMembershipQuery,
+        ['SELECT * FROM "personas" WHERE simulation_group_id = $1 AND persona_name = $2 AND persona_id != $3;',
+          [groupId, patientBody.persona_name, personaId]]],
+    },
+  }],
   ["PUT prompt", "authorized group disappeared", 404, { sql: [authorized, []] }],
   ["GET view_students", "no students enrolled", 200, { sql: [[]] }],
   ["DELETE delete_student", "student not found in group", 404, { sql: [studentLookup, []] }],

@@ -75,30 +75,97 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+describe("EC heartbeat and conversation analytics accounting", () => {
+  const analyticsRoute = "GET /instructor/conversation_analytics";
+  const groups = [{ simulation_group_id: ids.group, group_name: "G" }];
+  const admin = [{ roles: ["admin"] }];
+  const membership = [{ organization_id: ids.org }];
+
+  test("the heartbeat update anchors the first report and caps concurrent or replayed credit", async () => {
+    const firstHeartbeat = {
+      session_id: ids.chat, active_duration_seconds: 0, last_activity_at: "2026-03-16T15:00:00.000Z",
+    };
+    const replay = setup("student", [one, [firstHeartbeat]]);
+    expect(await replay.call("POST /student/record_session_activity", {
+      query: { simulation_group_id: ids.group, session_id: ids.chat },
+      body: { active_seconds: 120 },
+    })).toEqual({ status: 200, body: firstHeartbeat });
+
+    const { text, params } = replay.queries[1];
+    expect(params).toEqual([120, ids.chat, "learner@example.test", ids.group]);
+    expect(text).toContain('UPDATE "chats" c SET active_duration_seconds = c.active_duration_seconds + LEAST(');
+    expect(text).toContain("$1::integer, 120, GREATEST(0, COALESCE(FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - c.last_activity_at))), 0))");
+    expect(text).toContain("last_activity_at = GREATEST(c.last_activity_at, CURRENT_TIMESTAMP)");
+  });
+
+  test("case objective rates use scored student attempts and return the denominator", async () => {
+    const completion = [
+      { persona_id: ids.persona, total_attempts: "4", objective_evaluated_attempts: "2", objective_achievement_rate: "50.0" },
+      { persona_id: ids.newPersona, total_attempts: "1", objective_evaluated_attempts: "0", objective_achievement_rate: null },
+    ];
+    const replay = instructor(groups, [], [], [], [], [], [], completion, [], []);
+    const { status, body } = await replay.call(analyticsRoute);
+    expect(status).toBe(200);
+    expect(body.completion_by_case).toMatchObject([
+      { total_attempts: 4, objective_evaluated_attempts: 2, objective_achievement_rate: 50 },
+      { total_attempts: 1, objective_evaluated_attempts: 0, objective_achievement_rate: 0 },
+    ]);
+    const { text } = replay.queries.find(({ text }) => text.includes("AS objective_achievement_rate"));
+    expect(text).toContain("e.enrollment_type = 'student'");
+    expect(text).toContain('LEFT JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id AND e.enrollment_id IS NOT NULL');
+    expect(text).toContain("COUNT(cas.objective_achieved) AS objective_evaluated_attempts");
+    expect(text).toContain("AVG(cas.objective_achieved::integer)");
+  });
+
+  test("an admin can read groups in their organization without an instructor assignment", async () => {
+    const replay = setup("instructor", [admin, membership, groups, [], [], [], [], [], [], [], [], []]);
+    const { status, body } = await replay.call(analyticsRoute, { query: { simulation_group_id: ids.group } });
+    expect(status).toBe(200);
+    expect(body.filters.groups).toEqual(groups);
+    for (const { text, params } of replay.queries.slice(2)) {
+      expect(text).toContain('JOIN "users" cu ON cu.organization_id = og.organization_id WHERE cu.user_email =');
+      expect(text).not.toContain("og.created_by");
+      expect(params).toContain("learner@example.test");
+    }
+  });
+
+  test("an admin cannot read a group outside their organization", async () => {
+    const replay = setup("instructor", [admin, membership, groups]);
+    expect((await replay.call(analyticsRoute, { query: { simulation_group_id: ids.destination } })).status).toBe(403);
+  });
+
+  test("an admin without an organization is denied even without a group filter", async () => {
+    const replay = setup("instructor", [admin, [{ organization_id: null }]]);
+    expect(await replay.call(analyticsRoute)).toEqual({
+      status: 403, body: { error: "Forbidden: organization membership required" },
+    });
+  });
+});
+
 describe("student routes", () => {
   const sessionQuery = { simulation_group_id: ids.group, session_id: ids.chat };
 
   test("empathy_summary clamps the latest evaluation and scopes SQL", async () => {
     const replay = setup("student", [
-      [{ enrollment_id: ids.enrollment }], one,
+      [{ roles: ["student"] }], [{ enrollment_id: ids.enrollment }], one,
       [{ empathy_evaluation: { evaluation_tool: "PRISM", prepare: 9, recognise: 0, interact: 4 } }],
     ]);
     const { status, body } = await replay.call("GET /student/empathy_summary", { query: sessionQuery });
     expect(status).toBe(200);
     expect(body).toMatchObject({ empathy_tool: "PRISM", prepare: 5, recognise: 1, interact: 4, self_assess: 3 });
-    const { text, params } = replay.queries[2];
+    const { text, params } = replay.queries[3];
     expect(text).toContain("e.enrollment_type <> 'preview'");
     expect(text).toContain("u.organization_id = sg.organization_id");
     expect(params).toContain(ids.enrollment);
   });
 
   test("empathy_summary denies a student who is not enrolled", async () => {
-    const replay = setup("student", [denied]);
+    const replay = setup("student", [[{ roles: ["student"] }], denied]);
     expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
   });
 
   test("empathy_summary denies a chat owned by someone else", async () => {
-    const replay = setup("student", [[{ enrollment_id: ids.enrollment }], denied]);
+    const replay = setup("student", [[{ roles: ["student"] }], [{ enrollment_id: ids.enrollment }], denied]);
     expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
   });
 
@@ -150,6 +217,51 @@ describe("student routes", () => {
     expect((await replay.call("PUT /student/update_chat_name", { query: { session_id: ids.chat }, body: { chat_name: "x" } })).status)
       .toBe(403);
   });
+
+  test.each([
+    ["PUT /student/update_chat_name", { session_id: ids.chat }, { chat_name: "Visit" }, ids.chat],
+    ["GET /student/empathy_enabled", { simulation_group_id: ids.group }, null, ids.group],
+    ["GET /student/empathy_summary", sessionQuery, null, ids.group],
+  ])("%s denies admins without an organization match", async (route, query, body, resourceId) => {
+    const replay = setup("student", [[{ roles: ["admin"] }], denied]);
+    expect(await replay.call(route, { query, body })).toEqual({ status: 403, body: { error: "Forbidden" } });
+    expect(replay.queries[1]).toMatchObject({
+      text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"),
+      params: [resourceId, "learner@example.test"],
+    });
+  });
+
+  test("empathy_summary denies a cross-organization chat even for an in-organization group", async () => {
+    const replay = setup("student", [[{ roles: ["admin"] }], one, denied]);
+    expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
+    expect(replay.queries[2].params).toEqual([ids.chat, "learner@example.test"]);
+  });
+
+  test("update_chat_name lets an admin rename an in-organization chat", async () => {
+    const replay = setup("student", [[{ roles: ["admin"] }], one, [{ chat_id: ids.chat, chat_name: "Visit" }]]);
+    expect((await replay.call("PUT /student/update_chat_name", {
+      query: { session_id: ids.chat }, body: { chat_name: "Visit" },
+    })).status).toBe(200);
+  });
+});
+
+describe("instructor empathy summary organization scope", () => {
+  const query = { simulation_group_id: ids.group, student_email: "student@example.test" };
+
+  test("denies admins without an organization match", async () => {
+    const replay = setup("instructor", [[{ roles: ["admin"] }], denied]);
+    expect((await replay.call("GET /instructor/empathy_summary", { query })).status).toBe(403);
+    expect(replay.queries[1]).toMatchObject({
+      text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"),
+      params: [ids.group, "learner@example.test"],
+    });
+  });
+
+  test("returns the summary for an admin in the group's organization", async () => {
+    const replay = setup("instructor", [[{ roles: ["admin"] }], one,
+      [{ enrollment_id: ids.enrollment, organization_id: ids.org, empathy_tool_override: "CARE" }], []]);
+    expect((await replay.call("GET /instructor/empathy_summary", { query })).status).toBe(200);
+  });
 });
 
 describe("instructor prompt history, edit_patient and voices", () => {
@@ -172,13 +284,30 @@ describe("instructor prompt history, edit_patient and voices", () => {
   });
 
   test("edit_patient records the replaced text prompt only when it changes", async () => {
-    const replay = instructor([], [{ persona_prompt: "old text", voice_persona_prompt: null }], [], [], []);
+    const replay = instructor(one, [{ persona_prompt: "old text", voice_persona_prompt: null }], [],
+      [{ persona_id: ids.persona }], [], []);
     expect((await replay.call("PUT /instructor/edit_patient", { query: editQuery, body: editBody })).status).toBe(200);
-    expect(replay.queries[4].params).toEqual([ids.persona, "text", "old text", "learner@example.test"]);
+    expect(replay.queries[4].text).toContain("WHERE persona_id = $8 AND simulation_group_id = $9");
+    expect(replay.queries[5].params).toEqual([ids.persona, "text", "old text", "learner@example.test"]);
 
-    const unchanged = instructor([], [{ persona_prompt: "new text", voice_persona_prompt: null }], [], []);
+    const unchanged = instructor(one, [{ persona_prompt: "new text", voice_persona_prompt: null }], [],
+      [{ persona_id: ids.persona }], []);
     expect((await unchanged.call("PUT /instructor/edit_patient", { query: editQuery, body: editBody })).status).toBe(200);
     expect(unchanged.queries.some(({ text }) => text.includes("persona_prompt_history"))).toBe(false);
+  });
+
+  test.each([
+    ["an instructor who does not own the group", "instructor", [denied]],
+    ["an instructor editing a persona outside the owned group", "instructor", [one, denied]],
+    ["an admin outside the group's organization", "admin", [denied]],
+  ])("edit_patient denies %s without writing", async (_reason, role, script) => {
+    const replay = setup("instructor", [[{ roles: [role] }], ...script]);
+    expect(await replay.call("PUT /instructor/edit_patient", { query: editQuery, body: editBody }))
+      .toEqual({ status: 403, body: { error: "Forbidden: you do not own this resource" } });
+    expect(replay.queries.some(({ text }) => text.startsWith("UPDATE"))).toBe(false);
+    if (role === "admin") {
+      expect(replay.queries[1].text).toContain("JOIN users u ON u.organization_id = sg.organization_id");
+    }
   });
 
   test("polly_voices returns sorted voices and voice_sample returns base64 audio", async () => {
@@ -215,37 +344,51 @@ describe("instructor duplicate_patient", () => {
   };
   const file = {
     filetype: "pdf", filename: "history.pdf", filepath: `${ids.group}/${ids.persona}/documents/history.pdf`,
-    metadata: null, file_number: 1, display_name: "History", s3_bucket_reference: "ingestion-bucket",
+    metadata: null, file_number: 1, display_name: "History", s3_bucket_reference: "wrong-bucket",
   };
-  const profile = { ...file, filetype: "png", filename: `${ids.persona}_profile_pic.png`,
-    filepath: `${ids.group}/${ids.persona}/profile_picture/${ids.persona}_profile_pic.png` };
+  const profile = `${ids.group}/${ids.persona}/profile_picture/${ids.persona}_profile_pic.png`;
+  const sourcePrefix = `${ids.group}/${ids.persona}/`;
+  const destinationPrefix = `${ids.destination}/${ids.newPersona}/`;
   const created = { ...source, persona_id: ids.newPersona, simulation_group_id: ids.destination, persona_name: "Copy 2 of Morgan" };
 
   // Lookups, then the transaction: persona, one row per file, media, 3 assignments, interactions, log.
   const script = (files, names = [{ persona_name: "Copy of Morgan" }]) => [
-    one, one, [source], [{ organization_id: ids.org }], names, files, [{ next_persona_number: 3 }],
+    one, one, [source], [{ simulation_group_id: ids.destination, organization_id: ids.org }], names, files,
+    [{ next_persona_number: 3 }],
     [created], ...files.map(() => []), [], [], [], [], [], [],
   ];
 
   test("copies the persona, data rows, assets and assignments across groups", async () => {
     mockS3
-      .mockResolvedValueOnce({ Contents: [{ Key: file.filepath }, { Key: profile.filepath }] })
+      .mockResolvedValueOnce({
+        Contents: [{ Key: file.filepath }], IsTruncated: true, NextContinuationToken: "page2",
+      })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Contents: [{ Key: profile }, { Key: `${sourcePrefix}info/notes + tips.pdf` }] })
       .mockResolvedValue({});
-    const replay = instructor(...script([file, profile]));
+    const replay = instructor(...script([file]));
     const result = await replay.call("POST /instructor/duplicate_patient", { query });
     expect(result).toMatchObject({ status: 201, body: { persona_id: ids.newPersona, persona_name: "Copy 2 of Morgan" } });
 
     const insert = replay.queries[8];
     expect(insert.params).toEqual(expect.arrayContaining([ids.destination, "Copy 2 of Morgan", 3, "tiffany", "voice"]));
     const dataInsert = replay.queries.find(({ text }) => text.includes('INTO "persona_data"'));
-    expect(dataInsert.params).toContain(`${ids.destination}/${ids.newPersona}/documents/history.pdf`);
+    expect(dataInsert.params).toEqual(expect.arrayContaining([`${destinationPrefix}documents/history.pdf`, "ingestion-bucket"]));
+    expect(dataInsert.params).not.toContain("wrong-bucket");
     expect(replay.queries.map(({ text }) => text).join("\n")).toEqual(expect.stringContaining('INTO "persona_media"'));
 
-    const copies = mockS3.mock.calls.filter(([{ type }]) => type === "copy").map(([{ input }]) => input.Key);
-    expect(copies).toEqual([
-      `${ids.destination}/${ids.newPersona}/documents/history.pdf`,
-      `${ids.destination}/${ids.newPersona}/profile_picture/${ids.newPersona}_profile_pic.png`,
+    const commands = mockS3.mock.calls.map(([command]) => command);
+    expect(commands.every(({ input }) => input.Bucket === "ingestion-bucket")).toBe(true);
+    expect(commands.filter(({ type }) => type === "list").map(({ input }) => input)).toEqual([
+      { Bucket: "ingestion-bucket", Prefix: sourcePrefix, ContinuationToken: undefined },
+      { Bucket: "ingestion-bucket", Prefix: sourcePrefix, ContinuationToken: "page2" },
     ]);
+    expect(commands.filter(({ type }) => type === "copy").map(({ input }) => input.Key)).toEqual([
+      `${destinationPrefix}documents/history.pdf`,
+      `${destinationPrefix}profile_picture/${ids.newPersona}_profile_pic.png`,
+      `${destinationPrefix}info/notes + tips.pdf`,
+    ]);
+    expect(commands.at(-1).input.CopySource).toBe(`ingestion-bucket/${sourcePrefix}info/notes%20%2B%20tips.pdf`);
   });
 
   test("denies an unowned destination before any insert or S3 call", async () => {
@@ -261,24 +404,73 @@ describe("instructor duplicate_patient", () => {
     expect(replay.sql.begin).not.toHaveBeenCalled();
   });
 
-  test("removes copied objects and the new persona when the S3 copy fails", async () => {
+  test.each(["failed request", "per-object error", "database failure"])("attempts both cleanups after a copy error (%s)", async (failure) => {
     mockS3
-      .mockResolvedValueOnce({ Contents: [{ Key: file.filepath }, { Key: profile.filepath }] })
+      .mockResolvedValueOnce({ Contents: [{ Key: file.filepath }, { Key: profile }] })
       .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error("copy failed"))
-      .mockResolvedValue({});
-    const replay = instructor(...script([file, profile]), []);
+      .mockRejectedValueOnce(new Error("copy failed"));
+    const partialErrors = [{ Key: `${destinationPrefix}documents/history.pdf`, Code: "AccessDenied" }];
+    if (failure === "failed request") mockS3.mockRejectedValueOnce(new Error("delete failed"));
+    else mockS3.mockResolvedValueOnce(failure === "per-object error" ? { Errors: partialErrors } : {});
+    const replay = instructor(...script([file]), [], failure === "database failure" ? { reject: "database offline" } : []);
+
     expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(500);
     const deleted = mockS3.mock.calls.find(([{ type }]) => type === "delete")[0].input.Delete.Objects;
-    expect(deleted).toEqual([{ Key: `${ids.destination}/${ids.newPersona}/documents/history.pdf` }]);
+    expect(deleted).toEqual([
+      { Key: `${destinationPrefix}documents/history.pdf` },
+      { Key: `${destinationPrefix}profile_picture/${ids.newPersona}_profile_pic.png` },
+    ]);
     expect(replay.queries.at(-1).text).toContain('DELETE FROM "personas"');
+    expect(replay.queries.at(-1).params).toEqual([ids.newPersona]);
+    const logs = console.error.mock.calls.flat().join(" ");
+    const loggedFailure = {
+      "failed request": "delete failed",
+      "per-object error": "AccessDenied",
+      "database failure": "database offline",
+    };
+    expect(logs).toContain(loggedFailure[failure]);
+  });
+
+  test("logs cleanup initialization errors without masking the original copy error", async () => {
+    const { S3Client } = require("@aws-sdk/client-s3");
+    S3Client.mockImplementationOnce(() => ({ send: mockS3 })).mockImplementationOnce(() => {
+      throw new Error("cleanup initialization failed");
+    });
+    mockS3
+      .mockResolvedValueOnce({ Contents: [{ Key: file.filepath }] })
+      .mockRejectedValueOnce(new Error("copy failed"));
+    const replay = instructor(...script([file]), [], []);
+    expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(500);
+    expect(replay.queries.at(-1).text).toContain('DELETE FROM "personas"');
+    const errors = console.error.mock.calls.map(([log]) => JSON.parse(log));
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: "Duplicate S3 cleanup failed", error: "cleanup initialization failed" }),
+      expect.objectContaining({ message: "Operation failed", error: "copy failed" }),
+    ]));
+  });
+
+  test.each([
+    `${ids.destination}/${ids.persona}/documents/history.pdf`,
+    `${sourcePrefix}documents/../history.pdf`,
+    `${sourcePrefix}documents/..\\history.pdf`,
+  ])("rejects a listed asset outside its expected path: %s", async (Key) => {
+    mockS3.mockResolvedValueOnce({ Contents: [{ Key }] });
+    const replay = instructor(...script([]), [], []);
+    expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(500);
+    expect(replay.queries.at(-1).params).toEqual([ids.newPersona]);
+    expect(mockS3).toHaveBeenCalledTimes(1);
   });
 
   test("fails closed before writing when the asset bucket is unknown", async () => {
     delete process.env.DATA_INGESTION_BUCKET;
-    const replay = instructor(one, one, [source], [{ organization_id: ids.org }], [], [{ ...file, s3_bucket_reference: null }]);
-    expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(500);
-    expect(replay.sql.begin).not.toHaveBeenCalled();
+    try {
+      const replay = instructor(one, one, [source], [{ simulation_group_id: ids.destination, organization_id: ids.org }], []);
+      expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(500);
+      expect(replay.sql.begin).not.toHaveBeenCalled();
+      expect(mockS3).not.toHaveBeenCalled();
+    } finally {
+      process.env.DATA_INGESTION_BUCKET = "ingestion-bucket";
+    }
   });
 });
 
@@ -324,5 +516,71 @@ describe("instructor empathy_summary and conversation_analytics", () => {
     const replay = instructor([{ simulation_group_id: ids.destination, group_name: "Other" }]);
     expect((await replay.call("GET /instructor/conversation_analytics", { query: { simulation_group_id: ids.group } })).status)
       .toBe(403);
+  });
+});
+
+describe("admin organization scope on instructor persona routes", () => {
+  const admin = (...script) => setup("instructor", [[{ roles: ["admin"] }], ...script]);
+  const historyQuery = { persona_id: ids.persona };
+  const duplicateQuery = { source_persona_id: ids.persona, destination_simulation_group_id: ids.destination };
+
+  function expectOrganizationQuery(query, targetId) {
+    expect(query.text).toContain("JOIN users u ON u.organization_id = sg.organization_id");
+    expect(query.params).toEqual([targetId, "learner@example.test"]);
+  }
+
+  test.each([
+    ["an out-of-organization persona or an admin without an organization", denied],
+    ["a failed organization lookup", { reject: "database offline" }],
+  ])("prompt history denies %s", async (_, result) => {
+    const replay = admin(result);
+    expect(await replay.call("GET /instructor/persona_prompt_history", { query: historyQuery }))
+      .toEqual({ status: 403, body: { error: "Forbidden: you do not own this resource" } });
+    expectOrganizationQuery(replay.queries[1], ids.persona);
+  });
+
+  test("prompt history allows a persona in the admin's organization without an ownership check", async () => {
+    const history = [{ history_id: "h1", prompt_kind: "text", prompt_content: "old" }];
+    const replay = admin(one, history);
+    expect(await replay.call("GET /instructor/persona_prompt_history", { query: historyQuery }))
+      .toEqual({ status: 200, body: history });
+    expectOrganizationQuery(replay.queries[1], ids.persona);
+  });
+
+  test.each([
+    ["source", [denied]],
+    ["destination", [one, denied]],
+  ])("duplication denies an out-of-organization %s before writing", async (_, script) => {
+    const replay = admin(...script);
+    expect(await replay.call("POST /instructor/duplicate_patient", { query: duplicateQuery }))
+      .toEqual({ status: 403, body: { error: "Forbidden: you do not own this resource" } });
+    expectOrganizationQuery(replay.queries[1], ids.persona);
+    if (script.length > 1) expectOrganizationQuery(replay.queries[2], ids.destination);
+    expect(replay.sql.begin).not.toHaveBeenCalled();
+    expect(mockS3).not.toHaveBeenCalled();
+  });
+
+  test("duplication allows an in-organization source and destination and lists assets even without rows", async () => {
+    const source = {
+      persona_id: ids.persona, simulation_group_id: ids.group, organization_id: ids.org, persona_name: "Morgan",
+    };
+    const destination = { simulation_group_id: ids.destination, organization_id: ids.org };
+    const duplicate = { persona_id: ids.newPersona, simulation_group_id: ids.destination, persona_name: "Copy of Morgan" };
+    const replay = admin(
+      one, one, [source], [destination], [], [], [{ next_persona_number: 1 }],
+      [duplicate], [], [], [], [], [], [],
+    );
+    const key = `${ids.group}/${ids.persona}/profile_picture/${ids.persona}_profile_pic.png`;
+    mockS3.mockResolvedValueOnce({ Contents: [{ Key: key }] }).mockResolvedValueOnce({});
+    expect(await replay.call("POST /instructor/duplicate_patient", { query: duplicateQuery }))
+      .toEqual({ status: 201, body: duplicate });
+    expectOrganizationQuery(replay.queries[1], ids.persona);
+    expectOrganizationQuery(replay.queries[2], ids.destination);
+    expect(mockS3).toHaveBeenLastCalledWith({
+      type: "copy", input: {
+        Bucket: "ingestion-bucket", CopySource: `ingestion-bucket/${key}`,
+        Key: `${ids.destination}/${ids.newPersona}/profile_picture/${ids.newPersona}_profile_pic.png`,
+      },
+    });
   });
 });

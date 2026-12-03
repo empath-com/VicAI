@@ -168,7 +168,7 @@ const routes = {
       response.body = JSON.stringify({ error: "Request body must be valid JSON" });
       return;
     }
-    // EC clamps one report to a heartbeat-sized interval so a client cannot inflate duration.
+    // Keep EC's heartbeat request bounds; the server also caps the actual credit below.
     if (!Number.isInteger(activeSeconds) || activeSeconds < 1 || activeSeconds > 120) {
       response.statusCode = 400;
       response.body = JSON.stringify({ error: "active_seconds must be an integer from 1 to 120" });
@@ -184,11 +184,16 @@ const routes = {
         return;
       }
 
+      // Calculate against the row being updated. An older heartbeat that waits
+      // behind a newer one must not move the activity timestamp backwards.
       const updated = await sqlConnection`
         UPDATE "chats" c
-        SET active_duration_seconds = c.active_duration_seconds + ${activeSeconds},
-            last_activity_at = CURRENT_TIMESTAMP,
-            last_accessed = CURRENT_TIMESTAMP
+        SET active_duration_seconds = c.active_duration_seconds + LEAST(
+              ${activeSeconds}::integer, 120,
+              GREATEST(0, COALESCE(FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - c.last_activity_at))), 0))
+            )::integer,
+            last_activity_at = GREATEST(c.last_activity_at, CURRENT_TIMESTAMP),
+            last_accessed = GREATEST(c.last_accessed, CURRENT_TIMESTAMP)
         FROM "student_interactions" si
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
         JOIN "users" u ON e.user_id = u.user_id

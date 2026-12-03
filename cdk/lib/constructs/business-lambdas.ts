@@ -250,7 +250,22 @@ export function createRoleLambdas(stack: cdk.Stack, props: RoleLambdasProps) {
     conditions: { ArnEquals: { "bedrock:InferenceProfileArn": analyticsProfile } },
   }));
 
-  return { lambdaStudentFunction, lambdaAdminFunction };
+  return { lambdaStudentFunction, lambdaInstructorFunction, lambdaAdminFunction };
+}
+
+export function configureInstructorPersonaAssets(
+  lambdaInstructorFunction: lambda.Function,
+  dataIngestionBucket: s3.Bucket
+) {
+  lambdaInstructorFunction.addEnvironment("DATA_INGESTION_BUCKET", dataIngestionBucket.bucketName);
+
+  // The shared lambdaRole already has GetObject, ListBucket and cleanup
+  // DeleteObject via the admin grants in file-lambdas.ts. Only add copy writes.
+  const uuidPattern = "????????-????-????-????-????????????";
+  lambdaInstructorFunction.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["s3:PutObject"],
+    resources: [dataIngestionBucket.arnForObjects(`${uuidPattern}/${uuidPattern}/*`)],
+  }));
 }
 
 interface ModelParametersProps {

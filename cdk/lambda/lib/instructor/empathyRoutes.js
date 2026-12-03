@@ -3,6 +3,7 @@ const { EMPTY_SUMMARY, baseTool, buildAggregateSummary } = require("../shared/em
 module.exports = {
   "GET /instructor/empathy_summary": async ({
     event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyGroupOwnership,
+    verifyGroupInCallerOrganization,
   }) => {
     const { student_email: studentEmail, simulation_group_id: simulationGroupId, persona_id: personaId } =
       event.queryStringParameters || {};
@@ -13,14 +14,12 @@ module.exports = {
     }
 
     try {
-      if (!userRoles.includes("admin")) {
-        const authz = await verifyGroupOwnership(sqlConnection, simulationGroupId, userEmailAttribute);
-        if (!authz.authorized) {
-          logger.warn("Forbidden: instructor does not own group", { simulationGroupId, userEmailAttribute });
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-          return;
-        }
+      const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
+      if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+        logger.warn("Forbidden: instructor cannot access group", { simulationGroupId, userEmailAttribute });
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+        return;
       }
 
       // Preview enrollments and users outside the group's organization are never summarised.

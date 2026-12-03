@@ -307,7 +307,9 @@ const routes = {
     }
   },
 
-  "PUT /student/update_chat_name": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "PUT /student/update_chat_name": async ({
+    event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership, verifyChatInCallerOrganization,
+  }) => {
     const sessionId = event.queryStringParameters?.session_id;
     if (!sessionId) {
       response.statusCode = 400;
@@ -333,13 +335,12 @@ const routes = {
     }
 
     try {
-      if (!(await isAdmin(sqlConnection, userEmailAttribute))) {
-        const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-        if (!ownership.authorized) {
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden" });
-          return;
-        }
+      const verifyAccess = await isAdmin(sqlConnection, userEmailAttribute)
+        ? verifyChatInCallerOrganization : verifySessionOwnership;
+      if (!(await verifyAccess(sqlConnection, sessionId, userEmailAttribute)).authorized) {
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden" });
+        return;
       }
 
       const updated = await sqlConnection`

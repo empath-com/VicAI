@@ -175,10 +175,57 @@ async function isAdmin(sqlConnection, userEmail) {
   }
 }
 
+// An equality join deliberately denies callers and groups without an organization.
+async function verifyGroupInCallerOrganization(sql, groupId, callerEmail) {
+  try {
+    const rows = await sql`
+      SELECT 1 FROM simulation_groups sg
+      JOIN users u ON u.organization_id = sg.organization_id
+      WHERE sg.simulation_group_id = ${groupId} AND u.user_email = ${callerEmail};
+    `;
+    return { authorized: rows.length > 0 };
+  } catch {
+    return { authorized: false };
+  }
+}
+
+async function verifyPersonaInCallerOrganization(sql, personaId, callerEmail) {
+  try {
+    const rows = await sql`
+      SELECT 1 FROM personas p
+      JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id
+      JOIN users u ON u.organization_id = sg.organization_id
+      WHERE p.persona_id = ${personaId} AND u.user_email = ${callerEmail};
+    `;
+    return { authorized: rows.length > 0 };
+  } catch {
+    return { authorized: false };
+  }
+}
+
+async function verifyChatInCallerOrganization(sql, chatId, callerEmail) {
+  try {
+    const rows = await sql`
+      SELECT 1 FROM chats c
+      JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+      JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+      JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
+      JOIN users u ON u.organization_id = sg.organization_id
+      WHERE c.chat_id = ${chatId} AND u.user_email = ${callerEmail};
+    `;
+    return { authorized: rows.length > 0 };
+  } catch {
+    return { authorized: false };
+  }
+}
+
 module.exports = {
   verifySessionOwnership,
   verifyGroupOwnership,
   verifyEnrollment,
   verifyPersonaOwnership,
+  verifyGroupInCallerOrganization,
+  verifyPersonaInCallerOrganization,
+  verifyChatInCallerOrganization,
   isAdmin,
 };

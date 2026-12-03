@@ -17,12 +17,15 @@ const packages = {
 function installMocks(replay, connect) {
   jest.doMock("postgres", () => jest.fn(connect), { virtual: true });
   for (const [service, [client, ...commands]] of Object.entries(packages)) {
+    // Cognito is installed in cdk/. A virtual mock can miss if a prior suite
+    // cached the router import under the package's real path in Jest's resolver.
+    const virtual = service !== "cognito-identity-provider";
     jest.doMock(`@aws-sdk/client-${service}`, () => ({
       [client]: jest.fn(() => ({
         send: jest.fn(async ({ command, input }) => replay.sdk(service, command, input)),
       })),
       ...Object.fromEntries(commands.map((command) => [command, jest.fn((input) => ({ command, input }))])),
-    }), { virtual: true });
+    }), { virtual });
   }
 }
 

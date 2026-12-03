@@ -41,13 +41,13 @@ module.exports = {
           return;
         }
 
-        feminine_voices = [
+        const feminine_voices = [
           "tiffany",
           "amy",
           "olivia",
           "kiara",
         ];
-        masculine_voices = [
+        const masculine_voices = [
           "matthew",
           "arjun",
         ];
@@ -209,7 +209,10 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/edit_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "PUT /instructor/edit_patient": async ({
+    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
+    verifyGroupOwnership, verifyGroupInCallerOrganization,
+  }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id &&
@@ -228,6 +231,23 @@ module.exports = {
         persona_prompt != null
       ) {
         try {
+          const deny = () => {
+            response.statusCode = 403;
+            response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+          };
+          const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
+          if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+            return deny();
+          }
+
+          // Verify membership and capture the stored prompts before making changes.
+          const [previous] = await sqlConnection`
+                        SELECT persona_prompt, voice_persona_prompt FROM "personas"
+                        WHERE persona_id = ${persona_id}
+                        AND simulation_group_id = ${simulation_group_id};
+                    `;
+          if (!previous) return deny();
+
           // Check if another patient with the same name exists under the same simulation group
           const existingPatient = await sqlConnection`
                         SELECT * FROM "personas"
@@ -244,15 +264,8 @@ module.exports = {
             return;
           }
 
-          // Capture the stored prompts so replaced content can be kept in history.
-          const currentPersona = await sqlConnection`
-                        SELECT persona_prompt, voice_persona_prompt FROM "personas"
-                        WHERE persona_id = ${persona_id}
-                        AND simulation_group_id = ${simulation_group_id};
-                    `;
-
           // Update the patient details in the patients table
-          await sqlConnection`
+          const updated = await sqlConnection`
                         UPDATE "personas"
                         SET 
                             persona_name = ${persona_name}, 
@@ -262,10 +275,12 @@ module.exports = {
                             voice_enabled = ${voice_enabled !== undefined ? voice_enabled : true},
                             voice_id = ${voice_id || 'tiffany'},
                             voice_persona_prompt = ${voice_persona_prompt !== undefined ? voice_persona_prompt : null}
-                        WHERE persona_id = ${persona_id};
+                        WHERE persona_id = ${persona_id}
+                        AND simulation_group_id = ${simulation_group_id}
+                        RETURNING persona_id;
                     `;
+          if (!updated.length) return deny();
 
-          const previous = currentPersona[0];
           const nextVoicePrompt = voice_persona_prompt !== undefined ? voice_persona_prompt : null;
           const replaced = [
             ["text", previous?.persona_prompt, persona_prompt],
