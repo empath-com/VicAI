@@ -199,7 +199,7 @@ zip -r <layer-name>.zip python/
 3. Verify the Docker build works:
 
    ```bash
-   docker build -t test-textgen ./cdk/text_generation
+   docker build -t test-textgen -f cdk/text_generation/Dockerfile cdk
    ```
 
 4. Commit both files (`requirements.in` and `requirements.txt`).

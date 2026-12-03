@@ -1,5 +1,20 @@
 const { requireOrganization } = require("./organizationScope");
 const empathySchemaVersion = require("./empathySchemaVersion.json");
+const empathyPlaceholders = ["{patient_context}", "{user_text}"];
+
+function validateEmpathyPrompt(response, content) {
+  if (typeof content !== "string" || !content.trim()) {
+    response.statusCode = 400;
+    response.body = "prompt_content is required";
+    return false;
+  }
+  if (!empathyPlaceholders.every((placeholder) => content.includes(placeholder))) {
+    response.statusCode = 400;
+    response.body = JSON.stringify({ error: "prompt_content must contain {patient_context} and {user_text}" });
+    return false;
+  }
+  return true;
+}
 
 const empathySchemas = new Map([
   ["CARE", ["submit_empathy_evaluation", "strict"]],
@@ -184,11 +199,7 @@ module.exports = {
     if (event.body) {
       try {
         const { prompt_content, empathy_tool } = JSON.parse(event.body);
-        if (!prompt_content || !prompt_content.trim()) {
-          response.statusCode = 400;
-          response.body = "prompt_content is required";
-          return;
-        }
+        if (!validateEmpathyPrompt(response, prompt_content)) return;
 
         const organizationId = await requireOrganization(ctx);
         if (!organizationId) return;
@@ -236,6 +247,7 @@ module.exports = {
           return;
         }
 
+        if (!validateEmpathyPrompt(response, fromHistory)) return;
         await insertEmpathyPrompt(sql, organizationId, fromHistory, rows[0].empathy_tool);
 
         response.body = JSON.stringify({
@@ -247,11 +259,7 @@ module.exports = {
       // Fallback: body-based restore
       if (event.body) {
         const { prompt_content, empathy_tool } = JSON.parse(event.body);
-        if (!prompt_content || !prompt_content.trim()) {
-          response.statusCode = 400;
-          response.body = "prompt_content is required";
-          return;
-        }
+        if (!validateEmpathyPrompt(response, prompt_content)) return;
 
         const organizationId = await requireOrganization(ctx);
         if (!organizationId) return;

@@ -11,7 +11,7 @@ const chat = { chat_id: "chat", student_interaction_id: "interaction" };
 const priorWorker = process.env.TEXT_GEN_FUNCTION_NAME;
 
 beforeEach(() => {
-  process.env.TEXT_GEN_FUNCTION_NAME = "worker";
+  process.env.TEXT_GEN_FUNCTION_NAME = "worker:live";
   mockSend.mockReset().mockResolvedValue({ StatusCode: 202 });
 });
 afterEach(() => {
@@ -23,6 +23,7 @@ test.each([
   ["enabled", [chat], false],
   ["disabled", [], false],
   ["preview", [], false],
+  ["assigned instructor in Student View", [], false],
   ["invoke failure", [chat], true],
 ])("conclude: %s", async (_label, queuedJobs, reject) => {
   const db = createReplay([[{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [chat], [], [], queuedJobs], []);
@@ -36,13 +37,17 @@ test.each([
   db.verify();
   const enqueue = db.queries.at(-1);
   expect(enqueue.params).toEqual(["chat", email]);
-  expect(enqueue.text).toContain("e.enrollment_type <> 'preview' AND g.analytics_enabled");
+  expect(enqueue.text).toContain("e.enrollment_type = 'student' AND g.analytics_enabled");
   expect(enqueue.text).toContain("ON CONFLICT (chat_id) DO UPDATE SET status = 'pending'");
+  expect(enqueue.text).toContain("attempts < 3");
+  expect(enqueue.text).toContain("status IN ('pending', 'processing') AND conversation_analytics_jobs.updated_at < clock_timestamp() - interval '6 minutes'");
   expect(response.statusCode).toBe(200);
   expect(mockSend).toHaveBeenCalledTimes(1 + queuedJobs.length);
+  expect(mockSend.mock.calls[0][0].FunctionName).toBe("worker:live");
+  expect(JSON.parse(mockSend.mock.calls[0][0].Payload).queryStringParameters.mode).toBe("debrief");
   if (queuedJobs.length) {
     expect(mockSend).toHaveBeenNthCalledWith(2, {
-      FunctionName: "worker", InvocationType: "Event",
+      FunctionName: "worker:live", InvocationType: "Event",
       Payload: JSON.stringify({ conversationAnalytics: true, chat_id: "chat" }),
     });
   }

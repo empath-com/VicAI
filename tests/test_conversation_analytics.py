@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from helpers.conversation_analytics import RUBRIC_VERSION, TOOL_NAME, handle
+from helpers.conversation_analytics import MAX_TRANSCRIPT_CHARS, RUBRIC_VERSION, TOOL_NAME, handle
 from shared.evaluation_tool_specs import CONVERSATION_ANALYTICS_METRICS
 
 
@@ -48,10 +48,14 @@ def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker)
     assert body["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL_NAME}}
     assert "Practitioner: private opening\nPatient: private answer" in body["messages"][0]["content"][0]["text"]
     queries = [call.args for call in cur.execute.call_args_list]
-    assert "ORDER BY sent_at, sender_type" in next(sql for sql, _ in queries if "FROM messages" in sql)
+    transcript_query = next(sql for sql, _ in queries if "FROM messages" in sql)
+    assert "ORDER BY sent_at, CASE WHEN sender_type = 'student' THEN 0 ELSE 1 END, message_id" in transcript_query
+    for clause in (r"message_content ~ '\S'", "Begin the conversation", "POSITION('SESSION COMPLETED'"):
+        assert clause in transcript_query
     assert "nova-lite" in next(sql for sql, _ in queries if "INSERT INTO model_runs" in sql)
     snapshot = next(params for sql, params in queries if "INSERT INTO conversation_analytics_snapshots" in sql)
-    assert snapshot == (CHAT, RUBRIC_VERSION, 1, 30, 60, 80, True, json.dumps({"rubric_version": RUBRIC_VERSION}))
+    assert snapshot[:-1] == (CHAT, RUBRIC_VERSION, 1, 30, 60, 80, True)
+    assert json.loads(snapshot[-1]) == {"rubric_version": RUBRIC_VERSION, "transcript_truncated": False}
     assert any("DELETE FROM conversation_metric_counts" in sql for sql, _ in queries)
     assert any("DELETE FROM conversation_recommendation_topics" in sql for sql, _ in queries)
     metric_rows, topic_rows = [call.args[1] for call in cur.executemany.call_args_list]
@@ -64,21 +68,62 @@ def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker)
 def test_analytics_skips_when_no_eligible_claim(worker):
     _, cur, client, deps = worker
     cur.fetchone.return_value = None
+    cur.rowcount = 0
     assert handle({"chat_id": CHAT}, **deps) == {"chat_id": CHAT, "status": "skipped"}
-    sql = cur.execute.call_args.args[0]
-    assert "e.enrollment_type <> 'preview' AND g.analytics_enabled" in sql
-    assert "j.status IN ('pending', 'failed')" in sql
+    sql, params = cur.execute.call_args_list[0].args
+    assert "e.enrollment_type = 'student' AND g.analytics_enabled AND j.attempts < %s" in sql
+    assert params == (CHAT, 3)
+    assert "interval '6 minutes'" in sql
     client.invoke_model.assert_not_called()
     cur.fetchall.assert_not_called()
 
 
 def test_invalid_tool_output_marks_job_and_run_failed_without_replacing_snapshot(worker):
-    _, cur, client, deps = worker
+    conn, cur, client, deps = worker
+    reconnected = MagicMock()
+    retry_cur = reconnected.cursor.return_value.__enter__.return_value
+    deps["connect"] = MagicMock(side_effect=[conn, reconnected])
     client.invoke_model.return_value = {"body": io.StringIO('{"irrelevant":"private error"}')}
     with pytest.raises(RuntimeError, match="model call or tool validation failed"):
         handle({"chat_id": CHAT}, **deps)
     queries = [call.args for call in cur.execute.call_args_list]
     assert not any("INSERT INTO conversation_analytics_snapshots" in sql for sql, _ in queries)
-    assert "SET status = 'failed', last_error" in queries[-2][0]
-    assert "UPDATE model_runs SET status = 'failed', error" in queries[-1][0]
-    assert "private" not in repr(cur.mock_calls)
+    failed = [call.args for call in retry_cur.execute.call_args_list]
+    assert "SET status = 'failed', last_error" in failed[0][0]
+    assert "UPDATE model_runs SET status = 'failed', error" in failed[1][0]
+    assert "private" not in repr(failed)
+
+
+def test_ineligible_job_is_marked_failed_without_a_model_call(worker):
+    _, cur, client, deps = worker
+    cur.fetchone.return_value = None
+    assert handle({"chat_id": CHAT}, **deps)["status"] == "failed"
+    sql, params = cur.execute.call_args.args
+    assert "e.enrollment_type <> 'student' OR NOT g.analytics_enabled" in sql
+    assert params[0].startswith("Permanent:")
+    client.invoke_model.assert_not_called()
+
+
+def test_empty_transcript_is_terminal_without_a_model_call(worker):
+    _, cur, client, deps = worker
+    cur.fetchall.return_value = []
+    assert handle({"chat_id": CHAT}, **deps)["status"] == "failed"
+    assert any("Permanent: Completed chat has no conversation transcript" in call.args[1]
+               for call in cur.execute.call_args_list)
+    client.invoke_model.assert_not_called()
+
+
+def test_transcript_bound_preserves_recent_messages_and_marks_snapshot(worker):
+    _, cur, client, deps = worker
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cur.fetchall.return_value = [("student", "old " * MAX_TRANSCRIPT_CHARS, start),
+                                 ("student", "recent question", start + timedelta(seconds=10)),
+                                 ("ai", "recent answer", start + timedelta(seconds=10))]
+    assert handle({"chat_id": CHAT}, **deps)["status"] == "completed"
+    prompt = json.loads(client.invoke_model.call_args.kwargs["body"])["messages"][0]["content"][0]["text"]
+    transcript = prompt.split("TRANSCRIPT_START\n", 1)[1].split("\nTRANSCRIPT_END", 1)[0]
+    assert transcript == "Practitioner: recent question\nPatient: recent answer"
+    snapshot = next(params for sql, params in (call.args for call in cur.execute.call_args_list)
+                    if "INSERT INTO conversation_analytics_snapshots" in sql)
+    assert snapshot[2:4] == (2, 10)
+    assert json.loads(snapshot[-1])["transcript_truncated"] is True

@@ -1,6 +1,5 @@
 import os
 
-PRACTITIONER_ROLE = os.getenv("PRACTITIONER_ROLE", "pharmacist")
 
 SCHEMA_VARIANT_STRICT = "strict"
 SCHEMA_VARIANT_RELAXED = "relaxed"
@@ -218,8 +217,7 @@ def _require_shared_summary(schema: dict) -> None:
     ]
 
 
-def get_care_tool_spec(schema_variant: str | None = None) -> dict:
-    _pro = PRACTITIONER_ROLE
+def get_care_tool_spec(schema_variant: str | None = None, *, practitioner_role="pharmacist") -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_care_tool_name(variant)
@@ -234,15 +232,14 @@ def get_care_tool_spec(schema_variant: str | None = None) -> dict:
         _require_shared_summary(schema)
 
     description = (
-        f"Evaluate the {_pro} using 10 CARE criteria and return structured scores with reasoning."
+        f"Evaluate the {practitioner_role} using 10 CARE criteria and return structured scores with reasoning."
         if strict
-        else f"CARE scoring schema for {_pro}."
+        else f"CARE scoring schema for {practitioner_role}."
     )
     return {"toolSpec": {"name": tool_name, "description": description, "inputSchema": {"json": schema}}}
 
 
-def get_prism_tool_spec(schema_variant: str | None = None) -> dict:
-    _pro = PRACTITIONER_ROLE
+def get_prism_tool_spec(schema_variant: str | None = None, *, practitioner_role="pharmacist") -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_prism_tool_name(variant)
@@ -252,9 +249,9 @@ def get_prism_tool_spec(schema_variant: str | None = None) -> dict:
         _require_shared_summary(schema)
 
     description = (
-        f"Evaluate the {_pro} using PRISM (5 dimensions) and return structured scores with reasoning."
+        f"Evaluate the {practitioner_role} using PRISM (5 dimensions) and return structured scores with reasoning."
         if strict
-        else f"PRISM scoring schema for {_pro}."
+        else f"PRISM scoring schema for {practitioner_role}."
     )
     return {"toolSpec": {"name": tool_name, "description": description, "inputSchema": {"json": schema}}}
 
@@ -278,8 +275,7 @@ def _nurse_base_properties() -> dict:
     }
 
 
-def get_nurse_tool_spec(schema_variant: str | None = None) -> dict:
-    _pro = PRACTITIONER_ROLE
+def get_nurse_tool_spec(schema_variant: str | None = None, *, practitioner_role="pharmacist") -> dict:
     variant = resolve_schema_variant(schema_variant)
     strict = variant == SCHEMA_VARIANT_STRICT
     tool_name = get_nurse_tool_name(variant)
@@ -293,10 +289,10 @@ def get_nurse_tool_spec(schema_variant: str | None = None) -> dict:
         _require_shared_summary(schema)
 
     description = (
-        f"Evaluate the {_pro} using the NURSE framework (5 empathic communication domains, scored 1–4) "
+        f"Evaluate the {practitioner_role} using the NURSE framework (5 empathic communication domains, scored 1–4) "
         "and return structured scores, emotional cue detection, and actionable feedback."
         if strict
-        else f"NURSE empathic communication scoring schema for {_pro}."
+        else f"NURSE empathic communication scoring schema for {practitioner_role}."
     )
     return {"toolSpec": {"name": tool_name, "description": description, "inputSchema": {"json": schema}}}
 

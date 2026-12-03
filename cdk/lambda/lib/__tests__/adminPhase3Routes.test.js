@@ -70,14 +70,14 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-test.each(stats)("%s counts distinct students from scoped non-preview enrollments", async (name, field, date) => {
+test.each(stats)("%s counts distinct students from scoped student enrollments", async (name, field, date) => {
   const rows = field ? [{ count: 2 }] : [{ day: "2026-02-01", count: 2 }];
   const replay = setup([admin, org, rows]);
   expect(await replay.call(`GET /admin/${name}`, { query: { days: "7", simulation_group_id: groupId } }))
     .toEqual({ status: 200, body: field ? { [field]: 2 } : rows });
   const query = replay.queries[2];
   expect(query.params).toEqual([orgId, orgId, 6, groupId]);
-  expect(query.text).toContain("u.organization_id = $1 AND sg.organization_id = $2 AND e.enrollment_type <> 'preview'");
+  expect(query.text).toContain("u.organization_id = $1 AND sg.organization_id = $2 AND e.enrollment_type = 'student'");
   expect(query.text).toContain(`AND ${date} >= CURRENT_DATE`);
   expect(query.text).toContain("AND e.simulation_group_id = $4");
   expect(query.text).toContain("COUNT(DISTINCT u.user_id)");
@@ -114,10 +114,13 @@ test("backfill bounds selection and reports partial async dispatch", async () =>
       status: 202, body: { queued: 2, dispatched: 1 },
     });
     const selection = replay.queries[3];
-    expect(selection.params).toEqual([orgId, groupId, groupId, 100]);
+    expect(selection.params).toEqual([orgId, groupId, groupId, 3, 25, 3]);
     expect(selection.text).toContain("g.organization_id = $1");
-    expect(selection.text).toContain("g.analytics_enabled AND e.enrollment_type <> 'preview' AND c.status = 'concluded'");
-    expect(selection.text).toContain("LIMIT $4");
+    expect(selection.text).toContain("g.analytics_enabled AND e.enrollment_type = 'student' AND c.status = 'concluded'");
+    expect(selection.text).toContain("j.attempts < $4");
+    expect(selection.text).toContain("j.status IN ('pending', 'processing') AND j.updated_at < clock_timestamp() - interval '6 minutes'");
+    expect(selection.text).toContain("ORDER BY (j.chat_id IS NOT NULL), COALESCE(j.updated_at, c.ended_at), c.chat_id LIMIT $5");
+    expect(selection.text).toContain("conversation_analytics_jobs.attempts < $6");
     expect(mockInvoke.mock.calls.map(([input]) => input)).toEqual(jobs.map(({ chat_id }) => ({
       FunctionName: "test-worker", InvocationType: "Event",
       Payload: JSON.stringify({ conversationAnalytics: true, chat_id }),
@@ -130,10 +133,11 @@ test("backfill bounds selection and reports partial async dispatch", async () =>
 
 test("backfill status scopes both counts and recent failures to the caller's organization", async () => {
   const failures = [{ chat_id: "chat-1", attempts: 2, updated_at: "2026-01-02T03:04:05.000Z" }];
-  const replay = setup([admin, org, [{ status: "failed", count: "1" }], failures]);
-  expect(await replay.call(backfillStatus)).toEqual({ status: 200, body: { counts: { failed: 1 }, failures } });
+  const replay = setup([admin, org, [{ status: "failed", count: "1" }, { status: "not_queued", count: "2" }], failures]);
+  expect(await replay.call(backfillStatus)).toEqual({ status: 200, body: { counts: { failed: 1, not_queued: 2 }, failures } });
   for (const query of replay.queries.slice(2)) {
     expect(query.text).toContain("g.organization_id = $1");
+    expect(query.text).toContain("e.enrollment_type = 'student' AND g.analytics_enabled AND c.status = 'concluded'");
     expect(query.params).toEqual([orgId]);
   }
 });
@@ -144,18 +148,29 @@ test.each([
   "GET /admin/empathy_prompts", "POST /admin/update_empathy_prompt", "POST /admin/restore_empathy_prompt",
 ])("%s denies Cognito bootstrap admins without organization membership", async (route) => {
   const replay = setup([[], []]);
-  expect(await replay.call(route, { body: { ...question, prompt_content: "Prompt" }, groups: ["admin"] })).toEqual({
+  expect(await replay.call(route, { body: { ...question, prompt_content: "Prompt {patient_context} {user_text}" }, groups: ["admin"] })).toEqual({
     status: 403, body: { error: "Forbidden: organization membership required" },
   });
   expect(mockSsm).not.toHaveBeenCalled();
 });
 
 test("body-based empathy restore defaults an unrecognized tool to the CARE snapshot", async () => {
+  const prompt = "Prompt {patient_context} {user_text}";
   const replay = setup([admin, org, []]);
   expect(await replay.call("POST /admin/restore_empathy_prompt", {
-    body: { prompt_content: "Prompt", empathy_tool: "unsupported" },
+    body: { prompt_content: prompt, empathy_tool: "unsupported" },
   })).toEqual({ status: 200, body: { message: "Empathy prompt restored successfully" } });
-  expect(replay.queries[2].params).toEqual([orgId, "Prompt", "CARE", "submit_empathy_evaluation", "strict", "2"]);
+  expect(replay.queries[2].params).toEqual([orgId, prompt, "CARE", "submit_empathy_evaluation", "strict", "2"]);
+});
+
+test.each([
+  ["update", { body: { prompt_content: "Prompt {user_text}" } }, [admin]],
+  ["restore", { body: { prompt_content: "Prompt {patient_context}" } }, [admin]],
+  ["restore", { query: { history_id: groupId } }, [admin, org, [{ prompt_content: "Legacy prompt" }]]],
+])("empathy prompt %s rejects a rubric missing a required placeholder", async (action, input, rows) => {
+  const replay = setup(rows);
+  expect((await replay.call(`POST /admin/${action}_empathy_prompt`, input)).status).toBe(400);
+  expect(replay.queries.some(({ text }) => text.includes("INSERT INTO"))).toBe(false);
 });
 
 describe("GET /admin/empathy_prompts", () => {
@@ -222,7 +237,7 @@ test("uses the deployment model and applies the cap outside the model's limit", 
   expect(replay.queries[2].text).toBe("SET LOCAL statement_timeout = '3000ms'");
   expect(replay.queries[3].text).toBe("SET LOCAL search_path = pg_catalog, pg_temp");
   const executed = replay.queries.at(-1);
-  expect(executed.text).toContain("e.enrollment_type <> 'preview'");
+  expect(executed.text).toContain("e.enrollment_type = 'student'");
   expect(executed.text).toContain('limit 500) AS scoped_result LIMIT $4');
   expect(executed.params).toEqual([orgId, orgId, orgId, 200]);
   expect(reply.status).toBe(200);

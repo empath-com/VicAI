@@ -179,10 +179,14 @@ const routes = {
             JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
             WHERE c.chat_id = ${sessionId} AND c.status = 'concluded'
               AND u.user_email = ${userEmailAttribute}
-              AND e.enrollment_type <> 'preview' AND g.analytics_enabled
+              AND e.enrollment_type = 'student' AND g.analytics_enabled
             ON CONFLICT (chat_id) DO UPDATE SET
               status = 'pending', last_error = NULL, updated_at = clock_timestamp()
-            WHERE conversation_analytics_jobs.status IN ('pending', 'failed')
+            WHERE conversation_analytics_jobs.attempts < 3 AND
+              ((conversation_analytics_jobs.status = 'failed' AND
+                COALESCE(conversation_analytics_jobs.last_error, '') NOT LIKE 'Permanent: %') OR
+               (conversation_analytics_jobs.status IN ('pending', 'processing') AND
+                conversation_analytics_jobs.updated_at < clock_timestamp() - interval '6 minutes'))
             RETURNING chat_id;
           `;
           if (job && textGenFunctionName) {

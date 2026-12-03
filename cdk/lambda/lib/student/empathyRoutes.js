@@ -52,7 +52,7 @@ module.exports = {
         JOIN "users" u ON e.user_id = u.user_id
         JOIN "simulation_groups" sg ON e.simulation_group_id = sg.simulation_group_id
         WHERE e.enrollment_id = ${enrollment.enrollmentId}
-          AND e.enrollment_type <> 'preview'
+          AND e.enrollment_type = 'student'
           AND u.organization_id = sg.organization_id
           AND (${sessionId || null}::uuid IS NULL OR c.chat_id = ${sessionId || null})
           AND (${personaFilter}::uuid IS NULL OR si.persona_id = ${personaFilter})

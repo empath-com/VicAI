@@ -332,9 +332,14 @@ module.exports = [
            JOIN users u ON u.user_id = e.user_id
            JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
            WHERE c.chat_id = $1 AND c.status = 'concluded' AND u.user_email = $2
-             AND e.enrollment_type <> 'preview' AND g.analytics_enabled
+             AND e.enrollment_type = 'student' AND g.analytics_enabled
            ON CONFLICT (chat_id) DO UPDATE SET status = 'pending', last_error = NULL, updated_at = clock_timestamp()
-           WHERE conversation_analytics_jobs.status IN ('pending', 'failed') RETURNING chat_id;`.replace(/\s+/g, " "),
+           WHERE conversation_analytics_jobs.attempts < 3 AND
+             ((conversation_analytics_jobs.status = 'failed' AND
+               COALESCE(conversation_analytics_jobs.last_error, '') NOT LIKE 'Permanent: %') OR
+              (conversation_analytics_jobs.status IN ('pending', 'processing') AND
+               conversation_analytics_jobs.updated_at < clock_timestamp() - interval '6 minutes'))
+           RETURNING chat_id;`.replace(/\s+/g, " "),
           [chatId, "learner@example.test"],
         ]],
         extraSdk: [{ command: "InvokeCommand", result: { StatusCode: 202 } }],

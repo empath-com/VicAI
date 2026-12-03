@@ -2,8 +2,9 @@ const { handleAiAnalyticsQuery } = require("../analytics/aiAnalyticsHandler");
 const { requireOrganization } = require("./organizationScope");
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const backfillLimit = 100;
+const backfillLimit = 25;
 const batchSize = 10;
+const MAX_ATTEMPTS = 3;
 
 module.exports = {
   async "POST /admin/ai_analytics_query"(ctx) {
@@ -78,16 +79,19 @@ module.exports = {
         LEFT JOIN conversation_analytics_jobs j ON j.chat_id = c.chat_id
         WHERE g.organization_id = ${organizationId}
           AND (${groupId ?? null}::uuid IS NULL OR g.simulation_group_id = ${groupId ?? null}::uuid)
-          AND g.analytics_enabled AND e.enrollment_type <> 'preview' AND c.status = 'concluded'
-          AND (j.chat_id IS NULL OR j.status IN ('pending', 'failed') OR
-               (j.status = 'processing' AND j.updated_at < clock_timestamp() - interval '16 minutes'))
-        ORDER BY COALESCE(j.updated_at, c.ended_at), c.chat_id
+          AND g.analytics_enabled AND e.enrollment_type = 'student' AND c.status = 'concluded'
+          AND (j.chat_id IS NULL OR (j.attempts < ${MAX_ATTEMPTS} AND
+               ((j.status = 'failed' AND COALESCE(j.last_error, '') NOT LIKE 'Permanent: %') OR
+                (j.status IN ('pending', 'processing') AND j.updated_at < clock_timestamp() - interval '6 minutes'))))
+        ORDER BY (j.chat_id IS NOT NULL), COALESCE(j.updated_at, c.ended_at), c.chat_id
         LIMIT ${backfillLimit}
         ON CONFLICT (chat_id) DO UPDATE SET
           status = 'pending', last_error = NULL, updated_at = clock_timestamp()
-        WHERE conversation_analytics_jobs.status IN ('pending', 'failed') OR
-              (conversation_analytics_jobs.status = 'processing' AND
-               conversation_analytics_jobs.updated_at < clock_timestamp() - interval '16 minutes')
+        WHERE conversation_analytics_jobs.attempts < ${MAX_ATTEMPTS} AND
+              ((conversation_analytics_jobs.status = 'failed' AND
+                COALESCE(conversation_analytics_jobs.last_error, '') NOT LIKE 'Permanent: %') OR
+               (conversation_analytics_jobs.status IN ('pending', 'processing') AND
+                conversation_analytics_jobs.updated_at < clock_timestamp() - interval '6 minutes'))
         RETURNING chat_id;
       `;
       const { LambdaClient, InvokeCommand } = require("@aws-sdk/client-lambda");
@@ -122,15 +126,16 @@ module.exports = {
       const organizationId = await requireOrganization(ctx);
       if (!organizationId) return;
       const scope = sqlConnection`
-        FROM conversation_analytics_jobs j
-        JOIN chats c ON c.chat_id = j.chat_id
+        FROM chats c
         JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
         JOIN enrollments e ON e.enrollment_id = si.enrollment_id
         JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
-        WHERE g.organization_id = ${organizationId} AND e.enrollment_type <> 'preview'
+        LEFT JOIN conversation_analytics_jobs j ON j.chat_id = c.chat_id
+        WHERE g.organization_id = ${organizationId} AND e.enrollment_type = 'student'
+          AND g.analytics_enabled AND c.status = 'concluded'
       `;
       const [counts, failures] = await Promise.all([
-        sqlConnection`SELECT j.status, COUNT(*) AS count ${scope} GROUP BY j.status`,
+        sqlConnection`SELECT COALESCE(j.status, 'not_queued') AS status, COUNT(*) AS count ${scope} GROUP BY j.status`,
         sqlConnection`
           SELECT j.chat_id, j.attempts, j.updated_at ${scope}
           AND j.status = 'failed' ORDER BY j.updated_at DESC, j.chat_id LIMIT 5

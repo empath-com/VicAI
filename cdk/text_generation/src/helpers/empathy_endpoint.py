@@ -7,8 +7,8 @@ import os
 from uuid import UUID, uuid4
 
 from shared.empathy_settings import resolve_empathy_settings
-from shared.evaluation_tool_specs import DEFAULT_EMPATHY_TOOL, get_schema_snapshot
-from shared.prompts import get_empathy_prompt
+from shared.evaluation_tool_specs import get_schema_snapshot
+from shared.prompts import DEFAULT_PRACTITIONER_ROLE, DEFAULT_SIMULATED_ROLE, get_empathy_prompt
 
 from .empathy import EmpathyEvaluationError, build_empathy_response, evaluate_empathy
 
@@ -39,20 +39,19 @@ def _deployment(key, get_parameter, region):
 
 
 def _configuration(cur, group_id, org_id, get_parameter, region):
-    cur.execute("""
-        SELECT empathy_tool FROM empathy_prompt_history
-        WHERE organization_id = %s OR organization_id IS NULL
-        ORDER BY (organization_id IS NULL), created_at DESC NULLS LAST, history_id DESC LIMIT 1
-    """, (org_id,))
-    row = cur.fetchone()
+    cur.execute("SELECT user_role, ai_persona FROM organizations WHERE organization_id = %s", (org_id,))
+    user_role, ai_persona = cur.fetchone() or (None, None)
+    roles = dict(practitioner_role=(user_role or "").strip() or DEFAULT_PRACTITIONER_ROLE,
+                 simulated_role=(ai_persona or "").strip() or DEFAULT_SIMULATED_ROLE)
+    prompt, tool = get_empathy_prompt(cur, group_id, **roles)
     settings = resolve_empathy_settings(
-        cur, group_id, default_tool=row[0] if row else DEFAULT_EMPATHY_TOOL,
-        default_judge_model_key=_JUDGE, default_sample_model_key=_INHERITED_SAMPLE,
+        cur, group_id, default_tool=tool, use_tool_override=False,
+        default_judge_model_key=_JUDGE, allow_deployment_sample=True,
     )
     if not settings.enabled:
         return None
     judge = _deployment(settings.judge_model_key, get_parameter, region)
-    sample = _deployment(settings.sample_model_key, get_parameter, region)
+    sample = _deployment(settings.sample_model_key or _INHERITED_SAMPLE, get_parameter, region)
     # Two regional profiles for the same foundation model aren't two models.
     def foundation_id(deployment):
         model_id = deployment["id"]
@@ -60,9 +59,9 @@ def _configuration(cur, group_id, org_id, get_parameter, region):
 
     if judge["key"] == sample["key"] or foundation_id(judge) == foundation_id(sample):
         raise ValueError("Empathy judge and sample models must differ")
-    prompt = get_empathy_prompt(cur, group_id)
     return dict(tool=settings.tool, schema=get_schema_snapshot(settings.tool),
                 judge=judge, sample=sample, prompt=prompt,
+                **roles,
                 prompt_version=hashlib.sha256(prompt.encode()).hexdigest())
 
 
@@ -178,6 +177,8 @@ def score_message(conn, message_id, email, force, *, get_parameter, client_for_r
             conn, message_id, judge_client=client_for_region(judge["region"]), judge_model=judge["id"],
             sample_client=client_for_region(sample["region"]), sample_model=sample["id"],
             tool=config["tool"], prompt=config["prompt"], on_sample=on_sample,
+            practitioner_role=config.get("practitioner_role", DEFAULT_PRACTITIONER_ROLE),
+            simulated_role=config.get("simulated_role", DEFAULT_SIMULATED_ROLE),
         )
         evaluation.update(run_id=job["run_id"], judge_model=judge["id"], example_model=sample["id"],
                           schema_identifier=config["schema"]["identifier"], schema_version=config["schema"]["version"],

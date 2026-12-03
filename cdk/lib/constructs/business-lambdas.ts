@@ -493,6 +493,9 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
               "**/__pycache__",
               "**/*.pyc",
               "**/tests",
+              "**/.env*",
+              "**/.pytest_cache",
+              "**/*.log",
             ],
           })
         : lambda.DockerImageCode.fromEcr(textGenRepo!),
@@ -668,14 +671,10 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     })
   );
 
-  // Wire up the student function to invoke the text gen Lambda for debrief generation
-  lambdaStudentFunction.addEnvironment(
-    "TEXT_GEN_FUNCTION_NAME",
-    textGenLambdaDockerFunc.functionName
-  );
-  lambdaAdminFunction.addEnvironment("TEXT_GEN_FUNCTION_NAME", textGenLambdaDockerFunc.functionName);
-  // Both functions use lambdaRole, so the existing student grant also covers admin.
-  textGenLambdaDockerFunc.grantInvoke(lambdaStudentFunction);
+  lambdaStudentFunction.addEnvironment("TEXT_GEN_FUNCTION_NAME", textGenAlias.functionArn);
+  lambdaAdminFunction.addEnvironment("TEXT_GEN_FUNCTION_NAME", textGenAlias.functionArn);
+  // lambdaRole is shared, so the student grant also covers admin; scope it to :live only.
+  textGenAlias.grantInvoke(lambdaStudentFunction);
 
   return { bedrockPolicyStatement };
 }

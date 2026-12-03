@@ -14,6 +14,26 @@ from shared.evaluation_tool_specs import (
 logger = logging.getLogger(__name__)
 RUBRIC_VERSION = "conversation-analytics-v1"
 TOOL_NAME = "submit_conversation_analytics"
+MAX_ATTEMPTS = 3
+MAX_TRANSCRIPT_CHARS = 40_000
+_PERMANENT_INELIGIBLE = "Permanent: Analytics requires a concluded student chat with analytics enabled"
+_PERMANENT_EMPTY = "Permanent: Completed chat has no conversation transcript"
+
+
+def _build_transcript(messages):
+    """Keep the newest complete messages, clipping only if the newest alone is too long."""
+    lines = []
+    remaining = MAX_TRANSCRIPT_CHARS
+    for sender, content, _ in reversed(messages):
+        prefix = "Practitioner: " if sender == "student" else "Patient: "
+        needed = len(prefix) + len(content) + bool(lines)
+        if needed > remaining:
+            if not lines:
+                lines.append(prefix + content[-(remaining - len(prefix)):])
+            return "\n".join(reversed(lines)), True
+        lines.append(prefix + content)
+        remaining -= needed
+    return "\n".join(reversed(lines)), False
 
 
 def evaluate_completed_conversation(transcript, client, model_id):
@@ -68,7 +88,7 @@ TRANSCRIPT_END"""
     return metrics, topics, score, objective
 
 
-def _replace_snapshot(cur, chat_id, duration, messages, evaluation):
+def _replace_snapshot(cur, chat_id, duration, messages, evaluation, truncated):
     metrics, topics, score, objective = evaluation
     timestamps = [sent_at for _, _, sent_at in messages if sent_at is not None]
     span = round((max(timestamps) - min(timestamps)).total_seconds()) if timestamps else None
@@ -86,7 +106,8 @@ def _replace_snapshot(cur, chat_id, duration, messages, evaluation):
             objective_achieved = EXCLUDED.objective_achieved,
             analysis_payload = EXCLUDED.analysis_payload
     """, (chat_id, RUBRIC_VERSION, sum(sender == "student" for sender, _, _ in messages),
-          span, duration, score, objective, json.dumps({"rubric_version": RUBRIC_VERSION})))
+          span, duration, score, objective, json.dumps({"rubric_version": RUBRIC_VERSION,
+                                                      "transcript_truncated": truncated})))
     cur.execute("DELETE FROM conversation_metric_counts WHERE chat_id = %s", (chat_id,))
     cur.executemany("INSERT INTO conversation_metric_counts (chat_id, metric_key, metric_count) "
                     "VALUES (%s, %s, %s)", [(chat_id, key, value) for key, value in metrics.items()])
@@ -96,6 +117,17 @@ def _replace_snapshot(cur, chat_id, duration, messages, evaluation):
                         [(chat_id, topic) for topic in topics])
 
 
+def _mark_failed(conn, chat_id, attempt, run_id, error):
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("""
+            UPDATE conversation_analytics_jobs
+            SET status = 'failed', last_error = %s, updated_at = clock_timestamp()
+            WHERE chat_id = %s AND attempts = %s AND status = 'processing'
+        """, (error, chat_id, attempt))
+        cur.execute("UPDATE model_runs SET status = 'failed', error = %s "
+                    "WHERE run_id = %s AND status = 'running'", (error, run_id))
+
+
 def handle(event, *, connect, get_parameter, client_for_region, region):
     chat_id = str(UUID(str(event.get("chat_id") or event.get("session_id") or "")))
     conn = connect()
@@ -103,7 +135,7 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
         raise RuntimeError("Conversation analytics database unavailable")
     run_id = str(uuid4())
 
-    # Claim in a short transaction. A 16-minute lease outlives any Lambda invocation.
+    # Claim in a short transaction. The 6-minute lease outlives the 300s Lambda timeout.
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("""
             UPDATE conversation_analytics_jobs j
@@ -114,13 +146,29 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
             JOIN enrollments e ON e.enrollment_id = si.enrollment_id
             JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
             WHERE j.chat_id = c.chat_id AND c.chat_id = %s AND c.status = 'concluded'
-              AND e.enrollment_type <> 'preview' AND g.analytics_enabled
-              AND (j.status IN ('pending', 'failed') OR
-                   (j.status = 'processing' AND j.updated_at < clock_timestamp() - interval '16 minutes'))
+              AND e.enrollment_type = 'student' AND g.analytics_enabled AND j.attempts < %s
+              AND (j.status = 'pending' OR
+                   (j.status = 'failed' AND COALESCE(j.last_error, '') NOT LIKE 'Permanent: %%') OR
+                   (j.status = 'processing' AND j.updated_at < clock_timestamp() - interval '6 minutes'))
             RETURNING j.attempts, c.active_duration_seconds
-        """, (chat_id,))
+        """, (chat_id, MAX_ATTEMPTS))
         claim = cur.fetchone()
         if not claim:
+            cur.execute("""
+                UPDATE conversation_analytics_jobs j
+                SET status = 'failed', last_error = %s, updated_at = clock_timestamp()
+                FROM chats c
+                JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+                JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+                JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
+                WHERE j.chat_id = c.chat_id AND c.chat_id = %s
+                  AND (c.status <> 'concluded' OR e.enrollment_type <> 'student' OR NOT g.analytics_enabled)
+                  AND (j.status = 'pending' OR
+                       (j.status = 'failed' AND COALESCE(j.last_error, '') NOT LIKE 'Permanent: %%') OR
+                       (j.status = 'processing' AND j.updated_at < clock_timestamp() - interval '6 minutes'))
+            """, (_PERMANENT_INELIGIBLE, chat_id))
+            if cur.rowcount:
+                return {"chat_id": chat_id, "status": "failed"}
             return {"chat_id": chat_id, "status": "skipped"}
         attempt, duration = claim
         cur.execute("""
@@ -136,17 +184,19 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
     error = "Could not load conversation transcript"
     try:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(r"""
                 SELECT sender_type, message_content, sent_at FROM messages
                 WHERE chat_id = %s AND sender_type IN ('student', 'ai')
-                ORDER BY sent_at, sender_type, message_id
+                  AND message_content ~ '\S'
+                  AND message_content !~ '^\s*Begin the conversation as(:| the)'
+                  AND POSITION('SESSION COMPLETED' IN message_content) = 0
+                ORDER BY sent_at, CASE WHEN sender_type = 'student' THEN 0 ELSE 1 END, message_id
             """, (chat_id,))
             messages = cur.fetchall()
-        transcript = "\n".join(f"{'Practitioner' if sender == 'student' else 'Patient'}: {content}"
-                               for sender, content, _ in messages if content and content.strip())
-        error = "Completed chat has no conversation transcript"
-        if not transcript:
-            raise ValueError(error)
+        if not messages:
+            _mark_failed(conn, chat_id, attempt, run_id, _PERMANENT_EMPTY)
+            return {"chat_id": chat_id, "status": "failed"}
+        transcript, truncated = _build_transcript(messages)
         error = "Could not resolve analytics model configuration"
         model_id = get_parameter(os.environ["CONVERSATION_ANALYTICS_MODEL_PARAM"])
         if not model_id or not model_id.strip():
@@ -166,18 +216,13 @@ def handle(event, *, connect, get_parameter, client_for_region, region):
             """, (chat_id, attempt))
             if cur.rowcount != 1:
                 raise RuntimeError("Analytics claim no longer active")
-            _replace_snapshot(cur, chat_id, duration, messages, evaluation)
+            _replace_snapshot(cur, chat_id, duration, messages, evaluation, truncated)
             cur.execute("UPDATE model_runs SET status = 'succeeded' WHERE run_id = %s", (run_id,))
     except Exception as exc:
         # Never persist/log upstream response text, which can include transcript content.
         logger.error("%s for chat %s (%s)", error, chat_id, type(exc).__name__)
-        with conn.transaction(), conn.cursor() as cur:
-            cur.execute("""
-                UPDATE conversation_analytics_jobs
-                SET status = 'failed', last_error = %s, updated_at = clock_timestamp()
-                WHERE chat_id = %s AND attempts = %s AND status = 'processing'
-            """, (error, chat_id, attempt))
-            cur.execute("UPDATE model_runs SET status = 'failed', error = %s "
-                        "WHERE run_id = %s AND status = 'running'", (error, run_id))
+        retry_conn = connect()
+        if retry_conn is not None:
+            _mark_failed(retry_conn, chat_id, attempt, run_id, error)
         raise RuntimeError(error) from None
     return {"chat_id": chat_id, "status": "completed"}

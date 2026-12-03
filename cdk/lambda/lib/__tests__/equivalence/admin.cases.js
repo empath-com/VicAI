@@ -96,7 +96,7 @@ const activity = {
 };
 const systemPrompt = "Respond in character and use only the assigned patient history.";
 const oldSystemPrompt = "Answer as the patient described in the scenario.";
-const empathyPrompt = "Give specific feedback about how the learner acknowledged concerns.";
+const empathyPrompt = "Give specific feedback about how the learner acknowledged concerns. {patient_context} {user_text}";
 const empathyOrgQuery = ['SELECT organization_id FROM "users" WHERE user_email = $1;', ["learner@example.test"]];
 const empathyListQuery = [
   'SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at FROM "empathy_prompt_history" WHERE organization_id = $1 ORDER BY created_at DESC NULLS LAST, history_id DESC;',
@@ -114,7 +114,7 @@ const empathyInsert = (content, tool, identifier, variant) => [
   'INSERT INTO "empathy_prompt_history" (organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version) VALUES ($1, $2, $3, $4, $5, $6);',
   [organization_id, content, tool, identifier, variant, "2"],
 ];
-const oldEmpathyPrompt = "Summarize how the learner responded to the patient's concerns.";
+const oldEmpathyPrompt = "Summarize how the learner responded to the patient's concerns. {patient_context} {user_text}";
 
 const happyPaths = [
   {
@@ -278,6 +278,31 @@ const happyPaths = [
     intentionalChange: {
       sql: [[{ organization_id }], [{ prompt_content: oldEmpathyPrompt, empathy_tool: "PRISM" }], []],
       queries: [empathyOrgQuery, empathyRestoreQuery, empathyInsert(oldEmpathyPrompt, "PRISM", "submit_prism_evaluation", "strict")],
+    },
+  },
+  {
+    route: "POST /admin/update_empathy_prompt",
+    name: "rejects a rubric missing patient context",
+    body: { prompt_content: "Assess {user_text}." },
+    rawBody: true,
+    sql: [[]],
+    intentionalChange: {
+      sql: [],
+      queries: [],
+      statusCode: 400,
+      body: JSON.stringify({ error: "prompt_content must contain {patient_context} and {user_text}" }),
+    },
+  },
+  {
+    route: "POST /admin/restore_empathy_prompt",
+    name: "rejects a history rubric missing the transcript placeholder",
+    query: { history_id },
+    sql: [[{ prompt_content: "Consider {patient_context}." }], []],
+    intentionalChange: {
+      sql: [[{ organization_id }], [{ prompt_content: "Consider {patient_context}.", empathy_tool: "CARE" }]],
+      queries: [empathyOrgQuery, empathyRestoreQuery],
+      statusCode: 400,
+      body: { error: "prompt_content must contain {patient_context} and {user_text}" },
     },
   },
   {

@@ -26,7 +26,7 @@ function stats(completed, trend) {
         ${completed ? sql`JOIN "student_interactions" si ON si.enrollment_id = e.enrollment_id` : sql``}
         WHERE u.organization_id = ${organizationId}
           AND sg.organization_id = ${organizationId}
-          AND e.enrollment_type <> 'preview'
+          AND e.enrollment_type = 'student'
           ${completed ? sql`AND si.is_completed = TRUE` : sql`AND u.roles @> ARRAY['student']::varchar[]`}
           ${trend || days !== null || !completed ? sql`AND ${date} IS NOT NULL` : sql``}
           ${days !== null ? sql`AND ${date} >= CURRENT_DATE - (INTERVAL '1 day' * ${days - 1})` : sql``}

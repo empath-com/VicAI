@@ -28,7 +28,8 @@ class Database:
             CREATE TABLE student_interactions(student_interaction_id, enrollment_id);
             CREATE TABLE enrollments(enrollment_id, user_id, simulation_group_id);
             CREATE TABLE users(user_id, user_email);
-            CREATE TABLE organizations(organization_id, default_empathy_model_key, default_empathy_sample_model_key);
+            CREATE TABLE organizations(organization_id, default_empathy_model_key, default_empathy_sample_model_key,
+                    user_role, ai_persona);
             CREATE TABLE simulation_groups(simulation_group_id, organization_id, empathy_enabled, empathy_tool_override,
                     empathy_model_key, empathy_sample_model_key, empathy_prompt_override);
             CREATE TABLE empathy_prompt_history(history_id, organization_id, empathy_tool, prompt_content, created_at);
@@ -38,7 +39,7 @@ class Database:
             INSERT INTO chats VALUES ('chat','si','{"unrelated":123}');
             INSERT INTO student_interactions VALUES ('si','enrollment');
             INSERT INTO enrollments VALUES ('enrollment','user','group');
-            INSERT INTO organizations VALUES ('org',NULL,NULL);
+            INSERT INTO organizations VALUES ('org',NULL,NULL,NULL,NULL);
             INSERT INTO simulation_groups VALUES ('group','org',1,NULL,NULL,NULL,NULL);
         """)
         self.sql.execute("INSERT INTO messages VALUES (?,'chat','student','Tell me more.',NULL)", (MID,))
@@ -216,7 +217,8 @@ def test_failed_samples_visible_pinned_retry_and_concurrent_claim(api):
         ("failed", failed["error"]), ("failed", failed["error"])]
     assert db.sql.execute("SELECT empathy_evaluation FROM messages").fetchone() == (None,)
     ids["EMPATHY_MODEL_PARAM"] = "ca.changed"
-    db.sql.execute("UPDATE simulation_groups SET empathy_tool_override='PRISM'")
+    db.sql.execute("UPDATE simulation_groups SET empathy_tool_override='PRISM', "
+                   "empathy_prompt_override='New rubric {patient_context} {user_text}'")
     judge.converse.side_effect = judge_response
     sample.converse.return_value = sample_success
     fetch.reset_mock()
@@ -225,6 +227,19 @@ def test_failed_samples_visible_pinned_retry_and_concurrent_claim(api):
     fetch.assert_not_called()
     assert body["empathy_evaluation"]["run_id"] != failed["run_id"]
     assert judge.converse.call_count == sample.converse.call_count == 2
+
+
+def test_organization_roles_and_prompt_tool_are_used_together(api):
+    db, call, judge, sample, _, _ = api
+    db.sql.execute("UPDATE organizations SET user_role='Nursing Student', ai_persona='Client'")
+    db.sql.execute("UPDATE simulation_groups SET empathy_tool_override='PRISM', empathy_prompt_override='Invalid'")
+    db.sql.execute("INSERT INTO empathy_prompt_history VALUES "
+                   "('history','org','CARE','Judge a {practitioner_role}: {patient_context} {user_text}',CURRENT_TIMESTAMP)")
+    assert call()[0] == 200
+    request = judge.converse.call_args.kwargs
+    assert "Judge a Nursing Student" in request["system"][0]["text"]
+    assert "Nursing Student" in request["toolConfig"]["tools"][0]["toolSpec"]["description"]
+    assert "Nursing Student: Tell me more." in sample.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
 
 
 def test_abandoned_claim_is_recovered(api):

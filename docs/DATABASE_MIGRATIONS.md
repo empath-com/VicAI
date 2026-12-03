@@ -80,7 +80,7 @@ Only migrations not yet recorded in `pgmigrations` will run. This makes the syst
 | Migration | Changes |
 |-----------|---------|
 | `004_ec_union_columns.js` | Group empathy and analytics settings, nullable message evaluations and a partial index, and chat activity/duration/reason fields. EC completion status maps `in_progress` / `completed` / `abandoned` to `active` / `concluded` / `expired`; `completed_at` maps to the existing `ended_at`. |
-| `005_ec_new_tables.js` | Empathy and persona prompt history, the global EC CARE judge prompt, and four chat-scoped analytics tables. |
+| `005_ec_new_tables.js` | Empathy and persona prompt history, the global strict CARE v2 judge prompt, and four chat-scoped analytics tables. |
 | `006_model_voice_settings.js` | Nullable model and voice selections, organization defaults, chat configuration snapshots, and `model_runs` provenance. Backfills existing personas to `voice_llm` / `nova-2-sonic` and groups to `claude-haiku-5-5` for judging. |
 
 Base, sample, and debrief model selections remain `NULL` to inherit their configured defaults. This preserves the deployed base-model selection in SSM. The migration does not rewrite voice IDs or historical scores, or invent resolved configuration for existing chats. Pinning those chats requires the actual deployment configuration. The `004`–`006` rollback drops the fields and tables these migrations add, including any data written to them.

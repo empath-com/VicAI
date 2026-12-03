@@ -50,11 +50,26 @@ class EmpathySettingsTests(unittest.TestCase):
             self.assertEqual(self.resolve(row(tool=tool)).tool, tool)
 
     def test_unknown_tool_raises(self):
-        for bad in ("care", "SOMETHING", "CARE "):
+        for bad in ("care", "SOMETHING"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.resolve(row(tool=bad))
         with self.assertRaises(ValueError):
             self.resolve(row(), default_tool="BOGUS")
+
+    def test_disabled_group_does_not_validate_stale_configuration(self):
+        self.assertEqual(self.resolve(row(enabled=False, tool=" BROKEN ", judge=" BAD ", sample="BAD")),
+                         (False, "BROKEN", "BAD", "BAD"))
+
+    def test_strips_tool_and_model_keys_before_validation(self):
+        self.assertEqual(self.resolve(row(tool=" CARE ", judge=" judge ", org_sample=" sample ")),
+                         (True, "CARE", "judge", "sample"))
+        with self.assertRaisesRegex(ValueError, "must differ"):
+            self.resolve(row(judge=" same ", sample="same"))
+
+    def test_invalid_model_key_format_is_rejected(self):
+        for key in ("@deployment-sample", "bad--key", "Bad-key", "-bad", "bad_1"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "model key format"):
+                self.resolve(row(sample=key))
 
     def test_judge_equal_to_sample_raises_even_across_levels(self):
         with self.assertRaises(ValueError):

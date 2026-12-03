@@ -97,11 +97,12 @@ module.exports = {
 
       const coverageRows = await sql`
         WITH attempts AS (
-          SELECT c.chat_id, c.status
+          SELECT c.chat_id, c.status, g.analytics_enabled
           FROM "chats" c
           JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
           JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
           JOIN "users" u ON e.user_id = u.user_id
+          JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
           WHERE e.enrollment_type = 'student'
             AND e.simulation_group_id IN ${owned}
             AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
@@ -112,7 +113,10 @@ module.exports = {
           COUNT(*) FILTER (WHERE a.status = 'concluded') AS completed_attempts,
           COUNT(*) FILTER (WHERE a.status = 'active') AS in_progress_attempts,
           COUNT(cas.chat_id) AS analyzed_attempts,
-          COUNT(caj.chat_id) FILTER (WHERE caj.status = 'pending') AS pending_analytics
+          COUNT(caj.chat_id) FILTER (WHERE a.status = 'concluded' AND a.analytics_enabled AND
+            ((caj.status = 'pending' AND caj.attempts < 3) OR
+             (caj.status = 'processing' AND (caj.attempts < 3 OR
+              caj.updated_at >= clock_timestamp() - interval '6 minutes')))) AS pending_analytics
         FROM attempts a
         LEFT JOIN "conversation_analytics_snapshots" cas ON a.chat_id = cas.chat_id
         LEFT JOIN "conversation_analytics_jobs" caj ON a.chat_id = caj.chat_id;

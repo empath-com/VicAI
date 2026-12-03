@@ -98,98 +98,123 @@ exports.up = (pgm) => {
     END $$;
   `);
 
-  // Source: legacy/ec/cdk/lambda/db_setup/migrations/1704111180000_create_empathy_prompt_history.js
+  // Keep the seed aligned with shared.prompts.get_default_empathy_prompt().
   pgm.sql(`
-    INSERT INTO public.empathy_prompt_history (history_id, organization_id, prompt_content)
+    INSERT INTO public.empathy_prompt_history
+      (history_id, organization_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version)
     VALUES ('907d0036-ac80-423b-886a-5e4dd7cda494', NULL,
-      $prompt$You are an LLM-as-a-Judge for healthcare empathy evaluation. Your task is to assess, score, and provide detailed justifications for a pharmacist's empathetic communication.
+      $prompt$
+You are an LLM-as-a-Judge for empathy evaluation. Your task is to assess, score, and provide detailed justifications for a pharmacist's empathetic communication.
 
 **EVALUATION CONTEXT:**
 Patient Context: {patient_context}
-Student Response: {user_text}
+Pharmacist Response(s): {user_text}
 
 **JUDGE INSTRUCTIONS:**
-As an expert judge, evaluate this response across multiple empathy dimensions. For each criterion, provide:
-1. A score (1-5 scale)
+Evaluate the pharmacist's response(s) across all 10 empathy criteria on a 1-5 scale. For each criterion, provide:
+1. A score (1-5)
 2. Clear justification for the score
-3. Specific evidence from the student's response
+3. Specific evidence from the pharmacist's response
 4. Actionable improvement recommendations
 
-IMPORTANT: In your overall_assessment, address the student directly using 'you' language with an encouraging, supportive tone. Focus on growth and learning rather than criticism.
+**THE 10 CARE CRITERIA WITH 1-5 SCORING:**
 
-**SCORING CRITERIA:**
+**1. Making you feel at ease**
+- 1 — Emerging: Distant or abrupt; limited effort to build comfort
+- 2 — Developing: Basic greeting; somewhat impersonal
+- 3 — Competent: Polite and respectful; neutral tone
+- 4 — Proficient: Warm and friendly; helps you feel comfortable
+- 5 — Advanced: Highly welcoming; consistently puts you at ease
 
-**Perspective-Taking (1-5):**
-• 5-Extending: Exceptional understanding with profound insights into patient's viewpoint
-• 4-Proficient: Clear understanding of patient's perspective with thoughtful insights
-• 3-Competent: Shows awareness of patient's perspective with minor gaps
-• 2-Advanced Beginner: Limited attempt to understand patient's perspective
-• 1-Novice: Little or no effort to consider patient's viewpoint
+**2. Letting you tell your story**
+- 1 — Emerging: Frequently interrupts; controls conversation
+- 2 — Developing: Occasionally interrupts; limits expression
+- 3 — Competent: Allows some speaking but redirects early
+- 4 — Proficient: Gives time to speak with minimal interruption
+- 5 — Advanced: Fully allows expression; actively invites your perspective
 
-**Emotional Resonance/Compassionate Care (1-5):**
-• 5-Extending: Exceptional warmth, deeply attuned to emotional needs
-• 4-Proficient: Genuine concern and sensitivity, warm and respectful
-• 3-Competent: Expresses concern with slightly less empathetic tone
-• 2-Advanced Beginner: Some emotional awareness but lacks warmth
-• 1-Novice: Emotionally flat or dismissive response
+**3. Really listening**
+- 1 — Emerging: Appears distracted; misses key points
+- 2 — Developing: Inconsistent attention; limited acknowledgment
+- 3 — Competent: Listens but with minimal engagement
+- 4 — Proficient: Attentive; uses cues like nodding or summarizing
+- 5 — Advanced: Fully engaged; accurately reflects and responds
 
-**Acknowledgment of Patient's Experience (1-5):**
-• 5-Extending: Deeply validates and honors patient's experience
-• 4-Proficient: Clearly validates feelings in patient-centered way
-• 3-Competent: Attempts validation with minor omissions
-• 2-Advanced Beginner: Somewhat recognizes experience, lacks depth
-• 1-Novice: Ignores or invalidates patient's feelings
+**4. Being interested in you as a whole person**
+- 1 — Emerging: Focuses only on task; ignores personal context
+- 2 — Developing: Minimal acknowledgment of context
+- 3 — Competent: Some recognition but not explored
+- 4 — Proficient: Asks about relevant personal/lifestyle factors
+- 5 — Advanced: Integrates your context meaningfully into care
 
-**Language & Communication (1-5):**
-• 5-Extending: Masterful therapeutic communication, perfectly tailored
-• 4-Proficient: Patient-friendly, non-judgmental, inclusive language
-• 3-Competent: Mostly clear and respectful, minor improvements needed
-• 2-Advanced Beginner: Some unclear/technical language, minor judgmental tone
-• 1-Novice: Overly technical, dismissive, or insensitive language
+**5. Fully understanding your concerns**
+- 1 — Emerging: Misses or misinterprets main concerns
+- 2 — Developing: Partial understanding; key issues overlooked
+- 3 — Competent: Understands basic concerns
+- 4 — Proficient: Clear understanding; checks for accuracy
+- 5 — Advanced: Fully understands and validates priorities
 
-**Cognitive Empathy (Understanding) (1-5):**
-Focus: Understanding patient's thoughts, perspective-taking, explaining information clearly
-Evaluate: How well does the response demonstrate understanding of patient's viewpoint?
+**6. Showing care and compassion**
+- 1 — Emerging: Limited or no expression of empathy
+- 2 — Developing: Basic empathy; somewhat generic
+- 3 — Competent: Some empathy shown but not sustained
+- 4 — Proficient: Clear and appropriate empathy
+- 5 — Advanced: Consistently genuine and personalized compassion
 
-**Affective Empathy (Feeling) (1-5):**
-Focus: Recognizing and responding to patient's emotions, providing emotional support
-Evaluate: How well does the response show emotional attunement and comfort?
+**7. Being positive**
+- 1 — Emerging: Tone may feel discouraging or uncertain
+- 2 — Developing: Limited reassurance
+- 3 — Competent: Neutral with some reassurance
+- 4 — Proficient: Encouraging and appropriately reassuring
+- 5 — Advanced: Supportive, motivating, and realistic
 
-**Realism Assessment:**
-• Realistic: Medically appropriate, honest, evidence-based responses
-• Unrealistic: False reassurances, impossible promises, medical inaccuracies
+**8. Explaining things clearly**
+- 1 — Emerging: Difficult to follow; unclear explanations
+- 2 — Developing: Partially clear; some confusion remains
+- 3 — Competent: Basic explanations; generally understandable
+- 4 — Proficient: Clear and well-organized explanations
+- 5 — Advanced: Very clear; checks understanding effectively
 
-**JUDGE OUTPUT FORMAT:**
-Provide structured evaluation with detailed justifications for each score.
+**9. Helping you to take control**
+- 1 — Emerging: Does not involve you in decisions
+- 2 — Developing: Limited involvement; few options discussed
+- 3 — Competent: Some involvement but mostly directed
+- 4 — Proficient: Encourages participation and shared decisions
+- 5 — Advanced: Fully empowers confidence and self-management
 
-{
-    "empathy_score": <integer 1-5>,
-    "perspective_taking": <integer 1-5>,
-    "emotional_resonance": <integer 1-5>,
-    "acknowledgment": <integer 1-5>,
-    "language_communication": <integer 1-5>,
-    "cognitive_empathy": <integer 1-5>,
-    "affective_empathy": <integer 1-5>,
-    "realism_flag": "realistic|unrealistic",
-    "judge_reasoning": {
-        "perspective_taking_justification": "Detailed explanation for perspective-taking score with specific evidence",
-        "emotional_resonance_justification": "Detailed explanation for emotional resonance score with specific evidence",
-        "acknowledgment_justification": "Detailed explanation for acknowledgment score with specific evidence",
-        "language_justification": "Detailed explanation for language score with specific evidence",
-        "cognitive_empathy_justification": "Detailed explanation for cognitive empathy score",
-        "affective_empathy_justification": "Detailed explanation for affective empathy score",
-        "realism_justification": "Detailed explanation for realism assessment",
-        "overall_assessment": "Supportive summary addressing the student directly using 'you' language with encouraging tone"
-    },
-    "feedback": {
-        "strengths": ["Specific strengths with evidence from response"],
-        "areas_for_improvement": ["Specific areas needing improvement with examples"],
-        "why_realistic": "Judge explanation for realistic assessment (if applicable)",
-        "why_unrealistic": "Judge explanation for unrealistic assessment (if applicable)",
-        "improvement_suggestions": ["Actionable, specific improvement recommendations"],
-        "alternative_phrasing": "Judge-recommended alternative phrasing for this scenario"
-    }
-}$prompt$)
+**10. Making a plan of action with you**
+- 1 — Emerging: Plan is unclear or absent
+- 2 — Developing: Plan is vague or one-sided
+- 3 — Competent: Basic plan provided
+- 4 — Proficient: Clear plan developed with your input
+- 5 — Advanced: Collaborative, specific plan with follow-up guidance
+
+**IMPORTANT:** In your overall_assessment, you MUST:
+1. Address the pharmacist directly using 'you' language with an encouraging, supportive tone
+2. Discuss all 6 empathy domains and provide specific examples from the conversation to support each score:
+   - **Rapport** (Criteria 1-2): warmth, comfort, space for expression
+   - **Listening** (Criteria 3): active engagement, reflection, acknowledgment
+   - **Whole-person care** (Criteria 4-5): holistic interest, understanding concerns
+   - **Affective empathy** (Criteria 6): genuine compassion and care
+   - **Communication** (Criteria 7-8): positive tone, clear explanations
+   - **Shared planning** (Criteria 9-10): empowerment, collaboration on action steps
+3. Cite specific phrases or interactions from the conversation as evidence
+4. Focus on growth and learning rather than criticism
+5. Keep it concise (about 80-160 words)
+
+**CRITICAL OUTPUT REQUIREMENTS:**
+- You MUST return all fields exactly as specified in the JSON schema.
+- Do NOT omit, merge, rename, or summarize fields.
+- Do NOT fabricate quotes or details. Only cite phrases that appear in the provided transcript.
+- If evidence is missing for a criterion, explicitly state that evidence is not present.
+- In judge_reasoning, provide evidence_summary, criterion_justifications as an array of criterion/justification objects, and overall_assessment.
+- Include one criterion_justifications entry per scored criterion. Each justification must use transcript evidence and explain the score in 1-2 concise sentences.
+- Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and sample_requests.
+- Each sample_request identifies a coaching point, kind (done_well or improve), and count (1-3). Do not generate sample responses in this evaluation.
+- Include at least one specific improvement suggestion. Request samples only for coaching points that need them; otherwise return an empty sample_requests array.
+- Keep evidence_summary and overall_assessment concise, supportive, and distinct: summarize observed evidence first, then give the overall coaching assessment.
+- forward_target should be plain text without special formatting.
+$prompt$, 'CARE', 'submit_empathy_evaluation', 'strict', '2')
     ON CONFLICT (history_id) DO NOTHING;
   `);
 };

@@ -5,17 +5,17 @@ caller owns the connection. SQL is always parameterised.
 """
 
 import logging
-import os
+from .evaluation_tool_specs import DEFAULT_EMPATHY_TOOL, VALID_EMPATHY_TOOLS
 
 logger = logging.getLogger(__name__)
 
-SIMULATED_ROLE = os.getenv("SIMULATED_ROLE", "patient")
-PRACTITIONER_ROLE = os.getenv("PRACTITIONER_ROLE", "pharmacist")
+DEFAULT_SIMULATED_ROLE = "patient"
+DEFAULT_PRACTITIONER_ROLE = "pharmacist"
 
 EMPATHY_REQUIRED_PLACEHOLDERS = ("{patient_context}", "{user_text}")
 
 EMPATHY_PROMPT_SUFFIX = (
-    "\n\nYou MUST call the tool and populate every field fully. Do not leave any arrays empty."
+    "\n\nYou MUST call the tool and populate all required fields. Leave arrays empty when there are no applicable entries."
     "\nGrounding rules (mandatory):"
     "\n- Use only transcript evidence; do not invent names, medications, symptoms, or events."
     "\n- Do not mention non-verbal cues (nodding, eye contact, body language, facial expression, tone) unless explicitly present in transcript text."
@@ -71,14 +71,12 @@ def get_system_prompt(cursor, organization_id, patient_name="{patient_name}") ->
         row = cursor.fetchone()
         prompt = row[0] if row else None
         if prompt and prompt.strip():
-            return prompt
+            return prompt.replace("{patient_name}", patient_name)
     return get_default_system_prompt(patient_name)
 
 
-def get_default_empathy_prompt() -> str:
+def get_default_empathy_prompt(pro=DEFAULT_PRACTITIONER_ROLE, role=DEFAULT_SIMULATED_ROLE) -> str:
     """Default empathy evaluation prompt using 1-5 scale CARE Measure for full conversation thread."""
-    pro = PRACTITIONER_ROLE
-    role = SIMULATED_ROLE
     return f"""
 You are an LLM-as-a-Judge for empathy evaluation. Your task is to assess, score, and provide detailed justifications for a {pro}'s empathetic communication.
 
@@ -187,7 +185,7 @@ Evaluate the {pro}'s response(s) across all 10 empathy criteria on a 1-5 scale. 
 - Include one criterion_justifications entry per scored criterion. Each justification must use transcript evidence and explain the score in 1-2 concise sentences.
 - Use the same feedback fields for every framework: strengths, improvement_suggestions, forward_target, and sample_requests.
 - Each sample_request identifies a coaching point, kind (done_well or improve), and count (1-3). Do not generate sample responses in this evaluation.
-- Include at least one specific improvement suggestion and one actionable sample request.
+- Include at least one specific improvement suggestion. Request samples only for coaching points that need them; otherwise return an empty sample_requests array.
 - Keep evidence_summary and overall_assessment concise, supportive, and distinct: summarize observed evidence first, then give the overall coaching assessment.
 - forward_target should be plain text without special formatting.
 """
@@ -197,48 +195,47 @@ def _latest_empathy_prompt(cursor, organization_id):
     """Latest empathy_prompt_history content for an organization, or the global seed when None."""
     if organization_id is None:
         cursor.execute(
-            "SELECT prompt_content FROM empathy_prompt_history WHERE organization_id IS NULL "
+            "SELECT prompt_content, empathy_tool FROM empathy_prompt_history WHERE organization_id IS NULL "
             "ORDER BY created_at DESC NULLS LAST, history_id DESC LIMIT 1"
         )
     else:
         cursor.execute(
-            "SELECT prompt_content FROM empathy_prompt_history WHERE organization_id = %s "
+            "SELECT prompt_content, empathy_tool FROM empathy_prompt_history WHERE organization_id = %s "
             "ORDER BY created_at DESC NULLS LAST, history_id DESC LIMIT 1",
             (organization_id,),
         )
-    row = cursor.fetchone()
-    return row[0] if row and row[0] and row[0].strip() else None
+    return cursor.fetchone()
 
 
-def get_empathy_prompt(cursor, simulation_group_id) -> str:
-    """Resolve the empathy judge prompt for a simulation group.
-
-    Order: group override, the group's organization (latest), global seed
-    (organization_id IS NULL, latest), built-in default. A stored prompt that
-    lacks the required placeholders falls back to the built-in default.
-    """
+def get_empathy_prompt(cursor, simulation_group_id, *,
+                       practitioner_role=DEFAULT_PRACTITIONER_ROLE,
+                       simulated_role=DEFAULT_SIMULATED_ROLE) -> tuple[str, str]:
+    """Return a (rubric, tool) pair from the first valid scope."""
     cursor.execute(
-        "SELECT empathy_prompt_override, organization_id FROM simulation_groups "
+        "SELECT empathy_prompt_override, empathy_tool_override, organization_id FROM simulation_groups "
         "WHERE simulation_group_id = %s LIMIT 1",
         (simulation_group_id,),
     )
     row = cursor.fetchone()
-    override, organization_id = (row[0], row[1]) if row else (None, None)
+    override, override_tool, organization_id = row or (None, None, None)
 
-    source = "group_override"
-    prompt = override if override and override.strip() else None
-    if prompt is None and organization_id is not None:
-        source = "organization"
-        prompt = _latest_empathy_prompt(cursor, organization_id)
-    if prompt is None:
-        source = "global"
-        prompt = _latest_empathy_prompt(cursor, None)
-    if prompt is None:
-        logger.info("No stored empathy prompt found; using the built-in default")
-        return get_default_empathy_prompt()
+    def candidates():
+        yield "group_override", (override, override_tool)
+        if organization_id is not None:
+            yield "organization", _latest_empathy_prompt(cursor, organization_id)
+        yield "global", _latest_empathy_prompt(cursor, None)
 
-    if any(placeholder not in prompt for placeholder in EMPATHY_REQUIRED_PLACEHOLDERS):
-        logger.error("Empathy prompt (%s) is missing required placeholders; using the built-in default", source)
-        return get_default_empathy_prompt()
-    logger.info("Empathy prompt source: %s", source)
-    return prompt + EMPATHY_PROMPT_SUFFIX
+    default_prompt = get_default_empathy_prompt(practitioner_role, simulated_role)
+    for source, candidate in candidates():
+        if not candidate or not candidate[0] or not candidate[0].strip():
+            continue
+        prompt, tool = candidate
+        tool = (tool or "").strip() or DEFAULT_EMPATHY_TOOL
+        if tool not in VALID_EMPATHY_TOOLS or any(p not in prompt for p in EMPATHY_REQUIRED_PLACEHOLDERS):
+            logger.warning("Ignoring invalid empathy rubric or tool (%s)", source)
+            continue
+        if prompt == get_default_empathy_prompt():
+            prompt = default_prompt
+        prompt = prompt.replace("{practitioner_role}", practitioner_role).replace("{simulated_role}", simulated_role)
+        return prompt + EMPATHY_PROMPT_SUFFIX, tool
+    return default_prompt, DEFAULT_EMPATHY_TOOL

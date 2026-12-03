@@ -154,7 +154,7 @@ describe("student routes", () => {
     expect(status).toBe(200);
     expect(body).toMatchObject({ empathy_tool: "PRISM", prepare: 5, recognise: 1, interact: 4, self_assess: 3 });
     const { text, params } = replay.queries[3];
-    expect(text).toContain("e.enrollment_type <> 'preview'");
+    expect(text).toContain("e.enrollment_type = 'student'");
     expect(text).toContain("u.organization_id = sg.organization_id");
     expect(params).toContain(ids.enrollment);
   });

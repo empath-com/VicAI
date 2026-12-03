@@ -92,7 +92,7 @@ async function runScopedQuery(sql, organizationId, validatedSql) {
         SELECT ${select("enrollments", "e")}
         FROM public.enrollments e JOIN simulation_groups sg USING (simulation_group_id)
         JOIN public.users u USING (user_id)
-        WHERE u.organization_id = ${organizationId} AND e.enrollment_type <> 'preview'
+        WHERE u.organization_id = ${organizationId} AND e.enrollment_type = 'student'
       ), users AS (
         SELECT ${select("users", "u")} FROM public.users u
         WHERE u.organization_id = ${organizationId}
