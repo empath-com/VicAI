@@ -4,7 +4,7 @@ const routes = {
       event.queryStringParameters != null &&
       event.queryStringParameters.group_access_code
     ) {
-      const student_email = userEmailAttribute || event.queryStringParameters.student_email;
+      const student_email = userEmailAttribute;
       const { group_access_code } =
         event.queryStringParameters;
 

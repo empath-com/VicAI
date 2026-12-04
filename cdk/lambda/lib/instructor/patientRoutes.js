@@ -11,8 +11,7 @@ function forbidden(response) {
 
 module.exports = {
   "POST /instructor/create_patient": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
-    verifyGroupOwnership, verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess,
   }) => {
     if (
       event.queryStringParameters != null &&
@@ -38,8 +37,7 @@ module.exports = {
       // Omitted or null keeps the persona inheriting from its group, organization and the catalogue.
       const selection = pickProvided(body, personaColumns);
       try {
-        const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-        if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+        if (!(await checkInstructorGroupAccess(simulation_group_id)).authorized) {
           return forbidden(response);
         }
         if (rejectInvalidSelection(response, selection)) return;
@@ -184,7 +182,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/reorder_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "PUT /instructor/reorder_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id &&
@@ -197,6 +195,9 @@ module.exports = {
 
       if (persona_name) {
         try {
+          if (!(await checkInstructorPersonaAccess(persona_id)).authorized) {
+            return forbidden(response);
+          }
           // Update the patient in the patients table
           await sqlConnection`
                     UPDATE "personas"
@@ -237,8 +238,7 @@ module.exports = {
   },
 
   "PUT /instructor/edit_patient": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
-    verifyGroupOwnership, verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorPersonaAccess,
   }) => {
     if (
       event.queryStringParameters != null &&
@@ -260,8 +260,7 @@ module.exports = {
         persona_prompt != null
       ) {
         try {
-          const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-          if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+          if (!(await checkInstructorPersonaAccess(persona_id, simulation_group_id)).authorized) {
             return forbidden(response);
           }
 
@@ -377,8 +376,7 @@ module.exports = {
   },
 
   "GET /instructor/view_patients": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
-    verifyGroupOwnership, verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess,
   }) => {
     if (
       event.queryStringParameters != null &&
@@ -387,8 +385,7 @@ module.exports = {
       const { simulation_group_id } = event.queryStringParameters;
 
       try {
-        const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-        if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+        if (!(await checkInstructorGroupAccess(simulation_group_id)).authorized) {
           return forbidden(response);
         }
 

@@ -1,5 +1,46 @@
+const { allows, forbidden } = require("./accessChecks");
+
+const QUESTION = ["simulation_group_questions", "group_question_id", "question_bank", "question_id"];
+const DTP = ["simulation_group_dtps", "group_dtp_id", "dtp_bank", "dtp_id"];
+const RECOMMENDATION = ["simulation_group_recommendations", "group_recommendation_id", "recommendations_bank", "recommendation_id"];
+const UUID_OID = 2950;
+
+function scopeAccess(ctx, groupId, personaId) {
+  return personaId
+    ? ctx.checkInstructorPersonaAccess(personaId, groupId)
+    : ctx.checkInstructorGroupAccess(groupId);
+}
+
+async function bankItemsBelongToGroup(sql, [, , bankTable, bankId], ids, groupId) {
+  if (ids.some((id) => !id)) return false;
+  const rows = await sql`
+    SELECT count(DISTINCT bank.${sql(bankId)})::int AS found
+    FROM ${sql(bankTable)} bank
+    JOIN "simulation_groups" sg ON sg.organization_id = bank.organization_id
+    WHERE sg.simulation_group_id = ${groupId} AND bank.${sql(bankId)} = ANY(${sql.array(ids, UUID_OID)}::uuid[]);
+  `;
+  return rows[0]?.found === new Set(ids.map((id) => String(id).toLowerCase())).size;
+}
+
+async function assignmentScope(sql, [table, assignmentId, bankTable, bankId], ids, groupId = null, personaId = null, itemId = null) {
+  if (ids.some((id) => !id)) return [];
+  return sql`
+    SELECT a.${sql(assignmentId)} AS assignment_id, a.simulation_group_id
+    FROM ${sql(table)} a
+    JOIN "simulation_groups" sg ON sg.simulation_group_id = a.simulation_group_id
+    JOIN ${sql(bankTable)} bank ON bank.${sql(bankId)} = a.${sql(bankId)} AND bank.organization_id = sg.organization_id
+    LEFT JOIN "personas" p ON p.persona_id = a.persona_id AND p.simulation_group_id = a.simulation_group_id
+    WHERE a.${sql(assignmentId)} = ANY(${sql.array(ids, UUID_OID)}::uuid[])
+      AND (a.persona_id IS NULL OR p.persona_id IS NOT NULL)
+      AND (${groupId}::uuid IS NULL OR a.simulation_group_id = ${groupId})
+      AND (${personaId}::uuid IS NULL OR a.persona_id = ${personaId})
+      AND (${itemId}::uuid IS NULL OR a.${sql(bankId)} = ${itemId});
+  `;
+}
+
 module.exports = {
-  "GET /instructor/simulation_group_questions": async ({ event, sqlConnection, response }) => {
+  "GET /instructor/simulation_group_questions": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -8,6 +49,7 @@ module.exports = {
       const persona_id = event.queryStringParameters.persona_id || null;
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
         let data;
         if (persona_id) {
           data = await sqlConnection`
@@ -46,7 +88,8 @@ module.exports = {
     }
   },
 
-  "POST /instructor/simulation_group_questions": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "POST /instructor/simulation_group_questions": async (ctx) => {
+    const { event, sqlConnection, response, userEmailAttribute } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -67,6 +110,8 @@ module.exports = {
       }
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
+        if (!(await bankItemsBelongToGroup(sqlConnection, QUESTION, questionIds, simulation_group_id))) return forbidden(response);
         // Resolve the instructor's user_id for added_by
         const userResult = await sqlConnection`
               SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute} LIMIT 1;
@@ -120,7 +165,8 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/simulation_group_questions": async ({ event, sqlConnection, response }) => {
+  "DELETE /instructor/simulation_group_questions": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (event.queryStringParameters != null) {
       const {
         group_question_id,
@@ -135,17 +181,30 @@ module.exports = {
         return;
       }
       try {
+        let authorizedGroupId = simulation_group_id;
+        if (group_question_id) {
+          const [scope] = await assignmentScope(sqlConnection, QUESTION, [group_question_id],
+            simulation_group_id || null, persona_id || null, question_id || null);
+          if (!scope) return forbidden(response);
+          if (!(await allows(response, ctx.checkInstructorGroupAccess(scope.simulation_group_id)))) return;
+          authorizedGroupId = scope.simulation_group_id;
+        } else {
+          if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
+          if (!(await bankItemsBelongToGroup(sqlConnection, QUESTION, [question_id], simulation_group_id))) return forbidden(response);
+        }
         const deleted = hasPatientAssignment
           ? await sqlConnection`
                   DELETE FROM "simulation_group_questions"
                   WHERE simulation_group_id = ${simulation_group_id}
                     AND persona_id = ${persona_id}
                     AND question_id = ${question_id}
+                    AND (${group_question_id || null}::uuid IS NULL OR group_question_id = ${group_question_id || null})
                   RETURNING group_question_id;
                 `
           : await sqlConnection`
                   DELETE FROM "simulation_group_questions"
                   WHERE group_question_id = ${group_question_id}
+                    AND simulation_group_id = ${authorizedGroupId}
                   RETURNING group_question_id;
                 `;
 
@@ -171,7 +230,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/simulation_group_questions": async ({ event, sqlConnection, response }) => {
+  "PUT /instructor/simulation_group_questions": async ({ event, sqlConnection, response, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.group_question_id
@@ -181,18 +240,9 @@ module.exports = {
       const body = event.body ? JSON.parse(event.body) : {};
 
       try {
-        const existing = await sqlConnection`
-              SELECT group_question_id FROM "simulation_group_questions"
-              WHERE group_question_id = ${group_question_id};
-            `;
-
-        if (existing.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({
-            error: "Assignment not found",
-          });
-          return;
-        }
+        const [scope] = await assignmentScope(sqlConnection, QUESTION, [group_question_id]);
+        if (!scope) return forbidden(response);
+        if (!(await allows(response, checkInstructorGroupAccess(scope.simulation_group_id)))) return;
 
         const data = await sqlConnection`
               UPDATE "simulation_group_questions"
@@ -201,6 +251,7 @@ module.exports = {
                 max_score_override = COALESCE(${body.max_score_override ?? null}, max_score_override),
                 "order" = COALESCE(${body.order ?? null}, "order")
               WHERE group_question_id = ${group_question_id}
+                AND simulation_group_id = ${scope.simulation_group_id}
               RETURNING *;
             `;
 
@@ -219,7 +270,8 @@ module.exports = {
     }
   },
 
-  "GET /instructor/simulation_group_dtps": async ({ event, sqlConnection, response }) => {
+  "GET /instructor/simulation_group_dtps": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -228,6 +280,7 @@ module.exports = {
       const persona_id = event.queryStringParameters.persona_id || null;
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
         let data;
         if (persona_id) {
           data = await sqlConnection`
@@ -268,7 +321,8 @@ module.exports = {
     }
   },
 
-  "POST /instructor/simulation_group_dtps": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "POST /instructor/simulation_group_dtps": async (ctx) => {
+    const { event, sqlConnection, response, userEmailAttribute } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -289,6 +343,8 @@ module.exports = {
       }
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
+        if (!(await bankItemsBelongToGroup(sqlConnection, DTP, dtpIds, simulation_group_id))) return forbidden(response);
         // Resolve the instructor's user_id for added_by
         const userResult = await sqlConnection`
               SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute} LIMIT 1;
@@ -346,7 +402,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/simulation_group_dtps": async ({ event, sqlConnection, response }) => {
+  "PUT /instructor/simulation_group_dtps": async ({ event, sqlConnection, response, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -363,7 +419,10 @@ module.exports = {
       }
 
       try {
-        // Update sort_order for each assignment in a transaction
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
+        const ids = orderArray.map((item) => item?.group_dtp_id);
+        const assignments = await assignmentScope(sqlConnection, DTP, ids, simulation_group_id);
+        if (assignments.length !== new Set(ids.map((id) => String(id).toLowerCase())).size) return forbidden(response);
         const results = [];
         for (const item of orderArray) {
           const data = await sqlConnection`
@@ -391,7 +450,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/simulation_group_dtps": async ({ event, sqlConnection, response }) => {
+  "DELETE /instructor/simulation_group_dtps": async ({ event, sqlConnection, response, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.group_dtp_id
@@ -399,22 +458,13 @@ module.exports = {
       const { group_dtp_id } = event.queryStringParameters;
 
       try {
-        const existing = await sqlConnection`
-              SELECT group_dtp_id FROM "simulation_group_dtps"
-              WHERE group_dtp_id = ${group_dtp_id};
-            `;
-
-        if (existing.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({
-            error: "Assignment not found",
-          });
-          return;
-        }
+        const [scope] = await assignmentScope(sqlConnection, DTP, [group_dtp_id]);
+        if (!scope) return forbidden(response);
+        if (!(await allows(response, checkInstructorGroupAccess(scope.simulation_group_id)))) return;
 
         await sqlConnection`
               DELETE FROM "simulation_group_dtps"
-              WHERE group_dtp_id = ${group_dtp_id};
+              WHERE group_dtp_id = ${group_dtp_id} AND simulation_group_id = ${scope.simulation_group_id};
             `;
 
         response.statusCode = 200;
@@ -435,7 +485,8 @@ module.exports = {
   },
   // ── Recommendation Assignments ────────────────────────────────────────
 
-  "GET /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response }) => {
+  "GET /instructor/simulation_group_recommendations": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -444,6 +495,7 @@ module.exports = {
       const persona_id = event.queryStringParameters.persona_id || null;
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
         let data;
         if (persona_id) {
           data = await sqlConnection`
@@ -484,7 +536,8 @@ module.exports = {
     }
   },
 
-  "POST /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "POST /instructor/simulation_group_recommendations": async (ctx) => {
+    const { event, sqlConnection, response, userEmailAttribute } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -505,6 +558,8 @@ module.exports = {
       }
 
       try {
+        if (!(await allows(response, scopeAccess(ctx, simulation_group_id, persona_id)))) return;
+        if (!(await bankItemsBelongToGroup(sqlConnection, RECOMMENDATION, recIds, simulation_group_id))) return forbidden(response);
         // Resolve the instructor's user_id for added_by
         const userResult = await sqlConnection`
               SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute} LIMIT 1;
@@ -562,7 +617,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response }) => {
+  "PUT /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -579,7 +634,10 @@ module.exports = {
       }
 
       try {
-        // Update sort_order for each assignment
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
+        const ids = orderArray.map((item) => item?.group_recommendation_id);
+        const assignments = await assignmentScope(sqlConnection, RECOMMENDATION, ids, simulation_group_id);
+        if (assignments.length !== new Set(ids.map((id) => String(id).toLowerCase())).size) return forbidden(response);
         const results = [];
         for (const item of orderArray) {
           const data = await sqlConnection`
@@ -607,7 +665,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response }) => {
+  "DELETE /instructor/simulation_group_recommendations": async ({ event, sqlConnection, response, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.group_recommendation_id
@@ -615,22 +673,13 @@ module.exports = {
       const { group_recommendation_id } = event.queryStringParameters;
 
       try {
-        const existing = await sqlConnection`
-              SELECT group_recommendation_id FROM "simulation_group_recommendations"
-              WHERE group_recommendation_id = ${group_recommendation_id};
-            `;
-
-        if (existing.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({
-            error: "Assignment not found",
-          });
-          return;
-        }
+        const [scope] = await assignmentScope(sqlConnection, RECOMMENDATION, [group_recommendation_id]);
+        if (!scope) return forbidden(response);
+        if (!(await allows(response, checkInstructorGroupAccess(scope.simulation_group_id)))) return;
 
         await sqlConnection`
               DELETE FROM "simulation_group_recommendations"
-              WHERE group_recommendation_id = ${group_recommendation_id};
+              WHERE group_recommendation_id = ${group_recommendation_id} AND simulation_group_id = ${scope.simulation_group_id};
             `;
 
         response.statusCode = 200;

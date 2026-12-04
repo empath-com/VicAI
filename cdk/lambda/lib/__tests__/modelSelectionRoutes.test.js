@@ -97,7 +97,7 @@ describe("persona model and voice fields", () => {
 
   test.each([
     ["instructor", "FROM group_instructors"],
-    ["admin", "JOIN users u ON u.organization_id = sg.organization_id"],
+    ["admin", "sg.organization_id = u.organization_id"],
   ])("create_patient and view_patients deny an unrelated group for an %s", async (role, authSql) => {
     for (const route of ["POST /instructor/create_patient", "GET /instructor/view_patients"]) {
       const replay = setup("instructor", [[{ roles: [role] }], []]);
@@ -266,7 +266,8 @@ describe("session pinning and student responses", () => {
   const query = { patient_id: ids.persona, simulation_group_id: ids.group, session_name: "S" };
 
   test("create_session pins the resolved selection with the chat insert", async () => {
-    const replay = student([{ user_id: "u" }], [{ student_interaction_id: "si" }], [{}], [], [{
+    const replay = student([{ groupId: ids.group }], [{ enrollment_id: "e" }],
+      [{ user_id: "u" }], [{ student_interaction_id: "si" }], [{}], [], [{
       chat_id: "c", config_snapshot: { resolved: {} }, catalogue_version: "v",
     }], [{ enrollment_id: "e" }], []);
     const result = await replay.call("POST /student/create_session", { query });
@@ -279,7 +280,8 @@ describe("session pinning and student responses", () => {
   });
 
   test("create_session answers 409 and writes nothing when the stored selection is unusable", async () => {
-    const replay = student([{ user_id: "u" }], [{ student_interaction_id: "si" }], [{ base_model_key: "retired-model" }]);
+    const replay = student([{ groupId: ids.group }], [{ enrollment_id: "e" }],
+      [{ user_id: "u" }], [{ student_interaction_id: "si" }], [{ base_model_key: "retired-model" }]);
     const result = await replay.call("POST /student/create_session", { query });
     expect(result.status).toBe(409);
     expect(replay.queries.some(({ text }) => /^(UPDATE|INSERT)/.test(text))).toBe(false);

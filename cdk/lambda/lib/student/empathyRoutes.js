@@ -2,7 +2,7 @@ const { EMPTY_SUMMARY, summarizeEvaluation } = require("../shared/empathyCriteri
 
 module.exports = {
   "GET /student/empathy_summary": async ({
-    event, sqlConnection, response, logger, checkEnrollmentAccess, checkSessionAccess,
+    event, sqlConnection, response, logger, checkEnrollmentAccess, checkSessionContextAccess, checkStudentPersonaAccess,
   }) => {
     const { simulation_group_id: simulationGroupId, session_id: sessionId, patient_id: personaId } =
       event.queryStringParameters || {};
@@ -13,30 +13,25 @@ module.exports = {
     }
 
     try {
-      const enrollment = await checkEnrollmentAccess(simulationGroupId);
-      if (!enrollment.authorized) {
+      const access = sessionId
+        ? await checkSessionContextAccess(sessionId, simulationGroupId, personaId || undefined)
+        : await checkEnrollmentAccess(simulationGroupId);
+      if (!access.authorized ||
+          (!sessionId && personaId && !(await checkStudentPersonaAccess(personaId, simulationGroupId)).authorized)) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });
         return;
       }
-      if (sessionId) {
-        const ownership = await checkSessionAccess(sessionId);
-        if (!ownership.authorized) {
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden" });
-          return;
-        }
-      }
-
-      // When no specific authorized chat was requested, prefer the caller's own enrollment.
-      const enrollmentId = sessionId ? null : enrollment.enrollmentId ?? null;
-      const personaFilter = sessionId ? null : personaId || null;
+      // A chat fixes the enrollment and persona; group-only reads prefer personal access.
+      const enrollmentId = access.enrollmentId ?? null;
+      const personaFilter = sessionId ? access.personaId : personaId || null;
       const rows = await sqlConnection`
         SELECT m.empathy_evaluation
         FROM "messages" m
         JOIN "chats" c ON m.chat_id = c.chat_id
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+        JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
         WHERE e.simulation_group_id = ${simulationGroupId}
           AND (${enrollmentId}::uuid IS NULL OR e.enrollment_id = ${enrollmentId})
           AND e.enrollment_type = 'student'

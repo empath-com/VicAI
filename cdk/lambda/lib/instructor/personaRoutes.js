@@ -75,8 +75,7 @@ function forbidden(response) {
 
 module.exports = {
   "GET /instructor/persona_prompt_history": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyPersonaOwnership,
-    verifyPersonaInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorPersonaAccess,
   }) => {
     const { persona_id: personaId, prompt_kind: promptKind = "text" } = event.queryStringParameters || {};
     if (!personaId) {
@@ -91,9 +90,7 @@ module.exports = {
     }
 
     try {
-      const admin = userRoles.includes("admin");
-      const verifyAccess = admin ? verifyPersonaInCallerOrganization : verifyPersonaOwnership;
-      const authz = await verifyAccess(sqlConnection, personaId, userEmailAttribute);
+      const authz = await checkInstructorPersonaAccess(personaId);
       if (!authz.authorized) {
         logger.warn("Forbidden: caller cannot access persona", { personaId, userEmailAttribute });
         forbidden(response);
@@ -117,9 +114,8 @@ module.exports = {
   },
 
   "POST /instructor/duplicate_patient": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
-    verifyPersonaOwnership, verifyGroupOwnership,
-    verifyPersonaInCallerOrganization, verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger,
+    checkInstructorPersonaAccess, checkInstructorGroupAccess,
   }) => {
     const { source_persona_id: sourcePersonaId, destination_simulation_group_id: destinationGroupId } =
       event.queryStringParameters || {};
@@ -146,12 +142,9 @@ module.exports = {
     }
 
     try {
-      const admin = userRoles.includes("admin");
-      const verifySource = admin ? verifyPersonaInCallerOrganization : verifyPersonaOwnership;
-      const verifyDestination = admin ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-      const sourceAuthz = await verifySource(sqlConnection, sourcePersonaId, userEmailAttribute);
+      const sourceAuthz = await checkInstructorPersonaAccess(sourcePersonaId);
       const destinationAuthz = sourceAuthz.authorized
-        ? await verifyDestination(sqlConnection, destinationGroupId, userEmailAttribute)
+        ? await checkInstructorGroupAccess(destinationGroupId)
         : { authorized: false };
       if (!destinationAuthz.authorized) {
         logger.warn("Forbidden: caller cannot access the persona or destination group", {
@@ -277,22 +270,28 @@ module.exports = {
           )
           SELECT ${destinationGroupId}, ${newPersona.persona_id}, question_id, weight_override,
                  max_score_override, "order", added_by
-          FROM "simulation_group_questions"
-          WHERE simulation_group_id = ${source.simulation_group_id} AND persona_id = ${sourcePersonaId};
+          FROM "simulation_group_questions" a
+          WHERE a.simulation_group_id = ${source.simulation_group_id} AND a.persona_id = ${sourcePersonaId}
+            AND EXISTS (SELECT 1 FROM "question_bank" b
+              WHERE b.question_id = a.question_id AND b.organization_id = ${source.organization_id});
         `;
         await sql`
           INSERT INTO "simulation_group_dtps" (simulation_group_id, persona_id, dtp_id, sort_order, added_by)
           SELECT ${destinationGroupId}, ${newPersona.persona_id}, dtp_id, sort_order, added_by
-          FROM "simulation_group_dtps"
-          WHERE simulation_group_id = ${source.simulation_group_id} AND persona_id = ${sourcePersonaId};
+          FROM "simulation_group_dtps" a
+          WHERE a.simulation_group_id = ${source.simulation_group_id} AND a.persona_id = ${sourcePersonaId}
+            AND EXISTS (SELECT 1 FROM "dtp_bank" b
+              WHERE b.dtp_id = a.dtp_id AND b.organization_id = ${source.organization_id});
         `;
         await sql`
           INSERT INTO "simulation_group_recommendations" (
             simulation_group_id, persona_id, recommendation_id, sort_order, added_by
           )
           SELECT ${destinationGroupId}, ${newPersona.persona_id}, recommendation_id, sort_order, added_by
-          FROM "simulation_group_recommendations"
-          WHERE simulation_group_id = ${source.simulation_group_id} AND persona_id = ${sourcePersonaId};
+          FROM "simulation_group_recommendations" a
+          WHERE a.simulation_group_id = ${source.simulation_group_id} AND a.persona_id = ${sourcePersonaId}
+            AND EXISTS (SELECT 1 FROM "recommendations_bank" b
+              WHERE b.recommendation_id = a.recommendation_id AND b.organization_id = ${source.organization_id});
         `;
 
         await sql`

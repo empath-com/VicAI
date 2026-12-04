@@ -105,13 +105,7 @@ function createRoleRequestHandler({
       const handlerContext = {
         ...context, ...authz, event, sqlConnection, response, userEmailAttribute: callerEmail, userRoles, isSuperAdmin, logger,
       };
-      if (!admin && isSuperAdmin) {
-        const allow = async () => ({ authorized: true });
-        for (const key of ["verifyGroupInCallerOrganization", "verifyPersonaInCallerOrganization", "verifyChatInCallerOrganization"]) {
-          handlerContext[key] = allow;
-        }
-        if (instructor) handlerContext.userRoles = [...new Set([...userRoles, "admin"])];
-      }
+      if (instructor && isSuperAdmin) handlerContext.userRoles = [...new Set([...userRoles, "admin"])];
       if (!admin) {
         Object.assign(handlerContext, authz.resourceAccess(handlerContext));
       }

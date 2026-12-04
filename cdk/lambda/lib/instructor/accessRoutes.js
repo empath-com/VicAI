@@ -2,8 +2,7 @@ const { generateAccessCode } = require("../shared/utils");
 
 module.exports = {
   "PUT /instructor/generate_access_code": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
-    verifyGroupOwnership, verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess,
   }) => {
     if (
       event.queryStringParameters != null &&
@@ -13,10 +12,7 @@ module.exports = {
         event.queryStringParameters.simulation_group_id;
 
       try {
-        // Authorization: the caller must own the group; admins must share its organization.
-        // GENRx2 wired this path to the admin Lambda, so the check was never reachable before.
-        const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-        if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+        if (!(await checkInstructorGroupAccess(simulationGroupId)).authorized) {
           logger.warn("Forbidden: caller cannot manage group", { simulationGroupId, userEmailAttribute });
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });

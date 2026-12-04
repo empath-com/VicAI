@@ -23,6 +23,7 @@ async function verifySessionOwnership(sqlConnection, sessionId, userEmail) {
       FROM chats c
       JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
       JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+      JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
       JOIN users u ON u.user_id = e.user_id
       WHERE c.chat_id = ${sessionId}
         AND u.user_email = ${userEmail};
@@ -209,6 +210,7 @@ async function verifyChatInCallerOrganization(sql, chatId, callerEmail) {
       SELECT 1 FROM chats c
       JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
       JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+      JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
       JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
       JOIN users u ON u.organization_id = sg.organization_id
       WHERE c.chat_id = ${chatId} AND u.user_email = ${callerEmail};
@@ -223,33 +225,130 @@ async function verifyChatInCallerOrganization(sql, chatId, callerEmail) {
 function resourceAccess(ctx) {
   const { sqlConnection: sql, userEmailAttribute: email, userRoles, isSuperAdmin } = ctx;
   let studentAdmin;
-  const check = (ownership, organization, staffResource = false) => async (id) => {
+  const isCallerAdmin = () => userRoles ? userRoles.includes("admin")
+    : (studentAdmin ??= ctx.isAdmin(sql, email));
+  const check = (ownership, organization, exists) => async (id) => {
     const owned = await ownership(sql, id, email);
-    // Staff ownership (e.g. created_by) may predate an admin's organization move.
-    // Student enrollments and personal sessions, unlike staff access, span organizations.
-    if (owned.authorized && !(staffResource && userRoles.includes("admin"))) return owned;
-    const admin = isSuperAdmin || (userRoles ? userRoles.includes("admin")
-      : await (studentAdmin ??= ctx.isAdmin(sql, email)));
-    return admin ? organization(sql, id, email) : owned;
+    if (owned.authorized) return owned;
+    if (isSuperAdmin) return exists(id);
+    return await isCallerAdmin() ? organization(sql, id, email) : owned;
   };
-  const checkSessionAccess = check(ctx.verifySessionOwnership, ctx.verifyChatInCallerOrganization);
+  const firstAuthorizedRow = async (query) => {
+    try {
+      const [row] = await query;
+      return row ? { ...row, authorized: true } : { authorized: false };
+    } catch (error) {
+      ctx.logger?.warn("Resource authorization lookup failed", { code: error.code ?? error.name });
+      return { authorized: false };
+    }
+  };
+  // Scope staff ownership to the current organization, without dropping legacy
+  // ownership of organization-less groups when the caller also has the admin role.
+  const staffGroupPredicate = () => sql`
+    (${!!isSuperAdmin} OR (
+      (sg.organization_id IS NULL OR sg.organization_id = u.organization_id)
+      AND (
+        (sg.organization_id IS NOT NULL AND ${!!userRoles?.includes("admin")})
+        OR sg.created_by = u.user_id
+        OR EXISTS (
+          SELECT 1 FROM group_instructors gi
+          WHERE gi.simulation_group_id = sg.simulation_group_id AND gi.user_id = u.user_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM enrollments e
+          WHERE e.simulation_group_id = sg.simulation_group_id AND e.user_id = u.user_id
+            AND e.enrollment_type = 'instructor'
+        )
+      )
+    ))
+  `;
+  const findSession = (chatId, groupId = null, personaId = null) => firstAuthorizedRow(sql`
+    SELECT e.simulation_group_id AS "groupId", si.persona_id AS "personaId",
+           si.student_interaction_id AS "interactionId", e.enrollment_id AS "enrollmentId",
+           e.user_id AS "userId"
+    FROM chats c
+    JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+    JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+    JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+    WHERE c.chat_id = ${chatId}
+      AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
+      AND (${personaId}::uuid IS NULL OR si.persona_id = ${personaId})
+  `);
+  const checkSessionAccess = check(ctx.verifySessionOwnership, ctx.verifyChatInCallerOrganization, findSession);
+  const checkEnrollmentAccess = check(ctx.verifyEnrollment, ctx.verifyGroupInCallerOrganization,
+    (groupId) => firstAuthorizedRow(sql`SELECT 1 FROM simulation_groups WHERE simulation_group_id = ${groupId}`));
   return {
     checkSessionAccess,
-    async checkSessionContextAccess(chatId, groupId, personaId) {
+    async checkSessionContextAccess(chatId, groupId = null, personaId = null) {
       const access = await checkSessionAccess(chatId);
       if (!access.authorized) return access;
-      // These routes also act on a separately supplied group and persona.
-      const rows = await sql`
-        SELECT 1 FROM chats c
-        JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
-        JOIN enrollments e ON e.enrollment_id = si.enrollment_id
-        WHERE c.chat_id = ${chatId} AND e.simulation_group_id = ${groupId} AND si.persona_id = ${personaId}
-      `;
-      return { authorized: rows.length > 0 };
+      return findSession(chatId, groupId, personaId);
     },
-    checkEnrollmentAccess: check(ctx.verifyEnrollment, ctx.verifyGroupInCallerOrganization),
-    checkInstructorGroupAccess: check(ctx.verifyGroupOwnership, ctx.verifyGroupInCallerOrganization, true),
-    checkInstructorPersonaAccess: check(ctx.verifyPersonaOwnership, ctx.verifyPersonaInCallerOrganization, true),
+    checkEnrollmentAccess,
+    instructorGroupIds() {
+      return sql`(
+        SELECT sg.simulation_group_id
+        FROM simulation_groups sg
+        LEFT JOIN users u ON u.user_email = ${email}
+        WHERE ${staffGroupPredicate()}
+      )`;
+    },
+    async canReadInstructorBank(orgId) {
+      if (isSuperAdmin) return true;
+      const access = await firstAuthorizedRow(sql`
+        SELECT 1
+        FROM users u
+        WHERE u.user_email = ${email} AND u.organization_id = ${orgId}
+          AND (${!!userRoles?.includes("admin")} OR EXISTS (
+            SELECT 1 FROM enrollments e
+            JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
+            WHERE e.user_id = u.user_id AND e.enrollment_type = 'instructor'
+              AND sg.organization_id = u.organization_id
+          ))
+      `);
+      return access.authorized;
+    },
+    instructorBankWriteScope(creatorOnly = false) {
+      return sql`(${!!isSuperAdmin} OR EXISTS (
+        SELECT 1 FROM users u
+        WHERE u.user_email = ${email}
+          AND u.organization_id = bank.organization_id
+          AND (${!creatorOnly} OR u.user_id = bank.created_by)
+      ))`;
+    },
+    canCreateInstructorBankItem(orgId, callerOrganizationId) {
+      return !!isSuperAdmin || (!!callerOrganizationId && orgId === callerOrganizationId);
+    },
+    async checkStudentPersonaAccess(personaId, groupId = null) {
+      const persona = await firstAuthorizedRow(sql`
+        SELECT p.simulation_group_id AS "groupId"
+        FROM personas p
+        WHERE p.persona_id = ${personaId}
+          AND (${groupId}::uuid IS NULL OR p.simulation_group_id = ${groupId})
+      `);
+      if (!persona.authorized) return persona;
+      const access = await checkEnrollmentAccess(persona.groupId);
+      return access.authorized ? { ...access, groupId: persona.groupId } : access;
+    },
+    checkInstructorGroupAccess(groupId) {
+      return firstAuthorizedRow(sql`
+        SELECT sg.simulation_group_id AS "groupId", sg.organization_id AS "organizationId"
+        FROM simulation_groups sg
+        LEFT JOIN users u ON u.user_email = ${email}
+        WHERE sg.simulation_group_id = ${groupId} AND ${staffGroupPredicate()}
+      `);
+    },
+    checkInstructorPersonaAccess(personaId, groupId = null) {
+      return firstAuthorizedRow(sql`
+        SELECT sg.simulation_group_id AS "groupId", sg.organization_id AS "organizationId"
+        FROM personas p
+        JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id
+        LEFT JOIN users u ON u.user_email = ${email}
+        WHERE p.persona_id = ${personaId}
+          AND (${groupId}::uuid IS NULL OR sg.simulation_group_id = ${groupId})
+          AND ${staffGroupPredicate()}
+      `);
+    },
   };
 }
 

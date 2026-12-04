@@ -1,4 +1,5 @@
 const toNumber = (value) => Number(value || 0);
+const { forbidden } = require("./accessChecks");
 
 function normalizeRows(rows, numericFields = []) {
   return rows.map((row) => {
@@ -10,37 +11,10 @@ function normalizeRows(rows, numericFields = []) {
   });
 }
 
-// Groups the caller may read: same organization as the caller, and administrator,
-// creator, group instructor or instructor enrollment.
-function ownedGroupIds(sql, email, isAdmin, isSuperAdmin) {
-  if (isSuperAdmin) return sql`(SELECT simulation_group_id FROM "simulation_groups")`;
-  if (isAdmin) {
-    return sql`(
-      SELECT og.simulation_group_id
-      FROM "simulation_groups" og
-      JOIN "users" cu ON cu.organization_id = og.organization_id
-      WHERE cu.user_email = ${email}
-    )`;
-  }
-  return sql`(
-    SELECT og.simulation_group_id
-    FROM "simulation_groups" og
-    JOIN "users" cu ON cu.user_email = ${email}
-    WHERE cu.organization_id IS NOT DISTINCT FROM og.organization_id
-      AND (
-        og.created_by = cu.user_id
-        OR EXISTS (SELECT 1 FROM "group_instructors" gi WHERE gi.simulation_group_id = og.simulation_group_id AND gi.user_id = cu.user_id)
-        OR EXISTS (
-          SELECT 1 FROM "enrollments" ie
-          WHERE ie.simulation_group_id = og.simulation_group_id AND ie.user_id = cu.user_id AND ie.enrollment_type = 'instructor'
-        )
-      )
-  )`;
-}
-
 module.exports = {
   "GET /instructor/conversation_analytics": async ({
-    event, sqlConnection: sql, response, userEmailAttribute, userRoles, isSuperAdmin, logger,
+    event, sqlConnection: sql, response, logger,
+    instructorGroupIds, checkInstructorGroupAccess, checkInstructorPersonaAccess,
   }) => {
     const query = event.queryStringParameters || {};
     const groupId = query.simulation_group_id || null;
@@ -48,32 +22,34 @@ module.exports = {
     const studentId = query.student_user_id || null;
 
     try {
-      const isAdmin = userRoles.includes("admin");
-      if (isAdmin && !isSuperAdmin) {
-        const [caller] = await sql`
-          SELECT organization_id FROM "users" WHERE user_email = ${userEmailAttribute};
-        `;
-        if (!caller?.organization_id) {
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden: organization membership required" });
-          return;
-        }
+      let studentGroupId = groupId;
+      if (personaId) {
+        const access = await checkInstructorPersonaAccess(personaId, groupId);
+        if (!access.authorized) return forbidden(response, "Forbidden: you do not own this resource");
+        studentGroupId = access.groupId;
+      } else if (groupId && !(await checkInstructorGroupAccess(groupId)).authorized) {
+        return forbidden(response, "Forbidden: you do not own this resource");
       }
 
-      const owned = ownedGroupIds(sql, userEmailAttribute, isAdmin, isSuperAdmin);
+      const owned = instructorGroupIds();
+      if (studentId) {
+        const students = await sql`
+          SELECT 1 FROM "enrollments" e
+          WHERE e.user_id = ${studentId}
+            AND e.enrollment_type = 'student'
+            AND e.simulation_group_id IN ${owned}
+            AND (${studentGroupId}::uuid IS NULL OR e.simulation_group_id = ${studentGroupId})
+          LIMIT 1;
+        `;
+        if (!students.length) return forbidden(response);
+      }
+
       const groups = await sql`
         SELECT sg.simulation_group_id, sg.group_name
         FROM "simulation_groups" sg
         WHERE sg.simulation_group_id IN ${owned}
         ORDER BY sg.group_name, sg.simulation_group_id;
       `;
-      if (groupId && !groups.some((group) => group.simulation_group_id === groupId)) {
-        logger.warn("Forbidden: simulation group is not in the caller's scope", { groupId, userEmailAttribute });
-        response.statusCode = 403;
-        response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-        return;
-      }
-
       const personas = await sql`
         SELECT p.persona_id, p.persona_name, p.simulation_group_id
         FROM "personas" p
@@ -102,6 +78,7 @@ module.exports = {
           FROM "chats" c
           JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
           JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
           JOIN "users" u ON e.user_id = u.user_id
           JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
           WHERE e.enrollment_type = 'student'
@@ -128,6 +105,7 @@ module.exports = {
         JOIN "chats" c ON crt.chat_id = c.chat_id
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+        JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
         WHERE e.enrollment_type = 'student'
           AND e.simulation_group_id IN ${owned}
           AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
@@ -142,6 +120,7 @@ module.exports = {
         JOIN "chats" c ON cmc.chat_id = c.chat_id
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+        JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
         WHERE e.enrollment_type = 'student'
           AND e.simulation_group_id IN ${owned}
           AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
@@ -165,6 +144,7 @@ module.exports = {
         FROM "chats" c
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+        JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
         LEFT JOIN "conversation_analytics_snapshots" cas ON c.chat_id = cas.chat_id
         WHERE e.enrollment_type = 'student'
           AND e.simulation_group_id IN ${owned}
@@ -183,7 +163,7 @@ module.exports = {
           ROUND(100.0 * AVG(cas.objective_achieved::integer), 1) AS objective_achievement_rate
         FROM "personas" p
         LEFT JOIN "student_interactions" si ON p.persona_id = si.persona_id
-        LEFT JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id AND e.enrollment_type = 'student'
+        LEFT JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id AND e.enrollment_type = 'student' AND e.simulation_group_id = p.simulation_group_id
         LEFT JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id AND e.enrollment_id IS NOT NULL
         LEFT JOIN "conversation_analytics_snapshots" cas ON c.chat_id = cas.chat_id
         WHERE p.simulation_group_id IN ${owned}
@@ -208,6 +188,7 @@ module.exports = {
             FROM "student_interactions" si
             JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id
             JOIN "enrollments" se ON si.enrollment_id = se.enrollment_id
+            JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = se.simulation_group_id
             WHERE se.user_id = u.user_id
               AND se.enrollment_type = 'student'
               AND c.status = 'concluded'
@@ -220,6 +201,7 @@ module.exports = {
             FROM "student_interactions" si
             JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id
             JOIN "enrollments" se ON si.enrollment_id = se.enrollment_id
+            JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = se.simulation_group_id
             WHERE se.user_id = u.user_id
               AND se.enrollment_type = 'student'
               AND se.simulation_group_id IN ${owned}
@@ -254,6 +236,7 @@ module.exports = {
           FROM "chats" c
           JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
           JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
           LEFT JOIN "messages" m ON c.chat_id = m.chat_id
           WHERE c.status = 'active'
             AND e.enrollment_type = 'student'

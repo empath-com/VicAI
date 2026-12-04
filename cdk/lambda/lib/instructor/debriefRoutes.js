@@ -1,13 +1,15 @@
 const { DEFAULT_DEBRIEF_PROMPT } = require("../shared/defaultPrompts");
+const { allows, forbidden } = require("./accessChecks");
 
 module.exports = {
-  "GET /instructor/get_debrief_prompt": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/get_debrief_prompt": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
       try {
         const { simulation_group_id } = event.queryStringParameters;
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
 
         // Retrieve the debrief prompt from the simulation_groups table
         const groupPrompt = await sqlConnection`
@@ -40,7 +42,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/debrief_prompt": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "PUT /instructor/debrief_prompt": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -51,6 +53,7 @@ module.exports = {
           event.queryStringParameters;
         const instructor_email = userEmailAttribute || event.queryStringParameters.instructor_email;
         const { prompt } = JSON.parse(event.body);
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
 
         // Retrieve the current debrief prompt
         const currentDebriefPromptResult = await sqlConnection`
@@ -155,7 +158,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/get_debrief": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/get_debrief": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -165,8 +168,7 @@ module.exports = {
       const simulationGroupId = event.queryStringParameters.simulation_group_id;
 
       try {
-        // 1) Authorize via source-of-truth join:
-        // chats -> student_interactions -> personas (personas carries simulation_group_id)
+        if (!(await allows(response, checkInstructorGroupAccess(simulationGroupId)))) return;
         const accessCheck = await sqlConnection`
               SELECT c.chat_id
               FROM "chats" c
@@ -174,19 +176,14 @@ module.exports = {
                 ON c.student_interaction_id = si.student_interaction_id
               JOIN "personas" p
                 ON si.persona_id = p.persona_id
+              JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id
               WHERE c.chat_id = ${sessionId}
                 AND p.simulation_group_id = ${simulationGroupId}
+                AND e.simulation_group_id = p.simulation_group_id
               LIMIT 1;
             `;
 
-        if (accessCheck.length === 0) {
-          // Using 404 to align with "not found" semantics and avoid leaking info
-          response.statusCode = 404;
-          response.body = JSON.stringify({
-            error: "Chat not found in this simulation group.",
-          });
-          return;
-        }
+        if (accessCheck.length === 0) return forbidden(response);
 
         // 2) Fetch debrief with retry/backoff (mirrors student endpoint robustness)
         const maxRetries = 6;

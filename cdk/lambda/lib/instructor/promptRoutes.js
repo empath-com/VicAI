@@ -1,5 +1,6 @@
 const { DEFAULT_SYSTEM_PROMPT } = require("../shared/defaultPrompts");
 const { DEFAULT_PERSONA_PROMPT } = require("./defaultPersonaPrompt");
+const { allows } = require("./accessChecks");
 
 module.exports = {
   "PUT /instructor/prompt": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess }) => {
@@ -86,13 +87,14 @@ module.exports = {
     }
   },
 
-  "GET /instructor/get_prompt": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/get_prompt": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
       try {
         const { simulation_group_id } = event.queryStringParameters;
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
 
         // Retrieve the system prompt from the simulation_groups table
         const groupPrompt = await sqlConnection`
@@ -129,7 +131,7 @@ module.exports = {
     response.body = JSON.stringify({ default_persona_prompt: DEFAULT_PERSONA_PROMPT });
   },
 
-  "GET /instructor/get_prompt_history": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/get_prompt_history": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -137,6 +139,7 @@ module.exports = {
     ) {
       try {
         const { simulation_group_id, type } = event.queryStringParameters;
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         let history;
 
         if (type === 'debrief') {
@@ -189,7 +192,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/previous_prompts": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/previous_prompts": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -198,6 +201,7 @@ module.exports = {
         const { simulation_group_id } =
           event.queryStringParameters;
 
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         // Query to get all previous prompts for the given simulation group and instructor
         const previousPrompts = await sqlConnection`
               SELECT timestamp, engagement_details AS previous_prompt

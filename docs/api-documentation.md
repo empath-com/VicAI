@@ -83,6 +83,8 @@ Beyond the API Gateway authorizer (JWT validation), backend handlers perform a s
 
 - **Instructor endpoints** verify the authenticated user has `instructor` or `admin` in their DB `roles` array. If not, the request is rejected with **403 Forbidden**.
 - **Admin endpoints** grant access to users with the DB `admin` role or the Cognito `admin` or `superadmin` group. Ordinary admins need an organization and are limited to it. Only members of the Cognito `superadmin` group may administer organizations, work across organizations, or change global settings. See [Admin roles and route scopes](ADMIN_ROLES.md).
+- **Instructor resources** require group assignment or creation and current membership in the group's organization, if it has one. Same-organization DB admins and Cognito super admins can access groups without an assignment. Bank writes use the caller's organization on create and the stored item's organization on update, except for super admins.
+- **Student resources** use personal enrollment or session ownership first, regardless of organization. Same-organization DB admins and Cognito super admins can access resources without personal ownership. Related IDs must identify the same resource context; out-of-scope or mismatched IDs return `403 {"error":"Forbidden"}` unless the route documents more specific wording.
 
 ### CORS Origin Restriction
 

@@ -1,11 +1,19 @@
+const { allows, forbidden } = require("./accessChecks");
+
+async function mediaPersonaId(sql, mediaId) {
+  const [media] = await sql`SELECT persona_id FROM "persona_media" WHERE media_id = ${mediaId}`;
+  return media?.persona_id;
+}
+
 module.exports = {
-  "GET /instructor/persona_media": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/persona_media": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id
     ) {
       try {
         const { persona_id } = event.queryStringParameters;
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id)))) return;
         const data = await sqlConnection`
               SELECT media_id, persona_id, media_type, url, title, description, created_at
               FROM "persona_media"
@@ -25,7 +33,7 @@ module.exports = {
     }
   },
 
-  "POST /instructor/persona_media": async ({ event, sqlConnection, response, logger }) => {
+  "POST /instructor/persona_media": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id &&
@@ -34,6 +42,7 @@ module.exports = {
       try {
         const { persona_id } = event.queryStringParameters;
         const { title, description, media_type, url } = JSON.parse(event.body);
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id)))) return;
 
         const inserted = await sqlConnection`
               INSERT INTO "persona_media" (persona_id, title, description, media_type, url)
@@ -54,7 +63,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/persona_media": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/persona_media": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.media_id &&
@@ -63,6 +72,9 @@ module.exports = {
       try {
         const { media_id } = event.queryStringParameters;
         const { title, description, media_type, url } = JSON.parse(event.body);
+        const personaId = await mediaPersonaId(sqlConnection, media_id);
+        if (!personaId) return forbidden(response);
+        if (!(await allows(response, checkInstructorPersonaAccess(personaId)))) return;
 
         const updated = await sqlConnection`
               UPDATE "persona_media"
@@ -72,6 +84,7 @@ module.exports = {
                 media_type = COALESCE(${media_type || null}, media_type),
                 url = COALESCE(${url || null}, url)
               WHERE media_id = ${media_id}
+                AND persona_id = ${personaId}
               RETURNING *;
             `;
 
@@ -93,17 +106,21 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/persona_media": async ({ event, sqlConnection, response, logger }) => {
+  "DELETE /instructor/persona_media": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.media_id
     ) {
       try {
         const { media_id } = event.queryStringParameters;
+        const personaId = await mediaPersonaId(sqlConnection, media_id);
+        if (!personaId) return forbidden(response);
+        if (!(await allows(response, checkInstructorPersonaAccess(personaId)))) return;
 
         const deleted = await sqlConnection`
               DELETE FROM "persona_media"
               WHERE media_id = ${media_id}
+                AND persona_id = ${personaId}
               RETURNING media_id;
             `;
 

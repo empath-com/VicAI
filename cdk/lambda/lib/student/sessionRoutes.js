@@ -2,7 +2,7 @@ const { ModelSelectionError, resolveSelectionSql, pinSnapshot } = require("../sh
 const { withoutModelFields } = require("../shared/modelFields");
 
 const routes = {
-  "POST /student/create_session": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "POST /student/create_session": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.patient_id &&
@@ -10,7 +10,7 @@ const routes = {
       event.queryStringParameters.session_name
     ) {
       const patientId = event.queryStringParameters.patient_id;
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
       const sessionName = event.queryStringParameters.session_name;
@@ -22,6 +22,11 @@ const routes = {
       }
 
       try {
+        if (!(await checkStudentPersonaAccess(patientId, simulationGroupId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Step 1: Get the user ID using the student_email
         const userResult = await sqlConnection`
                 SELECT user_id
@@ -148,7 +153,7 @@ const routes = {
       event.queryStringParameters.patient_id
     ) {
       const sessionId = event.queryStringParameters.session_id;
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
       const patientId = event.queryStringParameters.patient_id;
@@ -163,37 +168,18 @@ const routes = {
       }
 
       try {
-        if (!(await checkSessionContextAccess(sessionId, simulationGroupId, patientId)).authorized) {
+        const access = await checkSessionContextAccess(sessionId, simulationGroupId, patientId);
+        if (!access.authorized) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden" });
           return;
         }
 
-        // Step 1: Get the user ID using the student_email
-        const userResult = await sqlConnection`
-                SELECT user_id
-                FROM "users"
-                WHERE user_email = ${studentEmail}
-                LIMIT 1;
-            `;
-
-        const userId = userResult[0]?.user_id;
-
-        // Step 2: Update last_accessed for the corresponding student_interaction entry
-        await sqlConnection`
-                UPDATE "student_interactions"
-                SET last_accessed = CURRENT_TIMESTAMP
-                WHERE student_interaction_id = (
-                    SELECT student_interaction_id
-                    FROM "chats"
-                    WHERE chat_id = ${sessionId}
-                );
-            `;
-
-        // Step 3: Delete the session and get the result
+        // Bind the deletion and follow-up writes to the verified interaction.
         const deleteResult = await sqlConnection`
                 DELETE FROM "chats"
                 WHERE chat_id = ${sessionId}
+                  AND student_interaction_id = ${access.interactionId}
                 RETURNING *;
             `;
 
@@ -203,34 +189,27 @@ const routes = {
           return;
         }
 
-        // Step 4: Get the enrollment ID using user_id and simulation_group_id
-        const enrollmentData = userId ? await sqlConnection`
-                SELECT enrollment_id
-                FROM "enrollments"
-                WHERE user_id = ${userId} AND simulation_group_id = ${simulationGroupId};
-            ` : [];
+        await sqlConnection`
+                UPDATE "student_interactions"
+                SET last_accessed = CURRENT_TIMESTAMP
+                WHERE student_interaction_id = ${access.interactionId};
+            `;
 
-        if (!enrollmentData.length) {
-          // An authorized administrator need not have a student enrollment to log against.
-          response.body = JSON.stringify({ success: "Session deleted" });
-          return;
-        }
-
-        const enrollmentId = enrollmentData[0].enrollment_id;
-
-        // Step 5: Insert an entry into the User_Engagement_Log
+        // A staff deletion is not student engagement.
         await sqlConnection`
                 INSERT INTO "user_engagement_log" (
                     log_id, user_id, simulation_group_id, persona_id, enrollment_id, timestamp, engagement_type
-                ) VALUES (
+                )
+                SELECT
                     uuid_generate_v4(),
-                    ${userId},
-                    ${simulationGroupId},
-                    ${patientId},
-                    ${enrollmentId},
+                    u.user_id,
+                    ${access.groupId},
+                    ${access.personaId},
+                    ${access.enrollmentId},
                     CURRENT_TIMESTAMP,
                     'session deletion'
-                );
+                FROM "users" u
+                WHERE u.user_id = ${access.userId} AND u.user_email = ${studentEmail};
             `;
 
         response.body = JSON.stringify({ success: "Session deleted" });
@@ -283,13 +262,18 @@ const routes = {
     }
   },
 
-  "GET /session/messages": async ({ event, sqlConnection, response, logger }) => {
+  "GET /session/messages": async ({ event, sqlConnection, response, logger, checkSessionAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id
     ) {
       try {
         const sessionId = event.queryStringParameters.session_id;
+        if (!(await checkSessionAccess(sessionId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
 
         // Fetch all messages in the specified session
         const messages = await sqlConnection`

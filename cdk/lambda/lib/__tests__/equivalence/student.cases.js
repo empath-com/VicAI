@@ -52,6 +52,32 @@ const rolesRows = [{ roles: ["student"] }];
 const userIdRows = [{ user_id: userId }];
 const enrollmentRows = [{ enrollment_id: enrollmentId }];
 const interactionRows = [{ student_interaction_id: interactionId }];
+const personaRows = [{ groupId }];
+const sessionContextRows = [{ groupId, personaId, interactionId, enrollmentId, userId }];
+const queryTrace = (text, params) => ({ text: text.trim().replace(/\s+/g, " "), params, helpers: [] });
+const ownerTrace = queryTrace(`
+  SELECT u.user_id FROM chats c
+  JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+  JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+  JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+  JOIN users u ON u.user_id = e.user_id
+  WHERE c.chat_id = $1 AND u.user_email = $2;`, [chatId, email]);
+const enrollmentTrace = queryTrace(`
+  SELECT e.enrollment_id FROM enrollments e
+  JOIN users u ON u.user_id = e.user_id
+  WHERE e.simulation_group_id = $1 AND u.user_email = $2;`, [groupId, email]);
+const personaTrace = (group) => queryTrace(`
+  SELECT p.simulation_group_id AS "groupId" FROM personas p
+  WHERE p.persona_id = $1 AND ($2::uuid IS NULL OR p.simulation_group_id = $3)`, [personaId, group, group]);
+const sessionContextTrace = queryTrace(`
+  SELECT e.simulation_group_id AS "groupId", si.persona_id AS "personaId",
+  si.student_interaction_id AS "interactionId", e.enrollment_id AS "enrollmentId", e.user_id AS "userId"
+  FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+  JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+  JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+  WHERE c.chat_id = $1 AND ($2::uuid IS NULL OR e.simulation_group_id = $3)
+  AND ($4::uuid IS NULL OR si.persona_id = $5)`, [chatId, groupId, groupId, personaId, personaId]);
+const roleTrace = queryTrace("SELECT roles FROM users WHERE user_email = $1;", [email]);
 const profile = {
   user_id: userId,
   user_email: email,
@@ -602,9 +628,9 @@ module.exports = [
       intentionalChange: {
         sql: [[], [{ roles: ["admin"] }], [{}], []],
         rewriteSql: ([role, messages]) => [
-          { text: "SELECT u.user_id FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id JOIN users u ON u.user_id = e.user_id WHERE c.chat_id = $1 AND u.user_email = $2;", params: [chatId, email], helpers: [] },
+          ownerTrace,
           role,
-          { text: "SELECT 1 FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id JOIN users u ON u.organization_id = sg.organization_id WHERE c.chat_id = $1 AND u.user_email = $2;", params: [chatId, email], helpers: [] },
+          { text: "SELECT 1 FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id JOIN users u ON u.organization_id = sg.organization_id WHERE c.chat_id = $1 AND u.user_email = $2;", params: [chatId, email], helpers: [] },
           messages,
         ],
       },
@@ -742,24 +768,124 @@ module.exports = [
     },
     { route: "GET /student/unknown", name: "rejects an unsupported route", sql: [], status: 400 },
   ].map((testCase) => ({ ...testCase, kind: "secondary", happy: false })),
-].map((entry) => {
-  // Frozen routes consulted roles before ownership. Live routes consult roles only on denial.
-  if (entry.sql?.[0] !== rolesRows || entry.sql.length < 2) return entry;
-  const [role, owner, ...rest] = entry.sql;
-  const tuple = owner.length && ["POST /student/create_message", "POST /student/create_ai_message",
-    "DELETE /student/delete_session"].includes(entry.route);
-  return { ...entry, intentionalChange: {
-    sql: [owner, ...(!owner.length ? [role] : tuple ? [[{}]] : []), ...rest],
-    rewriteSql: ([roleQuery, ownerQuery, ...remaining]) => {
-      if (entry.route === "GET /student/patient_context" && owner.length) {
-        remaining[1].text += " AND simulation_group_id = $2";
-        remaining[1].params.push(groupId);
-      }
-      const contextQuery = {
-        text: "SELECT 1 FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id WHERE c.chat_id = $1 AND e.simulation_group_id = $2 AND si.persona_id = $3",
-        params: [chatId, groupId, personaId], helpers: [],
-      };
-      return [ownerQuery, ...(!owner.length ? [roleQuery] : tuple ? [contextQuery] : []), ...remaining];
+  {
+    route: "GET /student/persona_media",
+    name: "denies an admin without enrollment or matching group organization",
+    query: { persona_id: personaId },
+    sql: [[{ persona_id: personaId, media_type: "image" }]],
+    happy: false,
+    intentionalChange: {
+      sql: [personaRows, [], [{ roles: ["admin"] }], []],
+      rewriteSql: () => [
+        personaTrace(null), enrollmentTrace, roleTrace,
+        queryTrace(`SELECT 1 FROM simulation_groups sg JOIN users u ON u.organization_id = sg.organization_id
+          WHERE sg.simulation_group_id = $1 AND u.user_email = $2;`, [groupId, email]),
+      ],
+      statusCode: 403,
+      body: { error: "Forbidden" },
     },
-  } };
+  },
+].map((entry) => {
+  if (!entry.sql?.length) return entry;
+  if (entry.route === "GET /student/persona_media" && entry.intentionalChange) return entry;
+  const { route, sql } = entry;
+  const changed = (sql, rewriteSql, other = {}) => ({ ...entry, intentionalChange: { sql, rewriteSql, ...other } });
+  const forbidden = { statusCode: 403, body: { error: "Forbidden" } };
+  if (["GET /student/simulation_group_page", "GET /student/get_completion_status", "GET /student/group_patient_stats",
+    "GET /student/voice_enabled"].includes(route)) {
+    if (!sql[0].length) return changed([[], rolesRows], () => [enrollmentTrace, roleTrace], forbidden);
+    return changed([enrollmentRows, ...sql], (queries) => [enrollmentTrace, ...queries.map((query) => {
+      if (route === "GET /student/group_patient_stats" && query.text.includes("GROUP BY si.persona_id")) {
+        query.text = query.text.replace('LEFT JOIN "chats"', 'JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id LEFT JOIN "chats"');
+      }
+      if (route === "GET /student/get_completion_status" && query.text.includes("si.is_completed")) {
+        query.text = query.text.replace('JOIN "personas" p ON si.persona_id = p.persona_id JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id',
+          'JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id JOIN "personas" p ON si.persona_id = p.persona_id AND p.simulation_group_id = e.simulation_group_id');
+      }
+      return query;
+    })]);
+  }
+  if (["GET /student/patient", "POST /student/create_session", "GET /student/patient_voice_id", "GET /student/persona_media",
+    "GET /student/patient_context", "POST /student/update_persona_score"].includes(route)) {
+    const persona = personaTrace(entry.query?.simulation_group_id ?? null);
+    if (route === "GET /student/patient_voice_id" && !sql[0].length) {
+      return changed([[]], () => [persona], forbidden);
+    }
+    const legacyGuard = sql[0] === rolesRows;
+    if (legacyGuard && !sql[1].length) {
+      return changed([personaRows, [], rolesRows], () => [persona, enrollmentTrace, roleTrace]);
+    }
+    const previous = entry.intentionalChange;
+    return changed([personaRows, enrollmentRows, ...(previous?.sql ?? sql).slice(legacyGuard ? 2 : 0)], (trace) => {
+      const queries = (previous?.rewriteSql ?? ((queries) => queries))(trace).slice(legacyGuard ? 2 : 0);
+      if (route === "GET /student/patient_context") {
+        queries[1].text += " AND simulation_group_id = $2";
+        queries[1].params.push(groupId);
+      }
+      return [persona, enrollmentTrace, ...queries];
+    });
+  }
+  if (route === "GET /student/get_debrief") {
+    return sql[1].length
+      ? changed([userIdRows, ...sql.slice(2)], (trace) => [ownerTrace, ...trace.slice(2)])
+      : changed([[], rolesRows], () => [ownerTrace, roleTrace]);
+  }
+  if (route === "GET /session/messages") {
+    return changed([userIdRows, ...sql], (trace) => [ownerTrace, ...trace]);
+  }
+  if (["POST /student/debrief_feedback", "POST /student/issue_report"].includes(route)) {
+    return changed([userIdRows, sessionContextRows, ...sql], (trace) => [ownerTrace, sessionContextTrace, ...trace]);
+  }
+  if (route === "POST /student/conclude_interaction") {
+    const previous = entry.intentionalChange;
+    if (!previous) return changed([userIdRows, sessionContextRows, ...sql], (trace) => [ownerTrace, sessionContextTrace, ...trace]);
+    const [enqueue, params] = previous.appendedQueries[0];
+    return changed([userIdRows, sessionContextRows, ...sql.slice(0, 5), sql[7], [{ chat_id: chatId }]], (trace) => {
+      const update = trace[3];
+      update.text = update.text.replace('UPDATE "chats"', 'UPDATE "chats" c').replace(
+        "WHERE chat_id = $4 RETURNING *;",
+        `FROM "student_interactions" si JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id
+         JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+         WHERE c.chat_id = $4 AND c.student_interaction_id = si.student_interaction_id
+         AND si.student_interaction_id = $5 AND e.enrollment_id = $6 AND e.simulation_group_id = $7 AND p.persona_id = $8
+         RETURNING c.*;`.replace(/\s+/g, " "),
+      );
+      update.params.push(interactionId, enrollmentId, groupId, personaId);
+      trace[4].text = trace[4].text.replace(" = $1;", " = $1 AND enrollment_id = $2 AND persona_id = $3;");
+      trace[4].params.push(enrollmentId, personaId);
+      return [ownerTrace, sessionContextTrace, ...trace.slice(0, 5), trace[7]];
+    }, {
+      appendedQueries: [[enqueue.replace(" JOIN users u ON u.user_id = e.user_id", "").replace("AND u.user_email = $2",
+        "AND si.student_interaction_id = $2 AND si.persona_id = $3 AND e.enrollment_id = $4 AND g.simulation_group_id = $5"),
+      [params[0], interactionId, personaId, enrollmentId, groupId]]],
+      extraSdk: previous.extraSdk, appendedCalls: previous.appendedCalls,
+      rewriteSdk: (calls) => calls.map((call) => {
+        if (call.module !== "lambda" || call.command !== "InvokeCommand") return call;
+        const { headers, requestContext, ...payload } = JSON.parse(call.input.Payload);
+        return { ...call, input: { ...call.input, Payload: JSON.stringify(payload) } };
+      }),
+    });
+  }
+  // Frozen routes consulted roles before ownership. Live routes consult roles only on denial.
+  if (sql[0] !== rolesRows || sql.length < 2) return entry;
+  const [role, owner, ...rest] = sql;
+  if (!owner.length) return changed([owner, role], () => [ownerTrace, roleTrace]);
+  const hasContext = ["POST /student/create_message", "POST /student/create_ai_message", "DELETE /student/delete_session"].includes(route);
+  if (route === "DELETE /student/delete_session") {
+    return changed([owner, sessionContextRows, rest[2], ...(rest[2].length ? [rest[1], rest[4]] : [])], (trace) => {
+      const [, , , touch, deletion, , log] = trace;
+      deletion.text = deletion.text.replace("WHERE chat_id = $1", "WHERE chat_id = $1 AND student_interaction_id = $2");
+      deletion.params.push(interactionId);
+      touch.text = touch.text.replace(/\( SELECT .+\);$/, "$1;");
+      touch.params = [interactionId];
+      if (log) {
+        log.text = log.text.replace(") VALUES ( uuid_generate_v4(), $1, $2, $3, $4, CURRENT_TIMESTAMP, 'session deletion' );",
+          ") SELECT uuid_generate_v4(), u.user_id, $1, $2, $3, CURRENT_TIMESTAMP, 'session deletion' FROM \"users\" u WHERE u.user_id = $4 AND u.user_email = $5;");
+        log.params = [groupId, personaId, enrollmentId, userId, email];
+      }
+      return [ownerTrace, sessionContextTrace, deletion, ...(rest[2].length ? [touch, log] : [])];
+    });
+  }
+  return changed([owner, ...(hasContext ? [sessionContextRows] : []), ...rest],
+    ([, , ...trace]) => [ownerTrace, ...(hasContext ? [sessionContextTrace] : []), ...trace]);
 });

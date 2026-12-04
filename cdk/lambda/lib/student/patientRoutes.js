@@ -1,13 +1,13 @@
 const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
-  "GET /student/patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "GET /student/patient": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
       event.queryStringParameters.patient_id
     ) {
       const patientId = event.queryStringParameters.patient_id;
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
 
@@ -18,6 +18,11 @@ const routes = {
       }
 
       try {
+        if (!(await checkStudentPersonaAccess(patientId, simulationGroupId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Step 1: Get the user ID using the student_email
         const userResult = await sqlConnection`
                 SELECT user_id
@@ -113,7 +118,7 @@ const routes = {
     }
   },
 
-  "GET /student/patient_voice_id": async ({ event, sqlConnection, response, logger }) => {
+  "GET /student/patient_voice_id": async ({ event, sqlConnection, response, logger, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.patient_id
@@ -121,6 +126,11 @@ const routes = {
       const patientId = event.queryStringParameters.patient_id;
 
       try {
+        if (!(await checkStudentPersonaAccess(patientId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Query to get the patient voice ID
         const voiceData = await sqlConnection`
                 SELECT voice_id 
@@ -148,7 +158,7 @@ const routes = {
     }
   },
 
-  "GET /student/patient_context": async ({ event, sqlConnection, response, logger, checkEnrollmentAccess }) => {
+  "GET /student/patient_context": async ({ event, sqlConnection, response, logger, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.simulation_group_id &&
@@ -158,7 +168,7 @@ const routes = {
         event.queryStringParameters;
 
       try {
-        if (!(await checkEnrollmentAccess(simulation_group_id)).authorized) {
+        if (!(await checkStudentPersonaAccess(patient_id, simulation_group_id)).authorized) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden" });
           return;

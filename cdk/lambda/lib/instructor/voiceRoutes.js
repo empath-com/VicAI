@@ -1,5 +1,7 @@
 const { VoiceInputError, listPollyVoices, synthesizeVoiceSample } = require("./pollyVoices");
 
+const { allows } = require("./accessChecks");
+
 module.exports = {
   "GET /instructor/polly_voices": async ({ response, logger }) => {
     try {
@@ -37,7 +39,7 @@ module.exports = {
     }
   },
 
-  "POST /instructor/update_voice_settings": async ({ event, sqlConnection, response, logger }) => {
+  "POST /instructor/update_voice_settings": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -47,6 +49,7 @@ module.exports = {
         event.queryStringParameters;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         // Update the instructor voice setting
         const result = await sqlConnection`
               UPDATE "simulation_groups"

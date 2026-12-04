@@ -876,7 +876,7 @@ const secondaryPaths = [
   }],
 ].map(([key, name, status, overrides]) => variant(key, "secondary", name, status, overrides));
 
-module.exports = [
+const cases = [
   ...happyPaths,
   ...roleDenials,
   ...localDenials,
@@ -895,3 +895,307 @@ module.exports = [
     happy: false,
   },
 ];
+
+const row = { groupId, organizationId: orgId };
+const sqlTrace = (text, params, names = []) => ({
+  text: text.trim().replace(/\s+/g, " ").replace(/ ;$/, ";"), params,
+  helpers: names.map((name) => ({ __sqlIdentifier: name })),
+});
+const staffPredicate = (offset) => `($${offset} OR (
+    (sg.organization_id IS NULL OR sg.organization_id = u.organization_id)
+    AND (
+      (sg.organization_id IS NOT NULL AND $${offset + 1})
+      OR sg.created_by = u.user_id
+      OR EXISTS ( SELECT 1 FROM group_instructors gi WHERE gi.simulation_group_id = sg.simulation_group_id AND gi.user_id = u.user_id )
+      OR EXISTS ( SELECT 1 FROM enrollments e WHERE e.simulation_group_id = sg.simulation_group_id AND e.user_id = u.user_id AND e.enrollment_type = 'instructor' )
+    )
+  ))`;
+function staffTrace(testCase, persona, group) {
+  const isAdmin = testCase.roles?.includes("admin") ?? false;
+  const columns = 'SELECT sg.simulation_group_id AS "groupId", sg.organization_id AS "organizationId"';
+  return persona ? sqlTrace(`${columns}
+    FROM personas p JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id
+    LEFT JOIN users u ON u.user_email = $1
+    WHERE p.persona_id = $2 AND ($3::uuid IS NULL OR sg.simulation_group_id = $4) AND ${staffPredicate(5)}`,
+  [instructorEmail, persona, group ?? null, group ?? null, false, isAdmin])
+    : sqlTrace(`${columns} FROM simulation_groups sg LEFT JOIN users u ON u.user_email = $1
+      WHERE sg.simulation_group_id = $2 AND ${staffPredicate(3)}`, [instructorEmail, group, false, isAdmin]);
+}
+const bankDescriptors = {
+  simulation_group_questions: ["group_question_id", "question_bank", "question_id"],
+  simulation_group_dtps: ["group_dtp_id", "dtp_bank", "dtp_id"],
+  simulation_group_recommendations: ["group_recommendation_id", "recommendations_bank", "recommendation_id"],
+};
+const uuidArray = (ids) => ({ __sqlArray: ids, type: 2950 });
+const chain = (query, replacement, params = query.params) => ({ ...query, text: replacement, params });
+function replaceWithBindings(query, needle, replacement, bindings) {
+  const at = query.text.indexOf(needle);
+  if (at < 0) throw new Error(`Missing trace fragment: ${needle}`);
+  const start = query.text.slice(0, at);
+  const finish = query.text.slice(at + needle.length);
+  const i = [...start.matchAll(/\$\d+/g)].length + [...needle.matchAll(/\$\d+/g)].length;
+  return chain(query, start + replacement.replace(/\$(\d+)/g, (_, n) => `$${i + Number(n)}`) +
+    finish.replace(/\$(\d+)/g, (_, n) => `$${bindings.length + Number(n)}`),
+  [...query.params.slice(0, i), ...bindings, ...query.params.slice(i)]);
+}
+
+function refreshAuthorization(testCase) {
+  const [method, path] = testCase.route.split(" ");
+  const name = path.split("/").at(-1);
+  const q = testCase.query ?? {};
+  const body = testCase.body ?? {};
+  if (testCase.skipRoleCheck || testCase.kind === "missing-param" ||
+      testCase.name === "database role is not instructor or admin" || testCase.status === 401) return testCase;
+  const prior = testCase.intentionalChange;
+  let fixture = [...(prior?.sql ?? testCase.sql ?? [])];
+  const prefix = [];
+  let update = (queries) => queries;
+  let statusCode = prior?.statusCode;
+  let responseBody = prior?.body;
+  const replaceRoute = (queries) => { update = () => queries; };
+  const onFirst = (transform) => { update = ([first, ...rest]) => [transform(first), ...rest]; };
+  const deny = (error = "Forbidden") => {
+    statusCode = 403;
+    responseBody = { error };
+  };
+  const addCheck = (persona, group, result = [row]) => {
+    prefix.push(staffTrace(testCase, persona, group));
+    fixture.unshift(result);
+  };
+  const bank = name.endsWith("_bank");
+  if (bank) {
+    if (method === "GET") {
+      onFirst(() => sqlTrace(`SELECT 1 FROM users u WHERE u.user_email = $1 AND u.organization_id = $2
+        AND ($3 OR EXISTS ( SELECT 1 FROM enrollments e JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
+        WHERE e.user_id = u.user_id AND e.enrollment_type = 'instructor' AND sg.organization_id = u.organization_id ))`,
+      [instructorEmail, q.organization_id, false]));
+    } else if (method === "POST") {
+      fixture[0] = [{ user_id: instructorId, organization_id: orgId }];
+      onFirst((query) => chain(query, query.text.replace("SELECT user_id", "SELECT user_id, organization_id")));
+    } else {
+      if (testCase.status === 404) {
+        deny(method === "DELETE" ? {
+          question_bank: "Question not found or you do not have permission to delete it",
+          dtp_bank: "DTP item not found or you do not have permission to delete it.",
+          recommendations_bank: "Recommendation item not found or you do not have permission to delete it.",
+        }[name] : undefined);
+      }
+      onFirst((query) => {
+        const [before, after] = query.text.split(" RETURNING ");
+        const base = before.replace(`"${name}"`, `"${name}" AS bank`).split(" AND created_by")[0];
+        const params = method === "DELETE" ? query.params.slice(0, 1) : query.params;
+        const k = params.length;
+        return chain(query, `${base} AND ($${k + 1} OR EXISTS ( SELECT 1 FROM users u WHERE u.user_email = $${k + 2} AND u.organization_id = bank.organization_id AND ($${k + 3} OR u.user_id = bank.created_by) )) RETURNING ${after}`,
+          [...params, false, instructorEmail, method !== "DELETE"]);
+      });
+    }
+  } else if (name === "student_group") {
+    update = (queries) => queries.map((query, i) => i === 0 ? query : replaceWithBindings(query, "ORDER BY sg.group_name",
+      `AND sg.simulation_group_id IN ( SELECT sg.simulation_group_id FROM simulation_groups sg LEFT JOIN users u ON u.user_email = $1 WHERE ${staffPredicate(2).replace(/\s+/g, " ")} ) ORDER BY sg.group_name`,
+      [instructorEmail, false, false]));
+  } else if (name === "groups") {
+    update = (queries) => queries.map((query, i) => i === 0 ? query : replaceWithBindings(query, "AND e.enrollment_type = 'instructor'",
+      `AND e.enrollment_type = 'instructor' AND g.simulation_group_id IN ( SELECT sg.simulation_group_id FROM simulation_groups sg LEFT JOIN users u ON u.user_email = $1 WHERE ${staffPredicate(2).replace(/\s+/g, " ")} )`,
+      [instructorEmail, false, false]));
+  } else if (name in bankDescriptors) {
+    if (testCase.status === 400) return testCase;
+    const [assignmentKey, table, itemKey] = bankDescriptors[name];
+    const lookupBank = (ids) => {
+      prefix.push(sqlTrace(`SELECT count(DISTINCT bank."${itemKey}")::int AS found FROM "${table}" bank
+        JOIN "simulation_groups" sg ON sg.organization_id = bank.organization_id WHERE sg.simulation_group_id = $1 AND bank."${itemKey}" = ANY($2::uuid[]);`,
+      [groupId, uuidArray(ids)], [itemKey, table, itemKey]));
+      fixture.splice(1, 0, [{ found: ids.length }]);
+    };
+    const lookupAssignment = (ids, expectedGroup, found) => {
+      prefix.push(sqlTrace(`SELECT a."${assignmentKey}" AS assignment_id, a.simulation_group_id FROM "${name}" a
+        JOIN "simulation_groups" sg ON sg.simulation_group_id = a.simulation_group_id
+        JOIN "${table}" bank ON bank."${itemKey}" = a."${itemKey}" AND bank.organization_id = sg.organization_id
+        LEFT JOIN "personas" p ON p.persona_id = a.persona_id AND p.simulation_group_id = a.simulation_group_id
+        WHERE a."${assignmentKey}" = ANY($1::uuid[]) AND (a.persona_id IS NULL OR p.persona_id IS NOT NULL)
+          AND ($2::uuid IS NULL OR a.simulation_group_id = $3) AND ($4::uuid IS NULL OR a.persona_id = $5)
+          AND ($6::uuid IS NULL OR a."${itemKey}" = $7);`,
+      [uuidArray(ids), expectedGroup, expectedGroup, null, null, null, null], [assignmentKey, name, table, itemKey, itemKey, assignmentKey, itemKey]));
+      return found ? ids.map((id) => ({ assignment_id: id, simulation_group_id: groupId })) : [];
+    };
+    if (method === "GET" || method === "POST" || (method === "DELETE" && !q[assignmentKey])) {
+      addCheck(q.persona_id ?? body.persona_id, groupId);
+      if (method === "POST" || method === "DELETE") lookupBank(body[itemKey] ?? [q[itemKey]]);
+      if (method === "DELETE") onFirst((query) => replaceWithBindings(query, `AND ${itemKey} = $3`,
+        `AND ${itemKey} = $0 AND ($1::uuid IS NULL OR ${assignmentKey} = $2)`,
+        [null, null]));
+    } else if (method === "PUT" && body.order instanceof Array) {
+      addCheck(null, groupId);
+      fixture.splice(1, 0, lookupAssignment(body.order.map((item) => item[assignmentKey]), groupId, true));
+    } else {
+      const hadLookup = !(method === "DELETE" && name === "simulation_group_questions");
+      if (hadLookup) fixture.shift();
+      const result = lookupAssignment([q[assignmentKey]], null, testCase.status !== 404);
+      if (!result.length) {
+        fixture = [result];
+        replaceRoute([]);
+        deny();
+      } else {
+        addCheck(null, groupId);
+        fixture.unshift(result);
+        update = (queries) => {
+          const [query] = hadLookup ? queries.slice(1) : queries;
+          const k = query.params.length;
+          return [chain(query, query.text.replace(/(WHERE [^;]+?)( RETURNING|;)/,
+            (_, where, suffix) => `${where} AND simulation_group_id = $${k + 1}${suffix}`), [...query.params, groupId])];
+        };
+      }
+    }
+  } else {
+    const hasExistingStaff = ["prompt", "get_access_code", "delete_patient", "create_patient", "edit_patient", "view_patients", "generate_access_code"].includes(name);
+    const groupOnly = ["analytics", "view_students", "delete_student", "get_prompt", "get_debrief_prompt", "debrief_prompt",
+      "get_prompt_history", "previous_prompts", "view_student_messages", "student_patients_messages",
+      "get_completion_status", "update_voice_settings", "key_question_coverage", "get_debrief", "completed_sessions",
+      "dtp_coverage", "recommendation_coverage"].includes(name);
+    const studentScoped = ["delete_student", "view_student_messages", "student_patients_messages", "get_completion_status", "question_interactions"].includes(name);
+    if (!hasExistingStaff && !groupOnly && !q.persona_id && !["toggle_completion", "persona_media", "question_interactions"].includes(name)) return testCase;
+    if (testCase.status === 400 && !(prior?.prependedQueries?.length || name === "edit_patient")) return testCase;
+    const missingAccess = testCase.status === 404 && ["toggle_llm_completion"].includes(name);
+    if (hasExistingStaff) {
+      fixture.splice(0, testCase.roles?.includes("admin") ? 2 : 1);
+    }
+    if (name === "persona_media" && testCase.requestBody === "{") return testCase;
+    if (name !== "toggle_completion" && !(name === "persona_media" && q.media_id)) {
+      addCheck(groupOnly ? null : q.persona_id, q.simulation_group_id,
+        missingAccess || (testCase.kind === "denial" && hasExistingStaff) ? [] : [row]);
+    }
+    if (missingAccess) { deny(); replaceRoute([]); fixture = [[]]; }
+    if (name === "toggle_completion" || (name === "persona_media" && q.media_id)) {
+      const mediaLookup = name === "persona_media";
+      prefix.push(mediaLookup
+        ? sqlTrace('SELECT persona_id FROM "persona_media" WHERE media_id = $1', [mediaId])
+        : sqlTrace(`SELECT e.simulation_group_id FROM "student_interactions" si
+          JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+          WHERE si.student_interaction_id = $1;`, [interactionId]));
+      if (testCase.status === 404) {
+        deny();
+        fixture = [[]];
+        replaceRoute([]);
+      } else {
+        addCheck(mediaLookup ? personaId : null, mediaLookup ? null : groupId);
+        fixture.unshift(mediaLookup ? [personaQuery] : [groupQuery]);
+        if (mediaLookup) onFirst((query) => replaceWithBindings(query, `WHERE media_id = $${query.params.length}`,
+          `WHERE media_id = $0 AND persona_id = $1`, [personaId]));
+      }
+    }
+    if (name === "analytics") {
+      update = (queries) => queries.map((query, i) => {
+        const needle = i === 1 ? "WHERE uel.engagement_type = 'patient access'" : "WHERE 'student' = ANY(u.roles)";
+        return replaceWithBindings(query, needle, `${needle} AND e.simulation_group_id = $1`, [groupId]);
+      });
+    }
+    if (name === "patient_key_question_analytics") onFirst((query) => chain(query, query.text.replace(
+      'JOIN "question_bank" qb ON sgq.question_id = qb.question_id',
+      'JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id JOIN "question_bank" qb ON sgq.question_id = qb.question_id AND qb.organization_id = sg.organization_id')));
+    if (name === "patient_dtp_analytics") onFirst((query) => chain(query, query.text.replace("LEFT JOIN matched_dtps",
+      'JOIN "simulation_groups" sg ON sg.simulation_group_id = sgd.simulation_group_id AND sg.organization_id = db.organization_id LEFT JOIN matched_dtps')));
+    if (name === "patient_recommendation_analytics") onFirst((query) => chain(query, query.text.replace("LEFT JOIN matched_recommendations",
+      'JOIN "simulation_groups" sg ON sg.simulation_group_id = sgr.simulation_group_id AND sg.organization_id = rb.organization_id LEFT JOIN matched_recommendations')));
+    if (studentScoped) {
+      const id = q.student_id ?? null;
+      const email = body.user_email ?? q.user_email ?? q.student_email ?? null;
+      const legacyLookup = !id && email && name !== "question_interactions";
+      if (legacyLookup) fixture.splice(1, 1);
+      const hasStudent = !(name === "view_student_messages" && testCase.status === 404);
+      if (id || email) {
+        prefix.push(sqlTrace(`SELECT e.user_id FROM "enrollments" e JOIN "users" u ON u.user_id = e.user_id
+          WHERE e.simulation_group_id = $1 AND e.enrollment_type = 'student'
+          AND ($2::uuid IS NULL OR e.user_id = $3) AND ($4::text IS NULL OR u.user_email = $5) LIMIT 1;`,
+        [groupId, id, id, email, email]));
+        fixture.splice(1, 0, hasStudent ? studentLookup : []);
+      }
+      update = (queries) => {
+        const routeQueries = legacyLookup ? queries.slice(1) : queries;
+        if (!hasStudent) return [];
+        if (name === "question_interactions") return [sqlTrace(`SELECT qi.* FROM "question_interactions" qi
+          WHERE qi.simulation_group_id = $1 AND ($2::uuid IS NULL OR qi.persona_id = $3)
+          AND ($4::uuid IS NULL OR qi.student_id = $5) ORDER BY qi.created_at DESC;`,
+        [groupId, q.persona_id ?? null, q.persona_id ?? null, email ? studentId : null, email ? studentId : null])];
+        return routeQueries.map((query) => chain(query, query.text
+          .replace(name === "view_student_messages" ? 'WHERE e.user_id' : /$^/, 'JOIN "personas" p ON p.persona_id = sp.persona_id AND p.simulation_group_id = e.simulation_group_id WHERE e.user_id')
+          .replace(name === "view_student_messages" ? "ORDER BY m.sent_at" : /$^/, "AND e.enrollment_type = 'student' ORDER BY m.sent_at")
+          .replace(["get_completion_status", "student_patients_messages"].includes(name) ? /AND e\.simulation_group_id = \$2 ORDER BY/ : /$^/,
+            "AND e.simulation_group_id = $2 AND p.simulation_group_id = e.simulation_group_id AND e.enrollment_type = 'student' ORDER BY")
+          .replace(name === "student_patients_messages" ? "AND simulation_group_id = $3 )" : /$^/,
+            "AND simulation_group_id = $3 AND enrollment_type = 'student' )")));
+      };
+      if (!hasStudent) deny();
+    }
+    if (name === "get_debrief") {
+      if (testCase.kind === "denial") deny();
+      onFirst((query) => chain(query, query.text.replace("WHERE c.chat_id", 'JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id WHERE c.chat_id')
+        .replace("LIMIT 1", "AND e.simulation_group_id = p.simulation_group_id LIMIT 1")));
+    }
+    if (name === "completed_sessions") onFirst((query) => chain(query,
+      query.text.replace("AND si.is_completed", "AND p.simulation_group_id = e.simulation_group_id AND si.is_completed")));
+  }
+  return { ...testCase, intentionalChange: {
+    sql: fixture,
+    ...(statusCode === undefined ? {} : { statusCode }),
+    ...(responseBody === undefined ? {} : { body: responseBody }),
+    rewriteSql(expected) {
+      const fromLegacy = prior?.rewriteSql ? prior.rewriteSql(expected) : expected;
+      let queries = prior?.queries ? prior.queries.map(([text, params]) => sqlTrace(text, params)) : fromLegacy.slice(1);
+      if (prior?.queries && ["edit_patient", "generate_access_code"].includes(name)) queries = queries.slice(1);
+      else if (["prompt", "delete_patient", "get_access_code"].includes(name)) {
+        queries = queries.slice(prior?.prependedQueries?.length ? 0 : 1);
+      }
+      return [fromLegacy[0], ...prefix, ...update(queries)];
+    },
+  } };
+}
+
+const refreshedCases = cases.map(refreshAuthorization);
+const foreignOrg = "20000000-0000-4000-8000-000000000001";
+const scopedDenials = refreshedCases.flatMap((testCase, index) => {
+  const legacyCase = cases[index];
+  if (legacyCase.happy === false || !testCase.intentionalChange || !legacyCase.sql?.length) return [];
+  const [method, path] = testCase.route.split(" ");
+  const route = path.split("/").at(-1);
+  if (route === "groups" || route === "student_group") return [];
+  if (route === "create_simulation_group") {
+    return [{
+      ...testCase, body: { ...testCase.body, organization_id: foreignOrg },
+      name: "foreign organization is denied", kind: "denial", happy: false,
+      intentionalChange: {
+        sql: [{ ...instructorLookup[0], organization_id: orgId }].map((caller) => [caller]),
+        statusCode: 403, body: { error: "Forbidden" },
+        rewriteSql: ([roleLookup, caller]) => [
+          roleLookup, chain(caller, caller.text.replace("SELECT user_id", "SELECT user_id, organization_id")),
+        ],
+      },
+    }];
+  }
+  const change = testCase.intentionalChange;
+  const relationshipFirst = route === "toggle_completion" ||
+    (route === "persona_media" && testCase.query.media_id) ||
+    (route in bankDescriptors && (testCase.query[bankDescriptors[route][0]] || method === "PUT" && !Array.isArray(testCase.body?.order)));
+  const cut = relationshipFirst ? 2 : 1;
+  const sql = change.sql.slice(0, cut);
+  sql[cut - 1] = route.endsWith("_bank") && method === "POST"
+    ? [{ user_id: instructorId, organization_id: foreignOrg }]
+    : [];
+  const error = route.endsWith("_bank") && method === "GET" ? "Forbidden: organization access required"
+    : route.endsWith("_bank") && method === "DELETE" ? {
+      question_bank: "Question not found or you do not have permission to delete it",
+      dtp_bank: "DTP item not found or you do not have permission to delete it.",
+      recommendations_bank: "Recommendation item not found or you do not have permission to delete it.",
+    }[route]
+      : ["create_patient", "reorder_patient", "edit_patient", "view_patients", "delete_patient",
+        "generate_access_code", "get_access_code", "prompt"].includes(route)
+        ? "Forbidden: you do not own this resource" : "Forbidden";
+  return [{
+    ...testCase, name: "foreign organization is denied", kind: "denial", happy: false,
+    intentionalChange: {
+      sql, statusCode: 403, body: { error },
+      rewriteSql: (expected) => change.rewriteSql(expected).slice(0, cut + 1),
+    },
+  }];
+});
+
+module.exports = [...refreshedCases, ...scopedDenials];

@@ -1,8 +1,7 @@
 const routes = {
-  "POST /student/create_user": async ({ event, sqlConnection, response, logger }) => {
-    if (event.queryStringParameters) {
+  "POST /student/create_user": async ({ event, sqlConnection, response, userEmailAttribute: user_email, logger }) => {
+    if (event.queryStringParameters?.user_email && user_email) {
       const {
-        user_email,
         username,
         first_name,
         last_name,
@@ -49,8 +48,7 @@ const routes = {
     }
   },
 
-  "GET /student/get_user_roles": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
-    const user_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.user_email);
+  "GET /student/get_user_roles": async ({ sqlConnection, response, userEmailAttribute: user_email, logger }) => {
     if (user_email) {
       try {
         // Retrieve roles for the user with the provided email
@@ -76,8 +74,7 @@ const routes = {
     }
   },
 
-  "GET /student/get_name": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
-    const user_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.user_email);
+  "GET /student/get_name": async ({ sqlConnection, response, userEmailAttribute: user_email, logger }) => {
     if (user_email) {
       try {
         // Retrieve first name for the user with the provided email

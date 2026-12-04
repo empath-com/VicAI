@@ -1,6 +1,6 @@
 const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
-  "POST /student/conclude_interaction": async ({ event, sqlConnection, response, logger, userEmailAttribute }) => {
+  "POST /student/conclude_interaction": async ({ event, sqlConnection, response, logger, checkSessionContextAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -8,14 +8,22 @@ const routes = {
       event.queryStringParameters.patient_id
     ) {
       const sessionId = event.queryStringParameters.session_id;
-      const simulationGroupId = event.queryStringParameters.simulation_group_id;
-      const patientId = event.queryStringParameters.patient_id;
       const body = event.body ? JSON.parse(event.body) : {};
       const recommendation = body.recommendation || null;
       const dtpSubmission = body.dtpSubmission || null;
       const recommendationSubmission = body.recommendationSubmission || null;
 
       try {
+        const access = await checkSessionContextAccess(
+          sessionId, event.queryStringParameters.simulation_group_id, event.queryStringParameters.patient_id,
+        );
+        if (!access.authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
+        const { groupId: simulationGroupId, personaId: patientId, interactionId, enrollmentId, userId } = access;
+
         // Step 0: Determine patient mode by checking DTP/Recommendation assignments.
         //a person with zero DTPS, recommendations, and questions is treated as 
         // "conversation_only" — the student only chats and gets key question feedback.
@@ -57,15 +65,23 @@ const routes = {
         // patients (no modal step). For full_assessment patients, they contain the
         // structured entries the debrief Lambda will match against instructor items.
         const updatedChat = await sqlConnection`
-          UPDATE "chats"
+          UPDATE "chats" c
           SET recommendation = ${recommendation},
               dtp_submission = ${dtpSubmission ? sqlConnection.json(dtpSubmission.entries || []) : null},
               recommendation_submission = ${recommendationSubmission ? sqlConnection.json(recommendationSubmission.entries || []) : null},
               ended_at = CURRENT_TIMESTAMP,
               status = 'concluded',
               last_accessed = CURRENT_TIMESTAMP
-          WHERE chat_id = ${sessionId}
-          RETURNING *;
+          FROM "student_interactions" si
+          JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+          WHERE c.chat_id = ${sessionId}
+            AND c.student_interaction_id = si.student_interaction_id
+            AND si.student_interaction_id = ${interactionId}
+            AND e.enrollment_id = ${enrollmentId}
+            AND e.simulation_group_id = ${simulationGroupId}
+            AND p.persona_id = ${patientId}
+          RETURNING c.*;
         `;
 
         if (updatedChat.length === 0) {
@@ -74,55 +90,24 @@ const routes = {
           return;
         }
 
-        // Step 2: Get the student_interaction_id from the chat
-        const studentInteractionId = updatedChat[0].student_interaction_id;
-
-        // Step 3: Mark the student_interaction as completed
+        // Mark only the verified interaction as completed.
         await sqlConnection`
           UPDATE "student_interactions"
           SET is_completed = TRUE,
               last_accessed = CURRENT_TIMESTAMP
-          WHERE student_interaction_id = ${studentInteractionId};
+          WHERE student_interaction_id = ${interactionId}
+            AND enrollment_id = ${enrollmentId}
+            AND persona_id = ${patientId};
         `;
 
-        // Step 4: Get user_id from the authorizer for engagement logging
-        const userResult = await sqlConnection`
-          SELECT user_id FROM "users"
-          WHERE user_id = (
-            SELECT user_id FROM "enrollments"
-            WHERE enrollment_id = (
-              SELECT enrollment_id FROM "student_interactions"
-              WHERE student_interaction_id = ${studentInteractionId}
-            )
+        await sqlConnection`
+          INSERT INTO "user_engagement_log" (
+            log_id, user_id, simulation_group_id, persona_id, enrollment_id, timestamp, engagement_type
+          ) VALUES (
+            uuid_generate_v4(), ${userId}, ${simulationGroupId}, ${patientId}, ${enrollmentId},
+            CURRENT_TIMESTAMP, 'chat_concluded'
           );
         `;
-
-        const dbUserId = userResult[0]?.user_id;
-
-        if (dbUserId) {
-          const enrollmentData = await sqlConnection`
-            SELECT enrollment_id FROM "enrollments"
-            WHERE user_id = ${dbUserId} AND simulation_group_id = ${simulationGroupId};
-          `;
-
-          const enrollmentId = enrollmentData[0]?.enrollment_id;
-
-          if (enrollmentId) {
-            await sqlConnection`
-              INSERT INTO "user_engagement_log" (
-                log_id, user_id, simulation_group_id, persona_id, enrollment_id, timestamp, engagement_type
-              ) VALUES (
-                uuid_generate_v4(),
-                ${dbUserId},
-                ${simulationGroupId},
-                ${patientId},
-                ${enrollmentId},
-                CURRENT_TIMESTAMP,
-                'chat_concluded'
-              );
-            `;
-          }
-        }
 
         // Step 5: Invoke the text generation Lambda asynchronously for debrief generation
         // The text gen Lambda will read the chat messages + recommendation from the DB
@@ -132,6 +117,8 @@ const routes = {
         const textGenFunctionName = process.env.TEXT_GEN_FUNCTION_NAME;
 
         if (textGenFunctionName) {
+          // This IAM-authenticated invocation uses the verified chat context, not
+          // the public generation route's owner-only API Gateway request context.
           const debriefPayload = {
             queryStringParameters: {
               simulation_group_id: simulationGroupId,
@@ -140,8 +127,6 @@ const routes = {
               mode: "debrief",
               patient_mode: patientMode,
             },
-            headers: event.headers,
-            requestContext: event.requestContext,
             body: JSON.stringify({ recommendation }),
           };
 
@@ -176,10 +161,12 @@ const routes = {
             FROM chats c
             JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
             JOIN enrollments e ON e.enrollment_id = si.enrollment_id
-            JOIN users u ON u.user_id = e.user_id
             JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
             WHERE c.chat_id = ${sessionId} AND c.status = 'concluded'
-              AND u.user_email = ${userEmailAttribute}
+              AND si.student_interaction_id = ${interactionId}
+              AND si.persona_id = ${patientId}
+              AND e.enrollment_id = ${enrollmentId}
+              AND g.simulation_group_id = ${simulationGroupId}
               AND e.enrollment_type = 'student' AND g.analytics_enabled
             ON CONFLICT (chat_id) DO UPDATE SET
               status = 'pending', last_error = NULL, updated_at = clock_timestamp()

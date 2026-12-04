@@ -1,5 +1,5 @@
 const routes = {
-  "GET /student/voice_enabled": async ({ event, sqlConnection, response, logger }) => {
+  "GET /student/voice_enabled": async ({ event, sqlConnection, response, logger, checkEnrollmentAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.simulation_group_id
@@ -7,6 +7,11 @@ const routes = {
       const { simulation_group_id } = event.queryStringParameters;
 
       try {
+        if (!(await checkEnrollmentAccess(simulation_group_id)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Get voice settings for the simulation group
         const voiceResult = await sqlConnection`
           SELECT admin_voice_enabled, instructor_voice_enabled 

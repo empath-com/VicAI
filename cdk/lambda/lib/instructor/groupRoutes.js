@@ -1,10 +1,10 @@
 const { generateAccessCode } = require("../shared/utils");
 const { DEFAULT_DEBRIEF_PROMPT } = require("../shared/defaultPrompts");
 const { groupColumns, pickProvided, rejectInvalidSelection } = require("../shared/modelFields");
+const { allows, forbidden } = require("./accessChecks");
 
 module.exports = {
-  "GET /instructor/student_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
-    const email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.email);
+  "GET /instructor/student_group": async ({ sqlConnection, response, userEmailAttribute: email, logger, instructorGroupIds }) => {
     if (email) {
       try {
         // First, get the user_id for the given email
@@ -20,13 +20,15 @@ module.exports = {
 
         const userId = userResult[0].user_id;
 
-        // Now, fetch the simulation groups for that user_id
+        const owned = instructorGroupIds();
+        // This instructor endpoint returns full group rows, so staff scope still applies.
         const data = await sqlConnection`
                 SELECT sg.*
                 FROM "enrollments" e
                 JOIN "simulation_groups" sg 
                 ON e.simulation_group_id = sg.simulation_group_id
                 WHERE e.user_id = ${userId}
+                  AND sg.simulation_group_id IN ${owned}
                 ORDER BY sg.group_name, sg.simulation_group_id;
               `;
 
@@ -43,8 +45,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/groups": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
-    const instructorEmail = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.email);
+  "GET /instructor/groups": async ({ sqlConnection, response, userEmailAttribute: instructorEmail, logger, instructorGroupIds }) => {
     if (instructorEmail) {
       try {
         // First, get the user ID using the email
@@ -63,7 +64,8 @@ module.exports = {
           return;
         }
 
-        // Query to get all simulation groups where the instructor is enrolled, with counts
+        // Preserve the instructor's personal enrollment listing, excluding stale staff access.
+        const owned = instructorGroupIds();
         const data = await sqlConnection`
                 SELECT g.*,
                   COALESCE(pc.persona_count, 0)::int AS persona_count,
@@ -90,6 +92,7 @@ module.exports = {
                 ) ic ON ic.simulation_group_id = g.simulation_group_id
                 WHERE e.user_id = ${userId}
                 AND e.enrollment_type = 'instructor'
+                AND g.simulation_group_id IN ${owned}
                 ORDER BY g.group_name, g.simulation_group_id;
               `;
 
@@ -106,7 +109,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/update_metadata": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/update_metadata": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id &&
@@ -119,6 +122,7 @@ module.exports = {
       const { metadata, display_name } = JSON.parse(event.body);
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id)))) return;
         // Query to find the file with the given persona_id and filename
         const existingFile = await sqlConnection`
                       SELECT * FROM "persona_data"
@@ -173,7 +177,7 @@ module.exports = {
 
   "POST /instructor/create_simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
     if (event.body) {
-      const instructor_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.instructor_email);
+      const instructor_email = userEmailAttribute;
       const body = JSON.parse(event.body);
       const { group_name, group_description, group_student_access } = body;
       const selection = pickProvided(body, groupColumns);
@@ -202,6 +206,11 @@ module.exports = {
           response.statusCode = 404;
           response.body = JSON.stringify({ error: "Instructor not found" });
           return;
+        }
+
+        const requestedOrganizations = [body.organization_id, event.queryStringParameters?.organization_id];
+        if (requestedOrganizations.some((id) => id && id !== userResult[0].organization_id)) {
+          return forbidden(response);
         }
 
         const userId = userResult[0].user_id;

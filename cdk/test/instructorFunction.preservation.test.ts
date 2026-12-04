@@ -24,7 +24,11 @@
  */
 
 import * as fc from 'fast-check';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { getEndpointCode } from './helpers/instructorRouteSource';
+
+const studentLookup = readFileSync(join(__dirname, '../lambda/lib/instructor/accessChecks.js'), 'utf8');
 
 describe('Preservation Property: Non-Buggy Database Operations', () => {
   // ─── Individual endpoint preservation tests ───
@@ -82,7 +86,8 @@ describe('Preservation Property: Non-Buggy Database Operations', () => {
       const code = getEndpointCode('DELETE /instructor/delete_student');
       expect(code).toBeTruthy();
 
-      expect(code).toContain('"users"');
+      expect(code).toContain('await enrolledStudentId(');
+      expect(studentLookup).toContain('JOIN "users"');
       expect(code).toContain('"enrollments"');
       expect(code).toContain('"user_engagement_log"');
       expect(code).toContain('user_email');
@@ -179,11 +184,12 @@ describe('Preservation Property: Non-Buggy Database Operations', () => {
       const code = getEndpointCode('GET /instructor/get_completion_status');
       expect(code).toBeTruthy();
 
-      expect(code).toContain('"users"');
+      expect(code).toContain('await enrolledStudentId(');
+      expect(studentLookup).toContain('JOIN "users"');
       expect(code).toContain('"student_interactions"');
       expect(code).toContain('"personas"');
       expect(code).toContain('"enrollments"');
-      expect(code).toContain('user_email');
+      expect(studentLookup).toContain('u.user_email');
       expect(code).toContain('user_id');
       expect(code).toContain('is_completed');
       expect(code).toContain('persona_name');
@@ -347,8 +353,6 @@ describe('Preservation Property: Non-Buggy Database Operations', () => {
 
   describe('All preserved endpoints validate required parameters (Req 3.9)', () => {
     const preservedEndpoints = [
-      'GET /instructor/groups',
-      'GET /instructor/student_group',
       'GET /instructor/view_students',
       'DELETE /instructor/delete_student',
       'GET /instructor/get_prompt',
@@ -373,6 +377,16 @@ describe('Preservation Property: Non-Buggy Database Operations', () => {
         expect(code).toContain('event.queryStringParameters');
       },
     );
+
+    test.each([
+      ['GET /instructor/groups', 'instructorEmail'],
+      ['GET /instructor/student_group', 'email'],
+    ])('%s uses authenticated identity rather than a required query parameter', (endpoint, identity) => {
+      const code = getEndpointCode(endpoint);
+      expect(code).toContain(`userEmailAttribute: ${identity}`);
+      expect(code).toContain(`if (${identity})`);
+      expect(code).not.toContain('event.queryStringParameters');
+    });
   });
 
   // ─── Property-Based Tests ───

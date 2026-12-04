@@ -8,8 +8,7 @@ module.exports = {
   },
 
   "PUT /instructor/group_model_settings": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyGroupOwnership,
-    verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess,
   }) => {
     const simulationGroupId = event.queryStringParameters?.simulation_group_id;
     if (!simulationGroupId) {
@@ -19,8 +18,7 @@ module.exports = {
     }
     try {
       // Instructors must own the group; admins must share its organization.
-      const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-      if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+      if (!(await checkInstructorGroupAccess(simulationGroupId)).authorized) {
         logger.warn("Forbidden: caller cannot manage group", { simulationGroupId, userEmailAttribute });
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });

@@ -9,7 +9,7 @@ const routes = {
     ) {
       const sessionId = event.queryStringParameters.session_id;
       const { message_content } = JSON.parse(event.body);
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
       const patientId = event.queryStringParameters.patient_id;
@@ -127,7 +127,7 @@ const routes = {
     ) {
       const sessionId = event.queryStringParameters.session_id;
       const { message_content } = JSON.parse(event.body);
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
       const patientId = event.queryStringParameters.patient_id;

@@ -233,7 +233,7 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
       expect(actual).toStrictEqual(expected);
     } else {
       const {
-        body = expected.body, statusCode = expected.statusCode, queries, rewriteSql,
+        body = expected.body, statusCode = expected.statusCode, queries, rewriteSql, rewriteSdk,
         prependedQueries = [], appendedQueries = [], appendedCalls = [],
       } = intentionalChange;
       const trace = (entries) => entries.map(([text, params]) => structuredClone({ text, params, helpers: [] }));
@@ -247,7 +247,10 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
           ...(queries ? trace(queries) : expectedSql.slice(1)),
           ...trace(appendedQueries),
         ],
-        sdk: [...expected.sdk, ...appendedCalls.map((call) => ({ ...call, input: structuredClone(call.input) }))],
+        sdk: [
+          ...(rewriteSdk ? rewriteSdk(expected.sdk).map((call) => ({ ...call, input: structuredClone(call.input) })) : expected.sdk),
+          ...appendedCalls.map((call) => ({ ...call, input: structuredClone(call.input) })),
+        ],
       });
     }
   });

@@ -1,5 +1,5 @@
 const routes = {
-  "POST /student/update_persona_score": async ({ event, sqlConnection, response, logger, checkEnrollmentAccess }) => {
+  "POST /student/update_persona_score": async ({ event, sqlConnection, response, logger, userEmailAttribute, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.patient_id &&
@@ -9,13 +9,12 @@ const routes = {
     ) {
       try {
         const patientId = event.queryStringParameters.patient_id;
-        const studentEmail = event.queryStringParameters.student_email;
         const simulationGroupId =
           event.queryStringParameters.simulation_group_id;
         const llmVerdict =
           event.queryStringParameters.llm_verdict === "true"; // Convert to boolean
 
-        if (!(await checkEnrollmentAccess(simulationGroupId)).authorized) {
+        if (!(await checkStudentPersonaAccess(patientId, simulationGroupId)).authorized) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden" });
           return;
@@ -25,7 +24,7 @@ const routes = {
         const userData = await sqlConnection`
                 SELECT user_id
                 FROM "users"
-                WHERE user_email = ${studentEmail};
+                WHERE user_email = ${userEmailAttribute};
             `;
 
         const userId = userData[0]?.user_id;
@@ -98,19 +97,24 @@ const routes = {
     }
   },
 
-  "GET /student/get_completion_status": async ({ event, sqlConnection, response, logger }) => {
+  "GET /student/get_completion_status": async ({ event, sqlConnection, response, logger, userEmailAttribute, checkEnrollmentAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.student_email &&
       event.queryStringParameters.simulation_group_id
     ) {
-      const { student_email, simulation_group_id } =
+      const { simulation_group_id } =
         event.queryStringParameters;
 
       try {
+        if (!(await checkEnrollmentAccess(simulation_group_id)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Step 1: Get the user_id from the student's email
         const userResult = await sqlConnection`
-          SELECT user_id FROM "users" WHERE user_email = ${student_email} LIMIT 1;
+          SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute} LIMIT 1;
         `;
 
         const userId = userResult[0]?.user_id;
@@ -125,8 +129,8 @@ const routes = {
         const completionStatus = await sqlConnection`
           SELECT si.student_interaction_id, si.is_completed, p.persona_name
           FROM "student_interactions" si
-          JOIN "personas" p ON si.persona_id = p.persona_id
           JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
+          JOIN "personas" p ON si.persona_id = p.persona_id AND p.simulation_group_id = e.simulation_group_id
           WHERE e.user_id = ${userId} AND e.simulation_group_id = ${simulation_group_id}
           ORDER BY p.persona_name;
         `;
@@ -146,7 +150,7 @@ const routes = {
     }
   },
 
-  "POST /student/record_session_activity": async ({ event, sqlConnection, response, userEmailAttribute, logger, verifySessionOwnership }) => {
+  "POST /student/record_session_activity": async ({ event, sqlConnection, response, logger, checkSessionContextAccess }) => {
     const { session_id: sessionId, simulation_group_id: simulationGroupId } =
       event.queryStringParameters || {};
     if (!sessionId || !simulationGroupId) {
@@ -171,9 +175,8 @@ const routes = {
     }
 
     try {
-      // Only the owner records activity; there is no admin bypass for duration accounting.
-      const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-      if (!ownership.authorized) {
+      const access = await checkSessionContextAccess(sessionId, simulationGroupId);
+      if (!access.authorized) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });
         return;
@@ -191,11 +194,10 @@ const routes = {
             last_accessed = GREATEST(c.last_accessed, CURRENT_TIMESTAMP)
         FROM "student_interactions" si
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
-        JOIN "users" u ON e.user_id = u.user_id
         WHERE c.chat_id = ${sessionId}
           AND c.student_interaction_id = si.student_interaction_id
-          AND u.user_email = ${userEmailAttribute}
-          AND e.simulation_group_id = ${simulationGroupId}
+          AND si.student_interaction_id = ${access.interactionId}
+          AND e.simulation_group_id = ${access.groupId}
           AND c.status = 'active'
         RETURNING c.chat_id AS session_id, c.active_duration_seconds, c.last_activity_at;
       `;

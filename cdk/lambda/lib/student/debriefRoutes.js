@@ -1,51 +1,12 @@
 const routes = {
-  "GET /student/get_debrief": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "GET /student/get_debrief": async ({ event, sqlConnection, response, logger, checkSessionAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id
     ) {
       const sessionId = event.queryStringParameters.session_id;
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
-
-      if (!studentEmail) {
-        response.statusCode = 400;
-        response.body = JSON.stringify({
-          error: "session_id and email are required",
-        });
-        return;
-      }
-
       try {
-        // 1) Validate student exists
-        const userResult = await sqlConnection`
-          SELECT user_id
-          FROM "users"
-          WHERE user_email = ${studentEmail}
-          LIMIT 1;
-        `;
-
-        if (userResult.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Student not found." });
-          return;
-        }
-
-        const userId = userResult[0].user_id;
-
-        // 2) Validate the chat belongs to this student (ownership check)
-        const ownerCheck = await sqlConnection`
-          SELECT c.chat_id
-          FROM "chats" c
-          JOIN "student_interactions" si
-            ON c.student_interaction_id = si.student_interaction_id
-          JOIN "enrollments" e
-            ON si.enrollment_id = e.enrollment_id
-          WHERE c.chat_id = ${sessionId}
-            AND e.user_id = ${userId}
-          LIMIT 1;
-        `;
-
-        if (ownerCheck.length === 0) {
+        if (!(await checkSessionAccess(sessionId)).authorized) {
           response.statusCode = 403;
           response.body = JSON.stringify({
             error: "Forbidden: you do not have access to this chat.",
@@ -53,7 +14,7 @@ const routes = {
           return;
         }
 
-        // 3a) Fetch student's own submissions + status from chats table
+        // Fetch the authorized chat's submissions and status.
         const chatRow = await sqlConnection`
           SELECT dtp_submission, recommendation_submission, status
           FROM "chats"
@@ -88,7 +49,7 @@ const routes = {
           return;
         }
 
-        // 3b) Retry for race condition (debrief inserted async after conclude)
+        // Retry for race condition (debrief inserted async after conclude)
         const maxRetries = 6;
         const baseDelayMs = 300; // 0.3s, 0.6s, 1.2s, 2.4s, 4.8s, 9.6s (approx)
         let debriefRow = null;

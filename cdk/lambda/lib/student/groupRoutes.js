@@ -1,7 +1,6 @@
 const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
-  "GET /student/simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
-    const user_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.email);
+  "GET /student/simulation_group": async ({ sqlConnection, response, userEmailAttribute: user_email, logger }) => {
     if (user_email) {
       try {
         // Retrieve the user ID using the user_email
@@ -38,12 +37,12 @@ const routes = {
     }
   },
 
-  "GET /student/simulation_group_page": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "GET /student/simulation_group_page": async ({ event, sqlConnection, response, userEmailAttribute, checkEnrollmentAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId =
         event.queryStringParameters.simulation_group_id;
 
@@ -54,6 +53,11 @@ const routes = {
       }
 
       try {
+        if (!(await checkEnrollmentAccess(simulationGroupId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         // Retrieve the user ID using the user_email
         const userResult = await sqlConnection`
             SELECT user_id FROM "users" WHERE user_email = ${studentEmail};
@@ -146,7 +150,7 @@ const routes = {
     }
   },
 
-  "GET /student/group_patient_stats": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "GET /student/group_patient_stats": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkEnrollmentAccess }) => {
     // Batch endpoint: returns chat stats (attempt_count, best_coverage,
     // has_active_chat, last_chat_accessed) for ALL patients in a group
     // in a single SQL query. Replaces the N per-patient calls the
@@ -155,7 +159,7 @@ const routes = {
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
-      const studentEmail = userEmailAttribute || event.queryStringParameters.email;
+      const studentEmail = userEmailAttribute;
       const simulationGroupId = event.queryStringParameters.simulation_group_id;
 
       if (!studentEmail) {
@@ -165,6 +169,11 @@ const routes = {
       }
 
       try {
+        if (!(await checkEnrollmentAccess(simulationGroupId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         const userResult = await sqlConnection`
           SELECT user_id FROM "users" WHERE user_email = ${studentEmail} LIMIT 1;
         `;
@@ -188,6 +197,7 @@ const routes = {
             MAX(c.last_accessed) AS last_chat_accessed
           FROM "enrollments" e
           JOIN "student_interactions" si ON si.enrollment_id = e.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
           LEFT JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id
           LEFT JOIN "debriefs" d ON d.chat_id = c.chat_id
           WHERE e.user_id = ${userId}

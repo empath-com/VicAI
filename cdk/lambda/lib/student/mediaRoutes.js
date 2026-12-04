@@ -1,11 +1,16 @@
 const routes = {
-  "GET /student/persona_media": async ({ event, sqlConnection, response, logger }) => {
+  "GET /student/persona_media": async ({ event, sqlConnection, response, logger, checkStudentPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id
     ) {
       try {
         const { persona_id } = event.queryStringParameters;
+        if (!(await checkStudentPersonaAccess(persona_id)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
+        }
         const data = await sqlConnection`
           SELECT media_id, persona_id, media_type, url, title, description, created_at
           FROM "persona_media"

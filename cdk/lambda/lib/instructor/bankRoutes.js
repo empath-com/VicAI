@@ -4,23 +4,7 @@ const {
   validateRequiredTextFields,
   normalizeBankCreateFields,
 } = require("../shared/bankItemFields");
-
-async function canReadBank({ sqlConnection: sql, userEmailAttribute: email, userRoles, isSuperAdmin }, orgId) {
-  if (isSuperAdmin) return true;
-  const rows = userRoles.includes("admin")
-    ? await sql`SELECT 1 FROM "users" WHERE user_email = ${email} AND organization_id = ${orgId}`
-    : await sql`
-        SELECT 1
-        FROM "users" u
-        JOIN "enrollments" e ON e.user_id = u.user_id
-        JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
-        WHERE u.user_email = ${email}
-          AND e.enrollment_type = 'instructor'
-          AND g.organization_id = ${orgId}
-        LIMIT 1;
-      `;
-  return rows.length > 0;
-}
+const { forbidden } = require("./accessChecks");
 
 module.exports = {
   "GET /instructor/question_bank": async (ctx) => {
@@ -33,7 +17,7 @@ module.exports = {
         return;
       }
 
-      if (!(await canReadBank(ctx, organizationId))) {
+      if (!(await ctx.canReadInstructorBank(organizationId))) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden: organization access required" });
         return;
@@ -53,21 +37,21 @@ module.exports = {
     }
   },
 
-  "POST /instructor/question_bank": async ({ event, sqlConnection, response, logger }) => {
+  "POST /instructor/question_bank": async ({ event, sqlConnection, response, logger, userEmailAttribute, canCreateInstructorBankItem }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id &&
       event.body
     ) {
       try {
-        const authEmail = event.requestContext?.authorizer?.email;
+        const authEmail = userEmailAttribute;
         if (!authEmail) {
           response.statusCode = 401;
           response.body = JSON.stringify({ error: "Unable to determine user identity" });
           return;
         }
         const userLookup = await sqlConnection`
-              SELECT user_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
+              SELECT user_id, organization_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
             `;
         if (userLookup.length === 0) {
           response.statusCode = 400;
@@ -76,6 +60,7 @@ module.exports = {
         }
         const created_by = userLookup[0].user_id;
         const { organization_id } = event.queryStringParameters;
+        if (!canCreateInstructorBankItem(organization_id, userLookup[0].organization_id)) return forbidden(response);
         const body = JSON.parse(event.body);
         const { title, question_text, evaluation_criteria, clinical_intent, category, difficulty_level, is_mandatory, weight, max_score, tags } = body;
 
@@ -120,7 +105,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/question_bank": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/question_bank": async ({ event, sqlConnection, response, logger, instructorBankWriteScope }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.question_id &&
@@ -139,7 +124,7 @@ module.exports = {
         }
 
         const updated = await sqlConnection`
-              UPDATE "question_bank"
+              UPDATE "question_bank" AS bank
               SET
                 title = COALESCE(${title || null}, title),
                 question_text = COALESCE(${question_text || null}, question_text),
@@ -148,12 +133,12 @@ module.exports = {
                 is_mandatory = COALESCE(${is_mandatory !== undefined ? is_mandatory : null}, is_mandatory),
                 tags = COALESCE(${tags !== undefined ? tags : null}, tags)
               WHERE question_id = ${question_id}
+                AND ${instructorBankWriteScope()}
               RETURNING *;
             `;
 
         if (updated.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Question not found" });
+          forbidden(response);
         } else {
           response.body = JSON.stringify(updated[0]);
         }
@@ -168,7 +153,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/question_bank": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "DELETE /instructor/question_bank": async ({ event, sqlConnection, response, instructorBankWriteScope, logger }) => {
       if (
         event.queryStringParameters != null &&
         event.queryStringParameters.question_id
@@ -177,19 +162,14 @@ module.exports = {
           const { question_id } = event.queryStringParameters;
 
           const deleted = await sqlConnection`
-                DELETE FROM "question_bank"
+                DELETE FROM "question_bank" AS bank
                 WHERE question_id = ${question_id}
-                  AND created_by = (
-                    SELECT user_id
-                    FROM "users"
-                    WHERE user_email = ${userEmailAttribute}
-                  )
+                  AND ${instructorBankWriteScope(true)}
                 RETURNING question_id;
               `;
 
           if (deleted.length === 0) {
-            response.statusCode = 404;
-            response.body = JSON.stringify({ error: "Question not found or you do not have permission to delete it" });
+            forbidden(response, "Question not found or you do not have permission to delete it");
           } else {
             response.body = JSON.stringify({ message: "Question deleted successfully." });
           }
@@ -212,7 +192,7 @@ module.exports = {
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
-        if (!(await canReadBank(ctx, organization_id))) {
+        if (!(await ctx.canReadInstructorBank(organization_id))) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden: organization access required" });
           return;
@@ -236,21 +216,21 @@ module.exports = {
     }
   },
 
-  "POST /instructor/dtp_bank": async ({ event, sqlConnection, response, logger }) => {
+  "POST /instructor/dtp_bank": async ({ event, sqlConnection, response, logger, userEmailAttribute, canCreateInstructorBankItem }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id &&
       event.body
     ) {
       try {
-        const authEmail = event.requestContext?.authorizer?.email;
+        const authEmail = userEmailAttribute;
         if (!authEmail) {
           response.statusCode = 401;
           response.body = JSON.stringify({ error: "Unable to determine user identity" });
           return;
         }
         const userLookup = await sqlConnection`
-              SELECT user_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
+              SELECT user_id, organization_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
             `;
         if (userLookup.length === 0) {
           response.statusCode = 400;
@@ -259,6 +239,7 @@ module.exports = {
         }
         const created_by = userLookup[0].user_id;
         const { organization_id } = event.queryStringParameters;
+        if (!canCreateInstructorBankItem(organization_id, userLookup[0].organization_id)) return forbidden(response);
         const body = JSON.parse(event.body);
         const descriptor = BANK_DESCRIPTORS.dtp;
 
@@ -308,7 +289,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/dtp_bank": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/dtp_bank": async ({ event, sqlConnection, response, logger, instructorBankWriteScope }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.dtp_id &&
@@ -332,7 +313,7 @@ module.exports = {
         }
 
         const updated = await sqlConnection`
-              UPDATE "dtp_bank"
+              UPDATE "dtp_bank" AS bank
               SET
                 title = COALESCE(${title || null}, title),
                 expected_dtp_text = COALESCE(${expected_dtp_text || null}, expected_dtp_text),
@@ -341,12 +322,12 @@ module.exports = {
                 tags = COALESCE(${tags !== undefined ? tags : null}, tags),
                 is_required = COALESCE(${is_required !== undefined ? is_required : null}, is_required)
               WHERE dtp_id = ${dtp_id}
+                AND ${instructorBankWriteScope()}
               RETURNING *;
             `;
 
         if (updated.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "DTP item not found" });
+          forbidden(response);
         } else {
           response.statusCode = 200;
           response.body = JSON.stringify(updated[0]);
@@ -362,7 +343,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/dtp_bank": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "DELETE /instructor/dtp_bank": async ({ event, sqlConnection, response, instructorBankWriteScope, logger }) => {
       if (
         event.queryStringParameters != null &&
         event.queryStringParameters.dtp_id
@@ -371,19 +352,14 @@ module.exports = {
           const { dtp_id } = event.queryStringParameters;
 
           const deleted = await sqlConnection`
-                DELETE FROM "dtp_bank"
+                DELETE FROM "dtp_bank" AS bank
                 WHERE dtp_id = ${dtp_id}
-                  AND created_by = (
-                    SELECT user_id
-                    FROM "users"
-                    WHERE user_email = ${userEmailAttribute}
-                  )
+                  AND ${instructorBankWriteScope(true)}
                 RETURNING dtp_id;
               `;
 
           if (deleted.length === 0) {
-            response.statusCode = 404;
-            response.body = JSON.stringify({ error: "DTP item not found or you do not have permission to delete it." });
+            forbidden(response, "DTP item not found or you do not have permission to delete it.");
           } else {
             response.body = JSON.stringify({ message: "DTP item deleted successfully." });
           }
@@ -406,7 +382,7 @@ module.exports = {
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
-        if (!(await canReadBank(ctx, organization_id))) {
+        if (!(await ctx.canReadInstructorBank(organization_id))) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden: organization access required" });
           return;
@@ -430,21 +406,21 @@ module.exports = {
     }
   },
 
-  "POST /instructor/recommendations_bank": async ({ event, sqlConnection, response, logger }) => {
+  "POST /instructor/recommendations_bank": async ({ event, sqlConnection, response, logger, userEmailAttribute, canCreateInstructorBankItem }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id &&
       event.body
     ) {
       try {
-        const authEmail = event.requestContext?.authorizer?.email;
+        const authEmail = userEmailAttribute;
         if (!authEmail) {
           response.statusCode = 401;
           response.body = JSON.stringify({ error: "Unable to determine user identity" });
           return;
         }
         const userLookup = await sqlConnection`
-              SELECT user_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
+              SELECT user_id, organization_id FROM "users" WHERE user_email = ${authEmail} LIMIT 1;
             `;
         if (userLookup.length === 0) {
           response.statusCode = 400;
@@ -453,6 +429,7 @@ module.exports = {
         }
         const created_by = userLookup[0].user_id;
         const { organization_id } = event.queryStringParameters;
+        if (!canCreateInstructorBankItem(organization_id, userLookup[0].organization_id)) return forbidden(response);
         const body = JSON.parse(event.body);
         const descriptor = BANK_DESCRIPTORS.recommendation;
 
@@ -501,7 +478,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/recommendations_bank": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/recommendations_bank": async ({ event, sqlConnection, response, logger, instructorBankWriteScope }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.recommendation_id &&
@@ -525,7 +502,7 @@ module.exports = {
         }
 
         const updated = await sqlConnection`
-              UPDATE "recommendations_bank"
+              UPDATE "recommendations_bank" AS bank
               SET
                 title = COALESCE(${title || null}, title),
                 recommendation_text = COALESCE(${recommendation_text || null}, recommendation_text),
@@ -533,12 +510,12 @@ module.exports = {
                 rationale = COALESCE(${rationale !== undefined ? rationale : null}, rationale),
                 tags = COALESCE(${tags !== undefined ? tags : null}, tags)
               WHERE recommendation_id = ${recommendation_id}
+                AND ${instructorBankWriteScope()}
               RETURNING *;
             `;
 
         if (updated.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Recommendation item not found" });
+          forbidden(response);
         } else {
           response.statusCode = 200;
           response.body = JSON.stringify(updated[0]);
@@ -554,7 +531,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/recommendations_bank": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "DELETE /instructor/recommendations_bank": async ({ event, sqlConnection, response, instructorBankWriteScope, logger }) => {
           if (
             event.queryStringParameters != null &&
             event.queryStringParameters.recommendation_id
@@ -563,19 +540,14 @@ module.exports = {
               const { recommendation_id } = event.queryStringParameters;
 
               const deleted = await sqlConnection`
-                  DELETE FROM "recommendations_bank"
+                  DELETE FROM "recommendations_bank" AS bank
                   WHERE recommendation_id = ${recommendation_id}
-                    AND created_by = (
-                      SELECT user_id
-                      FROM "users"
-                      WHERE user_email = ${userEmailAttribute}
-                    )
+                    AND ${instructorBankWriteScope(true)}
                   RETURNING recommendation_id;
                 `;
 
               if (deleted.length === 0) {
-                response.statusCode = 404;
-                response.body = JSON.stringify({ error: "Recommendation item not found or you do not have permission to delete it." });
+                forbidden(response, "Recommendation item not found or you do not have permission to delete it.");
               } else {
                 response.body = JSON.stringify({ message: "Recommendation item deleted successfully." });
               }

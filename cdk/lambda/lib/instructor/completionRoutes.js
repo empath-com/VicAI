@@ -1,5 +1,7 @@
+const { allows, forbidden, enrolledStudentId } = require("./accessChecks");
+
 module.exports = {
-  "GET /instructor/get_completion_status": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/get_completion_status": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       (event.queryStringParameters.student_id || event.queryStringParameters.student_email) &&
@@ -10,21 +12,9 @@ module.exports = {
       const { simulation_group_id } = event.queryStringParameters;
 
       try {
-        let userId = studentId;
-
-        // If student_id not provided, fall back to email lookup for backwards compatibility
-        if (!userId && student_email) {
-          const userResult = await sqlConnection`
-                SELECT user_id FROM "users" WHERE user_email = ${student_email} LIMIT 1;
-              `;
-          userId = userResult[0]?.user_id;
-        }
-
-        if (!userId) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Student not found" });
-          return;
-        }
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
+        const userId = await enrolledStudentId(sqlConnection, simulation_group_id, studentId, student_email);
+        if (!userId) return forbidden(response);
 
         // Fetch all interactions with completion status for the specified simulation group
         const completionStatus = await sqlConnection`
@@ -33,6 +23,7 @@ module.exports = {
               JOIN "personas" p ON si.persona_id = p.persona_id
               JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
               WHERE e.user_id = ${userId} AND e.simulation_group_id = ${simulation_group_id}
+                AND p.simulation_group_id = e.simulation_group_id AND e.enrollment_type = 'student'
               ORDER BY p.persona_name;
             `;
 
@@ -51,7 +42,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/toggle_completion": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/toggle_completion": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.student_interaction_id
@@ -59,6 +50,15 @@ module.exports = {
       const { student_interaction_id } = event.queryStringParameters;
 
       try {
+        const [scope] = await sqlConnection`
+          SELECT e.simulation_group_id
+          FROM "student_interactions" si
+          JOIN "enrollments" e ON e.enrollment_id = si.enrollment_id
+          JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+          WHERE si.student_interaction_id = ${student_interaction_id};
+        `;
+        if (!scope) return forbidden(response);
+        if (!(await allows(response, checkInstructorGroupAccess(scope.simulation_group_id)))) return;
         // Get the current completion status
         const result = await sqlConnection`
               SELECT is_completed FROM "student_interactions" WHERE student_interaction_id = ${student_interaction_id};
@@ -98,7 +98,7 @@ module.exports = {
     }
   },
 
-  "PUT /instructor/toggle_llm_completion": async ({ event, sqlConnection, response, logger }) => {
+  "PUT /instructor/toggle_llm_completion": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id
@@ -106,6 +106,7 @@ module.exports = {
       const { persona_id } = event.queryStringParameters;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id)))) return;
         // Retrieve the current llm_completion status for the patient
         const result = await sqlConnection`
                     SELECT llm_completion FROM "personas" WHERE persona_id = ${persona_id};
@@ -142,7 +143,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/ingestion_status": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/ingestion_status": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id &&
@@ -152,6 +153,7 @@ module.exports = {
         event.queryStringParameters;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id, simulation_group_id)))) return;
         // Fetch ingestion status for every embeddable folder (documents, info,
         // answer_key). filepath format: {group}/{persona}/{folder}/{name}.{ext}
         const ingestionStatusData = await sqlConnection`
@@ -195,7 +197,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/completed_sessions": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/completed_sessions": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -203,6 +205,7 @@ module.exports = {
       const { simulation_group_id } = event.queryStringParameters;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         const completedSessions = await sqlConnection`
               SELECT c.chat_id, c.chat_name, c.last_accessed,
                      u.first_name, u.last_name,
@@ -213,6 +216,7 @@ module.exports = {
               JOIN "users" u ON e.user_id = u.user_id
               JOIN "personas" p ON si.persona_id = p.persona_id
               WHERE e.simulation_group_id = ${simulation_group_id}
+                AND p.simulation_group_id = e.simulation_group_id
                 AND si.is_completed = true
               ORDER BY c.last_accessed DESC
               LIMIT 50;

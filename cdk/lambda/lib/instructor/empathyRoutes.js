@@ -1,9 +1,9 @@
 const { EMPTY_SUMMARY, baseTool, buildAggregateSummary } = require("../shared/empathyCriteria");
+const { forbidden } = require("./accessChecks");
 
 module.exports = {
   "GET /instructor/empathy_summary": async ({
-    event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyGroupOwnership,
-    verifyGroupInCallerOrganization,
+    event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess, checkInstructorPersonaAccess,
   }) => {
     const { student_email: studentEmail, simulation_group_id: simulationGroupId, persona_id: personaId } =
       event.queryStringParameters || {};
@@ -14,15 +14,17 @@ module.exports = {
     }
 
     try {
-      const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
-      if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+      const access = personaId
+        ? await checkInstructorPersonaAccess(personaId, simulationGroupId)
+        : await checkInstructorGroupAccess(simulationGroupId);
+      if (!access.authorized) {
         logger.warn("Forbidden: instructor cannot access group", { simulationGroupId, userEmailAttribute });
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
         return;
       }
 
-      // Preview enrollments and users outside the group's organization are never summarised.
+      // Only a student enrollment in this group is eligible.
       const students = await sqlConnection`
         SELECT e.enrollment_id, sg.organization_id, sg.empathy_tool_override
         FROM "users" u
@@ -34,9 +36,7 @@ module.exports = {
         LIMIT 1;
       `;
       if (!students.length) {
-        response.statusCode = 404;
-        response.body = JSON.stringify({ error: "Student not found" });
-        return;
+        return forbidden(response);
       }
       const { enrollment_id, organization_id, empathy_tool_override } = students[0];
 
@@ -57,6 +57,7 @@ module.exports = {
         FROM "messages" m
         JOIN "chats" c ON m.chat_id = c.chat_id
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
+        JOIN "personas" p ON p.persona_id = si.persona_id AND p.simulation_group_id = ${simulationGroupId}
         WHERE si.enrollment_id = ${enrollment_id}
           AND (${personaId || null}::uuid IS NULL OR si.persona_id = ${personaId || null})
           AND m.sender_type = 'student'

@@ -1,5 +1,5 @@
 const routes = {
-  "POST /student/debrief_feedback": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "POST /student/debrief_feedback": async ({ event, sqlConnection, response, userEmailAttribute, isSuperAdmin, logger, checkSessionContextAccess }) => {
     if (!event.body) {
       response.statusCode = 400;
       response.body = JSON.stringify({ error: "Request body is required" });
@@ -24,18 +24,25 @@ const routes = {
         return;
       }
 
+      const access = await checkSessionContextAccess(chat_id, simulation_group_id, persona_id);
+      if (!access.authorized) {
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden" });
+        return;
+      }
+
       // Look up user_id from authenticated email
       const feedbackUserResult = await sqlConnection`
         SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute};
       `;
 
-      if (feedbackUserResult.length === 0) {
+      if (feedbackUserResult.length === 0 && !isSuperAdmin) {
         response.statusCode = 404;
         response.body = JSON.stringify({ error: "User not found" });
         return;
       }
 
-      const feedbackUserId = feedbackUserResult[0].user_id;
+      const feedbackUserId = feedbackUserResult[0]?.user_id ?? null;
 
       // Insert into debrief_feedback table
       const feedbackResult = await sqlConnection`
@@ -43,8 +50,8 @@ const routes = {
           feedback_id, simulation_group_id, persona_id, chat_id, user_id, is_helpful, comment, submitted_at
         ) VALUES (
           uuid_generate_v4(),
-          ${simulation_group_id},
-          ${persona_id},
+          ${access.groupId},
+          ${access.personaId},
           ${chat_id},
           ${feedbackUserId},
           ${is_helpful},
@@ -63,7 +70,7 @@ const routes = {
     }
   },
 
-  "POST /student/issue_report": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "POST /student/issue_report": async ({ event, sqlConnection, response, userEmailAttribute, isSuperAdmin, logger, checkSessionContextAccess }) => {
     if (!event.body) {
       response.statusCode = 400;
       response.body = JSON.stringify({ error: "Request body is required" });
@@ -88,18 +95,25 @@ const routes = {
         return;
       }
 
+      const access = await checkSessionContextAccess(chat_id, simulation_group_id, persona_id);
+      if (!access.authorized) {
+        response.statusCode = 403;
+        response.body = JSON.stringify({ error: "Forbidden" });
+        return;
+      }
+
       // Look up user_id from authenticated email
       const reportUserResult = await sqlConnection`
         SELECT user_id FROM "users" WHERE user_email = ${userEmailAttribute};
       `;
 
-      if (reportUserResult.length === 0) {
+      if (reportUserResult.length === 0 && !isSuperAdmin) {
         response.statusCode = 404;
         response.body = JSON.stringify({ error: "User not found" });
         return;
       }
 
-      const reportUserId = reportUserResult[0].user_id;
+      const reportUserId = reportUserResult[0]?.user_id ?? null;
 
       // Insert into issue_reports table
       const reportResult = await sqlConnection`
@@ -107,8 +121,8 @@ const routes = {
           report_id, simulation_group_id, persona_id, chat_id, user_id, issue_categories, details, submitted_at
         ) VALUES (
           uuid_generate_v4(),
-          ${simulation_group_id},
-          ${persona_id},
+          ${access.groupId},
+          ${access.personaId},
           ${chat_id},
           ${reportUserId},
           ${issue_categories},

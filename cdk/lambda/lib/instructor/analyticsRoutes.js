@@ -1,5 +1,7 @@
+const { allows, forbidden, enrolledStudentId } = require("./accessChecks");
+
 module.exports = {
-  "GET /instructor/analytics": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/analytics": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -25,6 +27,7 @@ module.exports = {
       if (startDateStr && endDateStr) dateFilterInteractionsStr = sqlConnection`AND sp.last_accessed >= ${startDateStr}::timestamp AND sp.last_accessed <= ${endDateStr}::timestamp`;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulationGroupId)))) return;
         // Query to get all patients and their message counts, separated by student and AI messages
         const messageCreations = await sqlConnection`
                     SELECT p.persona_id, p.persona_name, p.persona_number, 
@@ -41,6 +44,7 @@ module.exports = {
                         JOIN "enrollments" e ON sp.enrollment_id = e.enrollment_id
                         JOIN "users" u ON e.user_id = u.user_id
                         WHERE 'student' = ANY(u.roles)
+                        AND e.simulation_group_id = ${simulationGroupId}
                         AND e.enrollment_type != 'preview'
                         ${dateFilterMessagesStr}
                         GROUP BY sp.persona_id
@@ -59,6 +63,7 @@ module.exports = {
                         JOIN "enrollments" e ON uel.enrollment_id = e.enrollment_id
                         JOIN "users" u ON e.user_id = u.user_id
                         WHERE uel.engagement_type = 'patient access'
+                        AND e.simulation_group_id = ${simulationGroupId}
                         AND 'student' = ANY(u.roles)
                         AND e.enrollment_type != 'preview'
                         ${dateFilterLogsStr}
@@ -82,6 +87,7 @@ module.exports = {
                         JOIN "enrollments" e ON sp.enrollment_id = e.enrollment_id
                         JOIN "users" u ON e.user_id = u.user_id
                         WHERE 'student' = ANY(u.roles)
+                        AND e.simulation_group_id = ${simulationGroupId}
                         AND e.enrollment_type != 'preview'
                         ${dateFilterInteractionsStr}
                         GROUP BY sp.persona_id
@@ -104,6 +110,7 @@ module.exports = {
                         JOIN "enrollments" e ON sp.enrollment_id = e.enrollment_id
                         JOIN "users" u ON e.user_id = u.user_id
                         WHERE 'student' = ANY(u.roles)
+                        AND e.simulation_group_id = ${simulationGroupId}
                         AND e.enrollment_type != 'preview'
                         ${dateFilterInteractionsStr}
                         GROUP BY sp.persona_id
@@ -157,7 +164,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/question_interactions": async ({ event, sqlConnection, response }) => {
+  "GET /instructor/question_interactions": async ({ event, sqlConnection, response, checkInstructorGroupAccess, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -167,33 +174,21 @@ module.exports = {
       const student_email = event.queryStringParameters.student_email || null;
 
       try {
-        let data;
-        if (persona_id && student_email) {
-          data = await sqlConnection`
-                SELECT qi.*
-                FROM "question_interactions" qi
-                JOIN "users" u ON qi.student_id = u.user_id
-                WHERE qi.simulation_group_id = ${simulation_group_id}
-                  AND qi.persona_id = ${persona_id}
-                  AND u.user_email = ${student_email}
-                ORDER BY qi.created_at DESC;
-              `;
-        } else if (persona_id) {
-          data = await sqlConnection`
+        if (!(await allows(response, persona_id
+          ? checkInstructorPersonaAccess(persona_id, simulation_group_id)
+          : checkInstructorGroupAccess(simulation_group_id)))) return;
+        const studentId = student_email
+          ? await enrolledStudentId(sqlConnection, simulation_group_id, null, student_email)
+          : null;
+        if (student_email && !studentId) return forbidden(response);
+        const data = await sqlConnection`
                 SELECT qi.*
                 FROM "question_interactions" qi
                 WHERE qi.simulation_group_id = ${simulation_group_id}
-                  AND qi.persona_id = ${persona_id}
+                  AND (${persona_id}::uuid IS NULL OR qi.persona_id = ${persona_id})
+                  AND (${studentId}::uuid IS NULL OR qi.student_id = ${studentId})
                 ORDER BY qi.created_at DESC;
               `;
-        } else {
-          data = await sqlConnection`
-                SELECT qi.*
-                FROM "question_interactions" qi
-                WHERE qi.simulation_group_id = ${simulation_group_id}
-                ORDER BY qi.created_at DESC;
-              `;
-        }
         response.statusCode = 200;
         response.body = JSON.stringify(data);
       } catch (err) {
@@ -209,7 +204,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/key_question_coverage": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/key_question_coverage": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -219,6 +214,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -320,7 +316,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/patient_key_question_analytics": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/patient_key_question_analytics": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -332,6 +328,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id, simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -340,7 +337,8 @@ module.exports = {
                   COALESCE(qb.title, qb.question_text) AS question_title,
                   COUNT(DISTINCT d.student_id) AS students_answered
                 FROM "simulation_group_questions" sgq
-                JOIN "question_bank" qb ON sgq.question_id = qb.question_id
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id
+                JOIN "question_bank" qb ON sgq.question_id = qb.question_id AND qb.organization_id = sg.organization_id
                 LEFT JOIN "debriefs" d
                   ON d.simulation_group_id = ${simulation_group_id}
                   AND d.persona_id = ${persona_id}
@@ -367,7 +365,8 @@ module.exports = {
                   COALESCE(qb.title, qb.question_text) AS question_title,
                   COUNT(DISTINCT d.student_id) AS students_answered
                 FROM "simulation_group_questions" sgq
-                JOIN "question_bank" qb ON sgq.question_id = qb.question_id
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id
+                JOIN "question_bank" qb ON sgq.question_id = qb.question_id AND qb.organization_id = sg.organization_id
                 LEFT JOIN "debriefs" d
                   ON d.simulation_group_id = ${simulation_group_id}
                   AND d.persona_id = ${persona_id}
@@ -393,7 +392,8 @@ module.exports = {
                   COALESCE(qb.title, qb.question_text) AS question_title,
                   COUNT(DISTINCT d.student_id) AS students_answered
                 FROM "simulation_group_questions" sgq
-                JOIN "question_bank" qb ON sgq.question_id = qb.question_id
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id
+                JOIN "question_bank" qb ON sgq.question_id = qb.question_id AND qb.organization_id = sg.organization_id
                 LEFT JOIN "debriefs" d
                   ON d.simulation_group_id = ${simulation_group_id}
                   AND d.persona_id = ${persona_id}
@@ -419,7 +419,8 @@ module.exports = {
                   COALESCE(qb.title, qb.question_text) AS question_title,
                   COUNT(DISTINCT d.student_id) AS students_answered
                 FROM "simulation_group_questions" sgq
-                JOIN "question_bank" qb ON sgq.question_id = qb.question_id
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id
+                JOIN "question_bank" qb ON sgq.question_id = qb.question_id AND qb.organization_id = sg.organization_id
                 LEFT JOIN "debriefs" d
                   ON d.simulation_group_id = ${simulation_group_id}
                   AND d.persona_id = ${persona_id}
@@ -453,7 +454,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/student_progress": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/student_progress": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -464,6 +465,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id, simulation_group_id)))) return;
         let progressData;
         if (startDateStr && endDateStr) {
           progressData = await sqlConnection`
@@ -585,7 +587,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/dtp_coverage": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/dtp_coverage": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -595,6 +597,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -720,7 +723,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/recommendation_coverage": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/recommendation_coverage": async ({ event, sqlConnection, response, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -730,6 +733,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorGroupAccess(simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -855,7 +859,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/patient_dtp_analytics": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/patient_dtp_analytics": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -867,6 +871,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id, simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -890,6 +895,7 @@ module.exports = {
                 JOIN "simulation_group_dtps" sgd ON sgd.dtp_id = db.dtp_id
                   AND sgd.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgd.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgd.simulation_group_id AND sg.organization_id = db.organization_id
                 LEFT JOIN matched_dtps md ON md.dtp_id::uuid = db.dtp_id
                 GROUP BY db.dtp_id, db.title
                 ORDER BY students_matched DESC;
@@ -915,6 +921,7 @@ module.exports = {
                 JOIN "simulation_group_dtps" sgd ON sgd.dtp_id = db.dtp_id
                   AND sgd.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgd.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgd.simulation_group_id AND sg.organization_id = db.organization_id
                 LEFT JOIN matched_dtps md ON md.dtp_id::uuid = db.dtp_id
                 GROUP BY db.dtp_id, db.title
                 ORDER BY students_matched DESC;
@@ -940,6 +947,7 @@ module.exports = {
                 JOIN "simulation_group_dtps" sgd ON sgd.dtp_id = db.dtp_id
                   AND sgd.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgd.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgd.simulation_group_id AND sg.organization_id = db.organization_id
                 LEFT JOIN matched_dtps md ON md.dtp_id::uuid = db.dtp_id
                 GROUP BY db.dtp_id, db.title
                 ORDER BY students_matched DESC;
@@ -964,6 +972,7 @@ module.exports = {
                 JOIN "simulation_group_dtps" sgd ON sgd.dtp_id = db.dtp_id
                   AND sgd.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgd.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgd.simulation_group_id AND sg.organization_id = db.organization_id
                 LEFT JOIN matched_dtps md ON md.dtp_id::uuid = db.dtp_id
                 GROUP BY db.dtp_id, db.title
                 ORDER BY students_matched DESC;
@@ -984,7 +993,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/patient_recommendation_analytics": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/patient_recommendation_analytics": async ({ event, sqlConnection, response, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -996,6 +1005,7 @@ module.exports = {
       const endDateStr = event.queryStringParameters.end_date || null;
 
       try {
+        if (!(await allows(response, checkInstructorPersonaAccess(persona_id, simulation_group_id)))) return;
         let data;
         if (startDateStr && endDateStr) {
           data = await sqlConnection`
@@ -1019,6 +1029,7 @@ module.exports = {
                 JOIN "simulation_group_recommendations" sgr ON sgr.recommendation_id = rb.recommendation_id
                   AND sgr.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgr.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgr.simulation_group_id AND sg.organization_id = rb.organization_id
                 LEFT JOIN matched_recommendations mr ON mr.recommendation_id::uuid = rb.recommendation_id
                 GROUP BY rb.recommendation_id, rb.title
                 ORDER BY students_matched DESC;
@@ -1044,6 +1055,7 @@ module.exports = {
                 JOIN "simulation_group_recommendations" sgr ON sgr.recommendation_id = rb.recommendation_id
                   AND sgr.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgr.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgr.simulation_group_id AND sg.organization_id = rb.organization_id
                 LEFT JOIN matched_recommendations mr ON mr.recommendation_id::uuid = rb.recommendation_id
                 GROUP BY rb.recommendation_id, rb.title
                 ORDER BY students_matched DESC;
@@ -1069,6 +1081,7 @@ module.exports = {
                 JOIN "simulation_group_recommendations" sgr ON sgr.recommendation_id = rb.recommendation_id
                   AND sgr.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgr.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgr.simulation_group_id AND sg.organization_id = rb.organization_id
                 LEFT JOIN matched_recommendations mr ON mr.recommendation_id::uuid = rb.recommendation_id
                 GROUP BY rb.recommendation_id, rb.title
                 ORDER BY students_matched DESC;
@@ -1093,6 +1106,7 @@ module.exports = {
                 JOIN "simulation_group_recommendations" sgr ON sgr.recommendation_id = rb.recommendation_id
                   AND sgr.simulation_group_id = ${simulation_group_id}
                   AND COALESCE(sgr.persona_id, ${persona_id}) = ${persona_id}
+                JOIN "simulation_groups" sg ON sg.simulation_group_id = sgr.simulation_group_id AND sg.organization_id = rb.organization_id
                 LEFT JOIN matched_recommendations mr ON mr.recommendation_id::uuid = rb.recommendation_id
                 GROUP BY rb.recommendation_id, rb.title
                 ORDER BY students_matched DESC;
