@@ -6,6 +6,7 @@
 import { signIn, signUp, signOut, fetchAuthSession, confirmSignUp, confirmSignIn, resetPassword, confirmResetPassword, resendSignUpCode } from 'aws-amplify/auth';
 import { appConfig } from '@/config/aws-config';
 import { signInWithMigrationFallback } from '@/lib/sign-in-fallback';
+import { isSuperAdminFromClaims } from '@/lib/adminAccess';
 
 export interface AuthTokens {
   idToken: string;
@@ -18,6 +19,8 @@ export interface AuthUser {
   username: string;
   email: string;
   groups: string[];
+  /** From the ID token `cognito:groups` claim; for display gating only. */
+  isSuperAdmin?: boolean;
 }
 
 export interface SignUpParams {
@@ -168,7 +171,7 @@ class AuthService {
   }
 
   // Fetch user profile from GET /student/me using the ID token
-  private async fetchUserProfile(idToken: string): Promise<AuthUser | null> {
+  private async fetchUserProfile(idToken: string, isSuperAdmin = false): Promise<AuthUser | null> {
     const endpoint = appConfig.api.endpoint.replace(/\/+$/, '');
     const url = `${endpoint}/student/me`;
 
@@ -195,7 +198,9 @@ class AuthService {
       userId: profile.user_id,
       username: profile.user_email,
       email: profile.user_email,
-      groups: profile.roles || [],
+      // Super admins (Cognito group) get the admin screens even without the database admin role.
+      groups: isSuperAdmin ? [...new Set([...(profile.roles || []), 'admin'])] : profile.roles || [],
+      isSuperAdmin,
     };
   }
 
@@ -217,7 +222,7 @@ class AuthService {
       const tokenString = idToken.toString();
 
       try {
-        const user = await this.fetchUserProfile(tokenString);
+        const user = await this.fetchUserProfile(tokenString, isSuperAdminFromClaims(idToken.payload));
         if (user) {
           this.cachedUser = user;
         }
@@ -277,7 +282,8 @@ class AuthService {
       user = {
         username: (payload.email as string) || (payload.sub as string) || '',
         email: (payload.email as string) || '',
-        groups: [], // roles will be populated when /student/me becomes available
+        groups: isSuperAdminFromClaims(payload) ? ['admin'] : [], // roles will be populated when /student/me becomes available
+        isSuperAdmin: isSuperAdminFromClaims(payload),
       };
       console.warn('Using fallback user from JWT — /student/me was unavailable');
     }

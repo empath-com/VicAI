@@ -15,6 +15,8 @@ import { useAuth } from '@/App';
 import * as adminApi from '@/services/adminApiService';
 import { DashboardSkeleton } from '@/components/skeletons';
 import { useNotification } from '@/components/notifications';
+import OrganizationMembersDialog from '@/components/OrganizationMembersDialog';
+import { ORGANIZATION_MEMBERSHIP_REQUIRED_MESSAGE } from '@/lib/adminAccess';
 
 /**
  * AdminOrganizationPage Component
@@ -25,7 +27,9 @@ const EMPTY_GROUPS: InstructorSimulationGroup[] = [];
 
 function AdminOrganizationPage() {
   const navigate = useNavigate();
-  const { signOut } = useAuth();
+  const { signOut, user: authUser } = useAuth();
+  const isSuperAdmin = authUser?.isSuperAdmin === true;
+  const [isMembersOpen, setIsMembersOpen] = useState(false);
   const { organizationId } = useParams<{ organizationId: string }>();
   const { showNotification } = useNotification();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
@@ -195,7 +199,7 @@ function AdminOrganizationPage() {
       />
       <main className="flex-1 overflow-y-auto px-8 py-6">
         {/* Back to All Organizations button */}
-        <div className="mb-6">
+        <div className="mb-6 flex items-center justify-between">
           <button
             onClick={handleBackToAllOrganizations}
             className="font-normal text-sm flex items-center gap-1 bg-transparent border-0 cursor-pointer p-0 transition-colors"
@@ -206,9 +210,18 @@ function AdminOrganizationPage() {
             <ArrowLeft className="w-4 h-4" />
             Back to All Organizations
           </button>
+          {isSuperAdmin && organizationId && (
+            <Button variant="outline" onClick={() => setIsMembersOpen(true)} style={{ borderColor: UI_COLORS.border.default, color: UI_COLORS.text.heading }}>
+              Members
+            </Button>
+          )}
         </div>
 
-        {groupsError && <p role="alert" className="mb-4" style={{ color: UI_COLORS.text.error }}>{groupsError}</p>}
+        {groupsError && (
+          <p role="alert" className="mb-4" style={{ color: UI_COLORS.text.error }}>
+            {groupsError.includes('organization membership required') ? ORGANIZATION_MEMBERSHIP_REQUIRED_MESSAGE : groupsError}
+          </p>
+        )}
         <SimulationGroupsSection
           groups={groups.map(g => ({ ...g, name: g.group_name }))}
           onJoinGroup={handleCreateGroup}
@@ -234,6 +247,14 @@ function AdminOrganizationPage() {
         role="admin"
         onCreate={handleCreateGroupSubmit}
       />
+      {isSuperAdmin && organizationId && (
+        <OrganizationMembersDialog
+          open={isMembersOpen}
+          onOpenChange={setIsMembersOpen}
+          organizationId={organizationId}
+          organizationName={organization?.name}
+        />
+      )}
 
       {/* Delete Simulation Group Confirmation Dialog */}
       <Dialog open={deleteGroupConfirm.open} onOpenChange={(open) => setDeleteGroupConfirm(prev => ({ ...prev, open }))}>

@@ -11,6 +11,8 @@ import { getSimulationGroupColor, UI_COLORS } from '@/lib/colors';
 import * as adminApi from '@/services/adminApiService';
 import { OrganizationCardSkeleton } from '@/components/skeletons';
 import { useNotification } from '@/components/notifications';
+import { useAuth } from '@/App';
+import { isOrganizationMembershipRequiredError, ORGANIZATION_MEMBERSHIP_REQUIRED_MESSAGE } from '@/lib/adminAccess';
 
 /**
  * AdminHomePage Component
@@ -21,6 +23,8 @@ import { useNotification } from '@/components/notifications';
 function AdminHomePage() {
   const navigate = useNavigate();
   const { showNotification } = useNotification();
+  const isSuperAdmin = useAuth().user?.isSuperAdmin === true;
+  const [membershipRequired, setMembershipRequired] = useState(false);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [organizations, setOrganizations] = useState<adminApi.AdminOrganization[]>([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +49,10 @@ function AdminHomePage() {
     adminApi.getOrganizations()
       .then(setOrganizations)
       .catch((err) => {
+        if (isOrganizationMembershipRequiredError(err)) {
+          setMembershipRequired(true);
+          return;
+        }
         console.error('Failed to load organizations, using mock data:', err);
         setOrganizations(mockOrganizations);
       })
@@ -139,12 +147,14 @@ function AdminHomePage() {
         {/* Header section */}
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-2xl font-semibold text-gray-900">Organizations</h2>
-          <Button
-            onClick={handleCreateNewOrganization}
-            className="bg-gray-900 hover:bg-gray-800 text-white px-6"
-          >
-            Create New Organization
-          </Button>
+          {isSuperAdmin && (
+            <Button
+              onClick={handleCreateNewOrganization}
+              className="bg-gray-900 hover:bg-gray-800 text-white px-6"
+            >
+              Create organization
+            </Button>
+          )}
         </div>
 
         {/* Organizations grid */}
@@ -154,9 +164,15 @@ function AdminHomePage() {
               <OrganizationCardSkeleton key={i} />
             ))}
           </div>
+        ) : membershipRequired ? (
+          <div className="flex items-center justify-center py-12">
+            <p role="alert" style={{ color: UI_COLORS.text.muted }}>{ORGANIZATION_MEMBERSHIP_REQUIRED_MESSAGE}</p>
+          </div>
         ) : organizations.length === 0 ? (
           <div className="flex items-center justify-center py-12">
-            <p style={{ color: UI_COLORS.text.muted }}>No organizations yet. Create one to get started.</p>
+            <p style={{ color: UI_COLORS.text.muted }}>
+              {isSuperAdmin ? 'No organizations yet. Create one to get started.' : 'No organizations yet.'}
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -169,7 +185,7 @@ function AdminHomePage() {
                 icon="building"
                 iconColor={org.icon_color || getSimulationGroupColor(index)}
                 onUseOrganization={() => handleUseOrganization(org.organization_id)}
-                onDelete={() => setDeleteConfirm({ open: true, orgId: org.organization_id, orgName: org.name })}
+                onDelete={isSuperAdmin ? () => setDeleteConfirm({ open: true, orgId: org.organization_id, orgName: org.name }) : undefined}
               />
             ))}
           </div>

@@ -427,6 +427,19 @@ export async function updateOrganization(
 }
 
 /**
+ * Assign an instructor/admin to an organization, or clear it with null (super admin only).
+ */
+export async function assignUserOrganization(
+  userEmail: string,
+  organizationId: string | null
+): Promise<{ user_email: string; organization_id: string | null }> {
+  return apiClient.request<{ user_email: string; organization_id: string | null }>(
+    'admin/user_organization',
+    { method: 'PUT', body: { user_email: userEmail, organization_id: organizationId } }
+  );
+}
+
+/**
  * Delete an organization and all related records (cascading).
  */
 export async function deleteOrganization(organizationId: string): Promise<{ message: string }> {
