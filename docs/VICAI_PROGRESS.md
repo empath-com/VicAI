@@ -12,7 +12,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | 3 | Role Lambdas on a shared request pipeline | Complete offline and deployed to VicAI staging (2026-12-03, `be3dcd7a`): routes moved 1:1 behind a shared pipeline, EC routes added and exposed; role smoke tests still to do. Analytics generation and model selection wait for Phases 4/4A |
 | 4 | Split Python generation helpers and prompts | Complete offline: `chat.py` split, shared Python package, empathy evaluation endpoint and conversation analytics; deployed to VicAI staging 2026-12-03, smoke tests still to do. Model catalogue and per-group selection wait for Phase 4A |
 | 4A | Model catalogue, selection persistence and routing | Complete offline: catalogue, resolver, CDK slots/IAM, selection fields, chat pinning and per-request routing; deployed to VicAI staging 2026-12-03 and model access checked. Qualification of disabled models still to do |
-| 5 | Two voice modules, shared contract and transport decision | Pending; retain existing Sonic path |
+| 5 | Two voice modules, shared contract and transport decision | In progress: 5a (socket foundation) built and reviewed offline; existing Sonic path retained |
 | 6 | Port EC features to the TS frontend | Pending |
 | 7 | Docs, ADRs, CI guards and test union | Pending |
 | 8 | Rehearsal, cutover and decommission | Pending; keep `legacy/ec/` |
@@ -99,6 +99,16 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - [x] Live check, 2026-12-03 (read-only plus one 5-token Converse call per text model, with the owner's staging credentials): `MODEL_PARAMETERS` on the `live` alias maps four slots; each parameter holds the catalogue ID. Sonnet (`us.` in us-east-1), Haiku 5.5 and Nova Lite (`ca.` in ca-central-1) answered. Nova 2 Sonic exists only in us-east-1, where the voice agent already calls it; Phase 5 must route `voice_llm` to us-east-1, because the region-by-prefix rule would pick the Lambda region for an unprefixed ID. The Lambda role's own grants were not exercised.
 - Disabled-model IDs against Bedrock: `meta.llama3-70b-instruct-v1:0` is listed in both regions; `us.amazon.nova-2-lite-v1:0` is a us-east-1 inference profile; Bedrock lists Nova 2.5 Sonic as `amazon.nova-2-5-sonic` (us-east-1 only), not the catalogue's `amazon.nova-2-5-sonic-v1:0`. Correct that ID before qualifying it.
 - [ ] Qualify (baseline CARE/PRISM/NURSE scoring and debriefs) before enabling any disabled model. Llama also needs its prompt framing wired into generation first.
+
+## Phase 5 checklist
+
+Started 2026-12-04. Built in slices; the current AgentCore + Nova 2 Sonic voice path keeps working throughout.
+
+- [x] 5a: socket-server foundation, offline. Voice context comes from a secret-gated `mode=voice_context` on the text-generation Lambda (chat's pinned model, voice toggles, persona voice checked against the catalogue, exact allowed Sonic IDs, Sonic region us-east-1); client-sent prompts, voices and model IDs are ignored. Unified events with `*-nova-sonic` aliases, `refresh-token`, `voice-session-ended` once per run, 60 s reconnect grace keyed by user and chat (re-authorized on reattach), idle reaper, mode factory (`voice_tts` refused until 5b). Text-generation logs no longer contain headers, tokens or student message text. Contract in [VOICE_CONTRACT.md](VOICE_CONTRACT.md). Reviews: GPT-6.2 Sol (twice) and Gemini 4 Carbon; 25 findings fixed. Tests: socket-server 53, pytest 444 passed, jest 1109 + 1593; socket image builds. Not deployed; the browser client is unchanged and uses the legacy aliases.
+- [ ] 5a follow-ups for 5c: client reattach after reconnect, `refresh-token` before the 1 h token expiry, and handling of the new conflict error.
+- [ ] 5b: `voice_tts` runtime ported from EC (Transcribe, selected base model, Polly) behind `voice_session_store.py`, with matching, guardrail, REST empathy and task-role credentials.
+- [ ] 5c: frontend voice client: negotiated input/output format, transcript and interruption events, `useVoiceTranscript`.
+- [ ] 5d: direct ECS-hosted Sonic and Nova 2.5 Sonic qualification; bake-off against owner-agreed latency and quality budgets; transport (TURN/WebRTC) and AgentCore hosting decisions.
 
 ## Organization scoping and super admins
 

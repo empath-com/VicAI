@@ -3,94 +3,36 @@ const express = require("express");
 const { createServer } = require("http");
 const { Server } = require("socket.io");
 const { spawn } = require("child_process");
-const WebSocket = require("ws");
 const { verifyToken, getStsCredentials } = require("./auth");
 const { verifySessionOwnership } = require("./session-auth");
 const logger = require("./logger");
-const { SignatureV4 } = require("@smithy/signature-v4");
-const { HttpRequest } = require("@smithy/protocol-http");
-const { defaultProvider } = require("@aws-sdk/credential-provider-node");
 const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
+const { fetchVoiceContext } = require("./voice/context");
+const { createVoiceAdapter } = require("./voice/factory");
+const { attachVoiceHandlers, createVoiceRegistry } = require("./voice/session");
+const { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_DISCONNECT_GRACE_MS, DEFAULT_START_TIMEOUT_MS } = require("./voice/contract");
 
-// ─── Voice Agent Adapter ──────────────────────────────────────────────────────
-// When VOICE_AGENT_ARN is set, audio is streamed to the AgentCore
-// voice agent via SigV4-authenticated WebSocket instead of using the local
-// nova_sonic.py child process.
-const VOICE_AGENT_ARN = process.env.VOICE_AGENT_ENDPOINT || "";
-const AGENTCORE_REGION = process.env.AWS_REGION || "ca-central-1";
+const PORT = process.env.PORT || 80;
 
-// SHA-256 helper for SigV4
-class Sha256 {
-  constructor(secret) {
-    this._hmac = secret
-      ? crypto.createHmac("sha256", secret)
-      : crypto.createHash("sha256");
-  }
-  update(data) {
-    this._hmac.update(typeof data === "string" ? data : Buffer.from(data));
-  }
-  async digest() {
-    return new Uint8Array(this._hmac.digest());
-  }
-}
+const positiveMs = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 
-/**
- * Open a SigV4-authenticated WebSocket connection to AgentCore's /ws endpoint.
- * @param {object} initConfig — init message payload (session_id, patient_name, etc.)
- * @returns {Promise<WebSocket>}
- */
-async function connectToVoiceAgent(initConfig) {
-  const sessionId = initConfig.session_id || `session-${Date.now()}-${crypto.randomUUID()}`;
+// When VOICE_AGENT_ENDPOINT is set, voice runs on the AgentCore agent over a
+// SigV4 WebSocket; otherwise it falls back to the local nova_sonic.py child.
+// See docs/VOICE_CONTRACT.md for the socket contract and trusted context.
+const voiceConfig = {
+  voiceAgentArn: process.env.VOICE_AGENT_ENDPOINT || "",
+  agentCoreRegion: process.env.AWS_REGION || "ca-central-1",
+  textGenerationEndpoint: process.env.TEXT_GENERATION_ENDPOINT || "",
+  pythonCmd: process.env.PYTHON_CMD || "python3",
+  startTimeoutMs: positiveMs(process.env.VOICE_START_TIMEOUT_MS, DEFAULT_START_TIMEOUT_MS),
+  baseEnv: process.env,
+};
 
-  // Build the AgentCore WebSocket URL
-  const host = `bedrock-agentcore.${AGENTCORE_REGION}.amazonaws.com`;
-  const wsPath = `/runtimes/${VOICE_AGENT_ARN}/ws`;
-  const queryParams = `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id=${encodeURIComponent(sessionId)}`;
-
-  // Create an HTTP request to sign
-  const request = new HttpRequest({
-    method: "GET",
-    protocol: "wss:",
-    hostname: host,
-    path: wsPath,
-    query: Object.fromEntries(new URLSearchParams(queryParams)),
-    headers: {
-      host: host,
-    },
-  });
-
-  // Sign the request with SigV4
-  const signer = new SignatureV4({
-    credentials: defaultProvider(),
-    region: AGENTCORE_REGION,
-    service: "bedrock-agentcore",
-    sha256: Sha256,
-  });
-
-  const signed = await signer.sign(request);
-
-  // Build the final WebSocket URL with signed headers
-  const wsUrl = `wss://${host}${wsPath}?${queryParams}`;
-  console.log("🔌 Connecting to AgentCore WebSocket:", wsUrl);
-
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl, {
-      headers: signed.headers,
-    });
-
-    ws.on("open", () => {
-      console.log("✅ AgentCore WebSocket connected (session:", sessionId, ")");
-      // Send init message with session config
-      ws.send(JSON.stringify({ type: "init", ...initConfig }));
-      resolve(ws);
-    });
-
-    ws.on("error", (err) => {
-      console.error("❌ AgentCore WebSocket error:", err.message);
-      reject(err);
-    });
-  });
-}
+const voiceRegistry = createVoiceRegistry({
+  idleTimeoutMs: positiveMs(process.env.VOICE_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS),
+  graceMs: positiveMs(process.env.VOICE_DISCONNECT_GRACE_MS, DEFAULT_DISCONNECT_GRACE_MS),
+});
+voiceRegistry.startSweeper();
 
 const app = express();
 const server = createServer(app);
@@ -137,6 +79,7 @@ app.get("/health", (req, res) => {
 const textStreamSockets = new Map(); // sessionId -> socket
 
 // Load the shared callback secret once at startup so header checks are free.
+// It also authenticates this server to the Lambda's voice_context mode.
 let streamCallbackToken = null;
 const _smClient = new SecretsManagerClient({ region: process.env.AWS_REGION || "ca-central-1" });
 (async () => {
@@ -240,6 +183,7 @@ io.use(async (socket, next) => {
     const decoded = await verifyToken(token);
     socket.userId = decoded.sub;
     socket.userEmail = decoded.email;
+    socket.token = token;
     console.log("🔐 User authenticated:", socket.userEmail);
     next();
   } catch (err) {
@@ -259,9 +203,6 @@ io.on("connection", (socket) => {
     process.env.RDS_PROXY_ENDPOINT ? "🔐 RDS PROXY LOADED" : "❌ NO RDS PROXY",
   );
 
-  let novaProcess = null;
-  let novaReady = false;
-
   // Small delay then log active client count
   setTimeout(() => {
     console.log(`🔌 ACTIVE CLIENTS: ${io.engine.clientsCount}`);
@@ -271,395 +212,33 @@ io.on("connection", (socket) => {
     console.error("🔌 SOCKET ERROR:", err);
   });
 
-  // ─── Start Nova Sonic (Socket.IO audio transport) ───────────────────────
-  // When VOICE_AGENT_ARN is set, audio is streamed to the AgentCore
-  // voice agent via WebSocket. Otherwise, falls back to the local
-  // nova_sonic.py child process.
-  socket.on("start-nova-sonic", async (config = {}) => {
-    const now = Date.now();
-    if (now - lastNovaSonicStart < 2000) return;
-    lastNovaSonicStart = now;
-    console.log("🚀 Starting Nova Sonic session for client:", socket.id);
-
-    // ── Session ownership verification ────────────────────────────────────
-    const sessionId = config.session_id;
-    if (sessionId && socket.userEmail) {
-      const ownership = await verifySessionOwnership(sessionId, socket.userEmail);
-      if (!ownership.authorized) {
-        logger.warn("Session ownership denied for start-nova-sonic", {
-          component: "server",
-          operation: "start-nova-sonic",
-          userEmail: socket.userEmail,
-          sessionId,
-        });
-        socket.emit("nova-error", { error: "Access denied: you do not own this session" });
-        return;
-      }
-    }
-
-    audioStarted = false;
-
-    // Clean up any previous session
-    if (socket.agentWs) {
-      try { socket.agentWs.close(); } catch {}
-      socket.agentWs = null;
-    }
-    if (novaProcess) {
-      novaProcess.kill();
-      novaProcess = null;
-    }
-    novaReady = false;
-
-    // ── AgentCore WebSocket path ──────────────────────────────────────────
-    if (VOICE_AGENT_ARN) {
-      console.log("🔀 Using AgentCore WebSocket for ARN:", VOICE_AGENT_ARN);
-
-      // Fetch full patient context from the API if we have IDs
-      let patientContext = {};
-      if (config.patient_id && config.simulation_group_id && process.env.TEXT_GENERATION_ENDPOINT) {
-        try {
-          const ctxUrl = `${process.env.TEXT_GENERATION_ENDPOINT}/student/patient_context?simulation_group_id=${encodeURIComponent(config.simulation_group_id)}&patient_id=${encodeURIComponent(config.patient_id)}`;
-          console.log("📋 Fetching patient context:", ctxUrl);
-          const ctxResp = await fetch(ctxUrl, {
-            headers: { Authorization: socket.handshake.auth.token || "" },
-          });
-          if (ctxResp.ok) {
-            patientContext = await ctxResp.json();
-            console.log("📋 Patient context loaded:", patientContext.patient_name);
-          } else {
-            console.warn("⚠️ Patient context fetch failed:", ctxResp.status);
-          }
-        } catch (err) {
-          console.warn("⚠️ Patient context fetch error:", err.message);
-        }
-      }
-
-      try {
-        // For voice mode, prefer voice_persona_prompt when available, fall back to persona_prompt
-        const effectiveVoicePrompt = patientContext.voice_persona_prompt || patientContext.persona_prompt || config.patient_prompt || "";
-
-        const agentWs = await connectToVoiceAgent({
-          session_id: config.session_id || "default",
-          voice_id: config.voice_id || "",
-          user_id: socket.userId || "anonymous",
-          patient_name: patientContext.patient_name || config.patient_name || "",
-          patient_prompt: effectiveVoicePrompt,
-          patient_id: config.patient_id || "",
-          simulation_group_id: config.simulation_group_id || "",
-          llm_completion: patientContext.llm_completion || config.llm_completion || false,
-          system_prompt: patientContext.system_prompt || config.system_prompt || "",
-          cognito_token: socket.handshake.auth.token || "",
-          text_generation_endpoint: process.env.TEXT_GENERATION_ENDPOINT || "",
-        });
-
-        socket.agentWs = agentWs;
-
-        // Relay messages from agent back to the frontend
-        agentWs.on("message", (data) => {
-          try {
-            const msg = JSON.parse(data.toString());
-            console.log("📨 AGENT MSG type=%s role=%s", msg.type, msg.role);
-
-            if (msg.type === "audio") {
-              socket.emit("audio-chunk", { data: msg.data });
-            } else if (msg.type === "user-turn-start") {
-              socket.emit("turn-start", { role: "user" });
-            } else if (msg.type === "turn-start") {
-              socket.emit("turn-start", { role: msg.role });
-            } else if (msg.type === "user-text") {
-              console.log("💬 AGENT USER TEXT:", msg.text);
-              socket.emit("text-message", { text: msg.text, role: "user" });
-            } else if (msg.type === "text") {
-              console.log("💬 AGENT TEXT:", msg.text);
-              socket.emit("text-message", { text: msg.text, role: msg.role || "assistant" });
-              if (msg.text && msg.text.includes("Nova Sonic ready")) {
-                novaReady = true;
-                socket.emit("nova-started", { status: "Nova Sonic session started" });
-              }
-            } else if (msg.type === "diagnosis_complete") {
-              console.log("🎯 DIAGNOSIS COMPLETE:", msg.text);
-              socket.emit("diagnosis-complete", { message: msg.text });
-            } else if (msg.type === "diagnosis_verdict") {
-              console.log("🩺 DIAGNOSIS VERDICT:", msg.verdict);
-              if (msg.verdict) {
-                socket.emit("diagnosis-complete", { message: "Session completed successfully" });
-              }
-            } else if (msg.type === "error" && (msg.error === "session_timeout" || msg.error === "stream_error")) {
-              console.log("⏰ Voice session ended:", msg.error, msg.message);
-              socket.emit("voice-session-ended", {
-                reason: msg.error,
-                message: msg.message || "Voice had an issue. Please reconnect to continue where you left off."
-              });
-            }
-          } catch (err) {
-            console.warn("⚠️ Failed to parse agent message:", err.message);
-          }
-        });
-
-        agentWs.on("close", (code, reason) => {
-          console.log("🔚 Voice agent WebSocket closed (code=%s reason=%s)", code, reason);
-          socket.agentWs = null;
-          novaReady = false;
-          // Notify the frontend so it can exit voice mode gracefully
-          socket.emit("voice-session-ended", {
-            reason: "session_limit",
-            message: "Voice had an issue. Please reconnect to continue where you left off."
-          });
-        });
-
-        agentWs.on("error", (err) => {
-          console.error("❌ Voice agent WebSocket error:", err.message);
-          socket.emit("nova-error", { error: err.message });
-        });
-
-      } catch (error) {
-        console.error("❌ Failed to connect to voice agent:", error.message);
-        socket.emit("nova-error", { error: "Failed to connect to voice agent" });
-      }
-      return;
-    }
-
-    // ── Local child process path (fallback) ───────────────────────────────
-
-    // Get Cognito Identity Pool credentials for user-specific access
-    console.log(
-      "🔑 Getting Cognito Identity Pool credentials for user:",
-      socket.userEmail,
-    );
-    let stsCredentials;
-    try {
-      stsCredentials = await getStsCredentials(socket.handshake.auth.token);
-      console.log("✅ Successfully obtained Cognito Identity Pool credentials");
-    } catch (error) {
-      console.error("❌ Failed to get Cognito credentials:", error.message);
-      socket.emit("nova-error", {
-        error: "Failed to authenticate with AWS services",
-      });
-      return;
-    }
-
-    const PORT = process.env.PORT || 80;
-
-    // Try python3 first, then python if that fails
-    const pythonCmd = process.env.PYTHON_CMD || "python3";
-    console.log(`🐍 PYTHON_CMD env var: ${process.env.PYTHON_CMD}`);
-    console.log(`🐍 Using command: ${pythonCmd}`);
-    console.log(`🐍 Attempting to spawn: ${pythonCmd} nova_sonic.py`);
-
-    try {
-      // For voice mode, prefer voice_persona_prompt when available, fall back to persona_prompt
-      const effectiveLocalVoicePrompt = patientContext.voice_persona_prompt || patientContext.persona_prompt || config.patient_prompt || "";
-
-      novaProcess = spawn(pythonCmd, ["nova_sonic.py"], {
-        stdio: ["pipe", "pipe", "pipe"],
-        env: {
-          ...process.env,
-          SESSION_ID: config.session_id || "default",
-          VOICE_ID: config.voice_id || "",
-          USER_ID: socket.userId || "anonymous",
-          AWS_ACCESS_KEY_ID: stsCredentials.AccessKeyId,
-          AWS_SECRET_ACCESS_KEY: stsCredentials.SecretKey,
-          AWS_SESSION_TOKEN: stsCredentials.SessionToken,
-          SM_DB_CREDENTIALS: process.env.SM_DB_CREDENTIALS || "",
-          RDS_PROXY_ENDPOINT: process.env.RDS_PROXY_ENDPOINT || "",
-          PATIENT_NAME: config.patient_name || "",
-          PATIENT_PROMPT: effectiveLocalVoicePrompt,
-          PATIENT_ID: config.patient_id || "",
-          SIMULATION_GROUP_ID: config.simulation_group_id || "",
-          LLM_COMPLETION: config.llm_completion ? "true" : "false",
-          EXTRA_SYSTEM_PROMPT: config.system_prompt || "",
-          APPSYNC_GRAPHQL_URL: process.env.APPSYNC_GRAPHQL_URL || "",
-          COGNITO_TOKEN: socket.handshake.auth.token || "",
-        },
-      });
-      console.log("📡 Nova process spawned with PID:", novaProcess.pid);
-    } catch (error) {
-      console.error("❌ Failed to spawn Nova process:", error.message);
-      socket.emit("nova-error", { error: "Failed to start voice system" });
-      return;
-    }
-
-    // Capture stdout and stderr
-    novaProcess.stdout.on("data", (data) => {
-      data
-        .toString()
-        .split("\n")
-        .filter(Boolean)
-        .forEach((line) => {
-          try {
-            const parsed = JSON.parse(line);
-            console.log("📤 NOVA JSON:", parsed);
-
-            // ─ Audio chunks ───────────────────────────────────────────────
-            if (parsed.type === "audio") {
-              // Skip debug file saving for better performance
-              socket.emit("audio-chunk", { data: parsed.data });
-            }
-            // ─ Turn start signals ─────────────────────────────────────────
-            else if (parsed.type === "user-turn-start") {
-              socket.emit("turn-start", { role: "user" });
-            }
-            else if (parsed.type === "turn-start") {
-              socket.emit("turn-start", { role: parsed.role });
-            }
-            // ─ Debug messages ───────────────────────────────────────────
-            else if (parsed.type === "debug") {
-              console.log("🐞 NOVA DEBUG:", parsed.text);
-            }
-            // ─ Text messages ─────────────────────────────────────────────
-            else if (parsed.type === "user-text") {
-              console.log("💬 NOVA USER TEXT:", parsed.text);
-              socket.emit("text-message", { text: parsed.text, role: "user" });
-            }
-            else if (parsed.type === "text") {
-              console.log("💬 NOVA TEXT:", parsed.text);
-              socket.emit("text-message", { text: parsed.text, role: parsed.role || "assistant" });
-              if (parsed.text.includes("Nova Sonic ready")) {
-                novaReady = true;
-                socket.emit("nova-started", {
-                  status: "Nova Sonic session started",
-                });
-              }
-            }
-            // ─ Diagnosis completion ──────────────────────────────────────
-            else if (parsed.type === "diagnosis_complete") {
-              console.log("🎯 DIAGNOSIS COMPLETE:", parsed.text);
-              socket.emit("diagnosis-complete", { message: parsed.text });
-            } else if (parsed.type === "diagnosis_verdict") {
-              console.log("🩺 DIAGNOSIS VERDICT:", parsed.verdict);
-              if (parsed.verdict) {
-                socket.emit("diagnosis-complete", {
-                  message: "Session completed successfully",
-                });
-              }
-            }
-          } catch {
-            // Plain‑text fallback
-            console.log("[python]", line);
-            if (line.includes("Nova Sonic ready")) {
-              novaReady = true;
-              socket.emit("nova-started", {
-                status: "Nova Sonic session started",
-              });
-            }
-            // Forward voice transcriptions with correct role
-            if (line.startsWith("User:")) {
-              socket.emit("text-message", { text: line.replace("User:", "").trim(), role: "user" });
-            } else if (line.startsWith("Assistant:")) {
-              socket.emit("text-message", { text: line.replace("Assistant:", "").trim(), role: "assistant" });
-            }
-            // Handle diagnosis completion in plain text fallback
-            if (line.includes("SESSION COMPLETED")) {
-              socket.emit("diagnosis-complete", {
-                message: "Session completed successfully",
-              });
-            }
-          }
-        });
-    });
-
-    novaProcess.stderr.on("data", (data) => {
-      console.warn("⚠️ Nova stderr:", data.toString().trim());
-    });
-
-    novaProcess.on("error", (error) => {
-      console.error("❌ Nova process error:", error.message);
-      if (error.code === "ENOENT") {
-        console.log("🐍 Trying 'python' instead of 'python3'");
-        // Retry with 'python' command
-        try {
-          novaProcess = spawn("python", ["nova_sonic.py"], {
-            stdio: ["pipe", "pipe", "pipe"],
-            env: {
-              ...process.env,
-              SESSION_ID: config.session_id || "default",
-              VOICE_ID: config.voice_id || "",
-              USER_ID: socket.userId || "anonymous",
-              AWS_ACCESS_KEY_ID: stsCredentials.AccessKeyId,
-              AWS_SECRET_ACCESS_KEY: stsCredentials.SecretKey,
-              AWS_SESSION_TOKEN: stsCredentials.SessionToken,
-              SM_DB_CREDENTIALS: process.env.SM_DB_CREDENTIALS || "",
-              RDS_PROXY_ENDPOINT: process.env.RDS_PROXY_ENDPOINT || "",
-              PATIENT_NAME: config.patient_name || "",
-              PATIENT_PROMPT: effectiveLocalVoicePrompt,
-              PATIENT_ID: config.patient_id || "",
-              SIMULATION_GROUP_ID: config.simulation_group_id || "",
-              LLM_COMPLETION: config.llm_completion ? "true" : "false",
-              EXTRA_SYSTEM_PROMPT: config.system_prompt || "",
-              APPSYNC_GRAPHQL_URL: process.env.APPSYNC_GRAPHQL_URL || "",
-              COGNITO_TOKEN: socket.handshake.auth.token || "",
-            },
-          });
-          console.log(
-            "📡 Nova process spawned with 'python', PID:",
-            novaProcess.pid,
-          );
-        } catch (retryError) {
-          console.error(
-            "❌ Failed to spawn with 'python' too:",
-            retryError.message,
-          );
-          socket.emit("nova-error", { error: "Python not found" });
-        }
-      } else {
-        socket.emit("nova-error", { error: error.message });
-      }
-    });
-
-    novaProcess.on("close", (code) => {
-      console.log("🔚 Nova process closed with code:", code);
-      novaProcess = null;
-      novaReady = false;
-    });
+  // ─── Voice session (start/stop/audio/text/refresh-token) ─────────────────
+  attachVoiceHandlers(socket, {
+    verifySessionOwnership,
+    verifyToken,
+    registry: voiceRegistry,
+    logger,
+    fetchContext: ({ ids, token, signal }) =>
+      fetchVoiceContext({
+        ids,
+        token,
+        signal,
+        timeoutMs: voiceConfig.startTimeoutMs,
+        endpoint: voiceConfig.textGenerationEndpoint,
+        callbackToken: streamCallbackToken,
+      }),
+    createAdapter: ({ context, ids, userId, token }) =>
+      createVoiceAdapter({
+        context,
+        ids,
+        userId,
+        token,
+        config: voiceConfig,
+        deps: { getStsCredentials, spawn },
+      }),
   });
 
-  // ─── Audio‑input from client ──────────────────────────────────────────────
-  let audioStarted = false;
-  let lastNovaSonicStart = 0;
   let textGenInFlight = false;
-  socket.on("audio-input", (msg) => {
-    // ── AgentCore WebSocket path ──────────────────────────────────────────
-    if (socket.agentWs && socket.agentWs.readyState === WebSocket.OPEN) {
-      if (!audioStarted) {
-        socket.agentWs.send(JSON.stringify({ type: "start_audio" }));
-        audioStarted = true;
-      }
-      socket.agentWs.send(JSON.stringify({ type: "audio", data: msg.data }));
-      return;
-    }
-
-    // ── Local child process path ──────────────────────────────────────────
-    if (novaProcess && novaProcess.stdin.writable && novaReady) {
-      if (!audioStarted) {
-        novaProcess.stdin.write(JSON.stringify({ type: "start_audio" }) + "\n");
-        audioStarted = true;
-        console.log("🎬 Sent start_audio to Nova process");
-      }
-      novaProcess.stdin.write(
-        JSON.stringify({ type: "audio", data: msg.data }) + "\n",
-      );
-    } else {
-      console.log("❌ Cannot send audio - not ready");
-    }
-  });
-
-  // ─── Text‑input from client ───────────────────────────────────────────────
-  socket.on("text-input", (msg) => {
-    // ── AgentCore WebSocket path ──────────────────────────────────────────
-    if (socket.agentWs && socket.agentWs.readyState === WebSocket.OPEN) {
-      socket.agentWs.send(JSON.stringify({ type: "text", text: msg.text }));
-      console.log("📝 Sent text to AgentCore WS");
-      return;
-    }
-
-    // ── Local child process path ──────────────────────────────────────────
-    if (novaProcess && novaProcess.stdin.writable && novaReady) {
-      novaProcess.stdin.write(
-        JSON.stringify({ type: "text", data: msg.text }) + "\n",
-      );
-      console.log("📝 Sent text to Nova process");
-    }
-  });
 
   // ─── Text generation streaming ─────────────────────────────────────────────
   socket.on("text-generation", async (data) => {
@@ -740,23 +319,6 @@ io.on("connection", (socket) => {
     } finally {
       textStreamSockets.delete(sessionId);
       textGenInFlight = false;
-    }
-  });
-
-  // ─── End‑audio event ─────────────────────────────────────────────────────
-  socket.on("end-audio", () => {
-    // ── AgentCore WebSocket path ──────────────────────────────────────────
-    if (socket.agentWs && socket.agentWs.readyState === WebSocket.OPEN) {
-      socket.agentWs.send(JSON.stringify({ type: "end_audio" }));
-      audioStarted = false;
-      return;
-    }
-
-    // ── Local child process path ──────────────────────────────────────────
-    if (novaProcess && novaProcess.stdin.writable && novaReady) {
-      novaProcess.stdin.write(JSON.stringify({ type: "end_audio" }) + "\n");
-      audioStarted = false;
-      console.log("🛑 Sent end_audio to Nova process");
     }
   });
 
@@ -887,28 +449,6 @@ io.on("connection", (socket) => {
     }
   });
 
-  // ─── Optional Stop event ────────────────────────────────────────────────
-  socket.on("stop-nova-sonic", () => {
-    console.log("🛑 Stop requested by client");
-    // ── AgentCore WebSocket path ──────────────────────────────────────────
-    if (socket.agentWs) {
-      try {
-        socket.agentWs.send(JSON.stringify({ type: "end_session" }));
-        socket.agentWs.close();
-      } catch {}
-      socket.agentWs = null;
-      novaReady = false;
-      return;
-    }
-
-    // ── Local child process path ──────────────────────────────────────────
-    if (novaProcess) {
-      novaProcess.kill();
-      novaProcess = null;
-      novaReady = false;
-    }
-  });
-
   // ─── Disconnect cleanup ──────────────────────────────────────────────────
   socket.on("disconnect", () => {
     console.log("🔌 CLIENT DISCONNECTED:", socket.id);
@@ -923,19 +463,13 @@ io.on("connection", (socket) => {
     // Clean up rate limit state for this connection
     voicePreviewTimestamps.delete(socket.id);
 
-    // Clean up AgentCore WebSocket session if present
-    if (socket.agentWs) {
-      try {
-        socket.agentWs.send(JSON.stringify({ type: "end_session" }));
-        socket.agentWs.close();
-      } catch {}
-      socket.agentWs = null;
-    }
+    // Detach any voice run: it is kept for VOICE_DISCONNECT_GRACE_MS so the same
+    // user can reattach, then reaped by the sweeper. (attachVoiceHandlers listens
+    // for this same event itself.)
   });
 });
 
-// ─── Start HTTP server on port 80 ─────────────────────────────────────────
-const PORT = process.env.PORT || 80;
+// ─── Start HTTP server on port 80 ─────────────────────────────────────────────
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Socket server running on port ${PORT}`);
 });

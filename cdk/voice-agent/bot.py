@@ -17,7 +17,7 @@ Flow:
 
 import logging
 from bedrock_agentcore import BedrockAgentCoreApp
-from nova_sonic import NovaSonic
+from nova_sonic import NovaSonic, select_model
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -39,7 +39,9 @@ async def websocket_handler(websocket, context):
     1. Client sends an init message with session config:
        {"type": "init", "session_id": "...", "voice_id": "...",
         "patient_name": "...", "patient_prompt": "...", "patient_id": "...",
-        "llm_completion": false, "system_prompt": "...", "user_id": "..."}
+        "llm_completion": false, "system_prompt": "...", "user_id": "...",
+        "model_id": "amazon.nova-2-sonic-v1:0", "model_region": "us-east-1"}
+       (model_id/model_region are optional; only Nova Sonic IDs are accepted.)
     2. Client sends audio frames:
        {"type": "start_audio"}
        {"type": "audio", "data": "<base64 PCM>"}
@@ -67,6 +69,14 @@ async def websocket_handler(websocket, context):
                      init_msg.get("session_id"), init_msg.get("patient_name"))
 
         # 2. Create NovaSonic client with config from init message
+        try:
+            model_id, model_region = select_model(init_msg.get("model_id"), init_msg.get("model_region"))
+        except ValueError as e:
+            # Reject rather than silently falling back to a different model.
+            logger.error("Rejected session init: %s", e)
+            await websocket.send_json({"type": "error", "error": "invalid_model", "message": str(e)})
+            return
+
         nova = NovaSonic(
             websocket=websocket,
             voice_id=init_msg.get("voice_id"),
@@ -80,6 +90,8 @@ async def websocket_handler(websocket, context):
             user_id=init_msg.get("user_id"),
             cognito_token=init_msg.get("cognito_token", ""),
             text_generation_endpoint=init_msg.get("text_generation_endpoint", ""),
+            model_id=model_id,
+            model_region=model_region,
         )
 
         # 3. Start the Nova Sonic session (opens Bedrock stream)

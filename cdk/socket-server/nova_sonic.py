@@ -88,6 +88,24 @@ OUTPUT_SAMPLE_RATE = 24000
 CHANNELS = 1
 CHUNK_SIZE = 1024
 
+MODEL_ID = "amazon.nova-2-sonic-v1:0"
+MODEL_REGION = "us-east-1"
+# Exact copy of `allowed_model_ids` for the enabled speech entries in
+# shared/models/catalogue.json (the image cannot read it; a test keeps them equal).
+ALLOWED_MODEL_IDS = ("amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0")
+_AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d+")
+
+
+def select_model(model_id=None, model_region=None):
+    """Same rule as voice-agent/nova_sonic.py: only the explicitly enabled IDs, today's defaults."""
+    model_id = MODEL_ID if model_id in (None, "") else model_id
+    model_region = MODEL_REGION if model_region in (None, "") else model_region
+    if not isinstance(model_id, str) or model_id not in ALLOWED_MODEL_IDS:
+        raise ValueError("Unsupported speech model ID")
+    if not isinstance(model_region, str) or not _AWS_REGION.fullmatch(model_region):
+        raise ValueError("Unsupported speech model region")
+    return model_id, model_region
+
 # STS credentials from Cognito will be passed via environment variables
 
 
@@ -127,10 +145,10 @@ class NovaSonic:
         # Credentials already set by server.js via STS
         pass
 
-    def __init__(self, model_id='amazon.nova-sonic-v1:0', region=None, socket_client=None, voice_id=None, session_id=None):
+    def __init__(self, model_id=None, region=None, socket_client=None, voice_id=None, session_id=None):
         self.user_id = os.getenv("USER_ID")
-        self.model_id = model_id
-        self.region = 'us-east-1'
+        self.model_id, self.region = select_model(
+            model_id or os.getenv("VOICE_MODEL_ID"), os.getenv("VOICE_MODEL_REGION"))
         self.deployment_region = region or os.getenv('AWS_REGION', 'us-east-1')
         self.client = None
         self.stream = None
@@ -437,6 +455,20 @@ VOICE MODE OVERRIDE (IMPORTANT):
         }
         })
     
+    async def send_text_input(self, text: str):
+        """Send a typed message to the model as a user text turn (text-in-voice-mode)."""
+        self.content_name = str(uuid.uuid4())
+        self._current_user_input = text
+        for event in (
+            {"contentStart": {
+                "promptName": self.prompt_name, "contentName": self.content_name, "type": "TEXT",
+                "interactive": True, "role": "USER", "textInputConfiguration": {"mediaType": "text/plain"},
+            }},
+            {"textInput": {"promptName": self.prompt_name, "contentName": self.content_name, "content": text}},
+            {"contentEnd": {"promptName": self.prompt_name, "contentName": self.content_name}},
+        ):
+            await self.send_event({"event": event})
+
     async def end_audio_input(self):
         self._buffered_ai_message = ""
 
@@ -895,6 +927,19 @@ async def handle_stdin(nova_client, reader):
                         await nova_client.stream.input_stream.close()
                     except Exception:
                         pass  # Stream may already be closed
+            elif msg["type"] == "text":
+                user_text = msg.get("text", "")
+                if isinstance(user_text, str) and user_text:
+                    print("⌨️ Received text input from stdin", flush=True)
+                    await nova_client.send_text_input(user_text)
+                    asyncio.create_task(nova_client._save_user_message_async(user_text))
+                    nova_client._current_user_input = ""
+            elif msg["type"] == "set_token":
+                # Id tokens expire after an hour; server.js forwards the refreshed one.
+                token = msg.get("token")
+                if isinstance(token, str) and token.strip():
+                    os.environ["COGNITO_TOKEN"] = token
+                    print("🔑 Cognito token refreshed", flush=True)
             elif msg["type"] == "set_voice":
                 voice_id = msg.get("voice_id")
                 print(f"🎭 Received voice change request: {voice_id}", flush=True)
@@ -913,7 +958,12 @@ async def main():
     voice = os.getenv("VOICE_ID")
     session_id = os.getenv("SESSION_ID", "default")
     deployment_region = os.getenv("AWS_REGION")
-    nova_client = NovaSonic(voice_id=voice, session_id=session_id, region=deployment_region)
+    try:
+        nova_client = NovaSonic(voice_id=voice, session_id=session_id, region=deployment_region)
+    except ValueError as exc:
+        # Terminal and specific: the socket server shows this to the student.
+        print(json.dumps({"type": "error", "error": "invalid_model", "message": str(exc)}), flush=True)
+        sys.exit(1)
     
     # First listen for any initial configuration from stdin
     # This allows the frontend to set the voice before starting the session

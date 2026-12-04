@@ -76,8 +76,9 @@
       "purposes": ["voice_llm"],
       "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
       "default_model_id": "amazon.nova-2-sonic-v1:0",
+      "allowed_model_ids": ["amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0"],
       "parameter": "nova-2-sonic",
-      "voice_ids": ["amy", "tiffany", "lupe", "matthew", "carlos"],
+      "voice_ids": ["tiffany", "matthew", "amy", "olivia", "kiara", "arjun", "lupe", "carlos"],
       "enabled": true
     },
     "nova-2-5-sonic": {

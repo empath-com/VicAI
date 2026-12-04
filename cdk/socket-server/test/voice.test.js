@@ -1,0 +1,998 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+
+const { attachVoiceHandlers, createVoiceRegistry } = require("../voice/session");
+const { createVoiceAdapter, VoiceUnavailableError } = require("../voice/factory");
+const { fetchVoiceContext, pickSessionIds, VoiceContextError } = require("../voice/context");
+const { createAgentCoreAdapter, buildInitConfig, openWebSocket } = require("../voice/adapters/agentcore-sonic");
+const { createLocalSonicAdapter } = require("../voice/adapters/local-sonic");
+
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const P1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const P2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const G1 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const G2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const IDS = { session_id: S1, patient_id: P1, simulation_group_id: G1 };
+// Adapter diagnostics are noise here, and large interleaved output can corrupt the test runner's IPC stream.
+for (const level of ["log", "warn", "error", "debug"]) console[level] = () => {};
+const MODEL = { key: "nova-2-sonic", enabled: true, implementation: "nova_sonic", id: "amazon.nova-2-sonic-v1:0", region: "us-east-1" };
+const CONTEXT = {
+  session_id: S1, module: "voice_llm", model: MODEL, voice_id: "amy",
+  patient_name: "Pat", patient_prompt: "voice prompt", system_prompt: "sys", llm_completion: true,
+};
+const quiet = { warn() {}, error() {}, info() {} };
+
+function fakeSocket() {
+  const s = new EventEmitter();
+  s.id = "sock1"; s.connected = true; s.userId = "u1"; s.userEmail = "a@b.c";
+  s.handshake = { auth: { token: "tok" } };
+  s.sent = [];
+  s.emit = (name, payload) => { s.sent.push([name, payload]); return true; };
+  s.fire = (name, payload) => EventEmitter.prototype.emit.call(s, name, payload);
+  s.names = () => s.sent.map(([n]) => n);
+  return s;
+}
+
+function fakeAdapter() {
+  const calls = [];
+  const a = {
+    calls, sink: null,
+    start: async (sink) => { a.sink = sink; },
+    sendAudio: (d) => calls.push(["audio", d]),
+    endAudio: () => calls.push(["end"]),
+    sendText: (t) => calls.push(["text", t]),
+    setToken: (t) => calls.push(["token", t]),
+    stop: () => calls.push(["stop"]),
+  };
+  return a;
+}
+
+function setup(overrides = {}, registryOpts = {}) {
+  const socket = fakeSocket();
+  const clock = { t: 1000000 };
+  const registry = createVoiceRegistry({ now: () => clock.t, idleTimeoutMs: 5000, graceMs: 30000, ...registryOpts });
+  const adapters = [];
+  const contextCalls = [];
+  const handle = attachVoiceHandlers(socket, {
+    verifySessionOwnership: async () => ({ authorized: true }),
+    verifyToken: async () => ({ sub: "u1", email: "a@b.c" }),
+    fetchContext: async (arg) => { contextCalls.push(arg); return CONTEXT; },
+    createAdapter: () => { const a = fakeAdapter(); adapters.push(a); return a; },
+    registry, now: () => clock.t, logger: quiet,
+    ...overrides,
+  });
+  return { socket, clock, registry, adapters, contextCalls, handle };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("both start aliases open a session and ready emits nova-started and voice-started", async () => {
+  for (const name of ["start-voice-session", "start-nova-sonic"]) {
+    const { socket, adapters } = setup();
+    socket.fire(name, IDS);
+    await tick();
+    assert.equal(adapters.length, 1, name);
+    adapters[0].sink.ready();
+    assert.deepEqual(socket.names().slice(-2), ["nova-started", "voice-started"]);
+    const started = socket.sent.at(-1)[1];
+    assert.equal(started.module, "voice_llm");
+    assert.equal(started.model_key, "nova-2-sonic");
+    assert.deepEqual(started.input_format, { encoding: "pcm16", sample_rate: 16000, channels: 1 });
+    assert.equal(started.output_format.sample_rate, 24000);
+  }
+});
+
+test("client prompt, voice and model fields are ignored", async () => {
+  const seen = {};
+  const { socket } = setup({
+    createAdapter: ({ context }) => { seen.context = context; return fakeAdapter(); },
+  });
+  socket.fire("start-nova-sonic", {
+    ...IDS, patient_prompt: "evil", voice_id: "evil", model_id: "evil", system_prompt: "evil", llm_completion: false,
+  });
+  await tick();
+  assert.equal(seen.context.patient_prompt, "voice prompt");
+  assert.equal(seen.context.voice_id, "amy");
+  assert.throws(() => pickSessionIds({ session_id: "s" }), /requires/);
+  assert.deepEqual(pickSessionIds({ ...IDS, model_id: "x" }), IDS);
+});
+
+test("ownership denial and missing ids fail closed without fetching context", async () => {
+  const denied = setup({ verifySessionOwnership: async () => ({ authorized: false }) });
+  denied.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(denied.contextCalls.length, 0);
+  assert.equal(denied.socket.names()[0], "nova-error");
+
+  const missing = setup();
+  missing.socket.fire("start-nova-sonic", { session_id: S1 });
+  await tick();
+  assert.equal(missing.contextCalls.length, 0);
+  assert.equal(missing.adapters.length, 0);
+  assert.equal(missing.socket.names()[0], "nova-error");
+});
+
+test("context failure emits nova-error and creates no adapter", async () => {
+  const { socket, adapters } = setup({ fetchContext: async () => { throw new Error("boom"); } });
+  socket.fire("start-voice-session", IDS);
+  await tick();
+  assert.equal(adapters.length, 0);
+  assert.equal(socket.sent[0][0], "nova-error");
+});
+
+test("rapid second start is debounced", async () => {
+  const { socket, adapters } = setup();
+  socket.fire("start-nova-sonic", IDS);
+  socket.fire("start-voice-session", IDS);
+  await tick();
+  assert.equal(adapters.length, 1);
+});
+
+test("stop aliases end the run once and drop later adapter events", async () => {
+  for (const name of ["stop-voice-session", "stop-nova-sonic"]) {
+    const { socket, adapters } = setup();
+    socket.fire("start-nova-sonic", IDS);
+    await tick();
+    socket.fire(name);
+    adapters[0].sink.ended({ reason: "session_limit" });
+    adapters[0].sink.audio("x");
+    const ended = socket.sent.filter(([n]) => n === "voice-session-ended");
+    assert.equal(ended.length, 1, name);
+    assert.equal(ended[0][1].reason, "client_stop");
+    assert.ok(!socket.names().includes("audio-chunk"));
+    assert.ok(adapters[0].calls.some(([c]) => c === "stop"));
+  }
+});
+
+test("adapter exit emits voice-session-ended once with the default message", async () => {
+  const { socket, adapters } = setup();
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  adapters[0].sink.ended({ reason: "session_limit" });
+  adapters[0].sink.ended({ reason: "session_limit" });
+  const ended = socket.sent.filter(([n]) => n === "voice-session-ended");
+  assert.equal(ended.length, 1);
+  assert.match(ended[0][1].message, /Voice had an issue/);
+});
+
+test("audio, end-audio and text-input relay to the current adapter only", async () => {
+  const { socket, adapters } = setup();
+  socket.fire("audio-input", { data: "early" });
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  socket.fire("audio-input", { data: "abc" });
+  socket.fire("audio-input", { data: 5 });
+  socket.fire("end-audio");
+  socket.fire("text-input", { text: "hi" });
+  assert.deepEqual(adapters[0].calls, [["audio", "abc"], ["end"], ["text", "hi"]]);
+});
+
+test("refresh-token forwards for the same user and rejects another user", async () => {
+  const same = setup();
+  same.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  same.socket.fire("refresh-token", { token: "new" });
+  await tick();
+  assert.deepEqual(same.adapters[0].calls, [["token", "new"]]);
+  assert.equal(same.socket.token, "new");
+
+  const other = setup({ verifyToken: async () => ({ sub: "u2", email: "a@b.c" }) });
+  other.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  other.socket.fire("refresh-token", { token: "stolen" });
+  await tick();
+  assert.deepEqual(other.adapters[0].calls, []);
+  assert.equal(other.socket.token, "tok");
+  assert.equal(other.socket.names().at(-1), "nova-error");
+});
+
+test("idle reaper ends silent sessions; vanished sockets get a grace period then client_gone", async () => {
+  const idle = setup();
+  idle.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.deepEqual(idle.registry.reapIdle(), []);
+  idle.clock.t += 6000;
+  assert.deepEqual(idle.registry.reapIdle(), [`u1:${S1}`]);
+  assert.equal(idle.socket.sent.at(-1)[1].reason, "idle_timeout");
+  assert.ok(idle.adapters[0].calls.some(([c]) => c === "stop"));
+
+  const gone = setup({}, { idleTimeoutMs: 600000 });
+  gone.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  gone.socket.connected = false;
+  assert.deepEqual(gone.registry.reapIdle(), []);
+  assert.ok(!gone.adapters[0].calls.some(([c]) => c === "stop"));
+  gone.clock.t += 31000;
+  assert.deepEqual(gone.registry.reapIdle(), [`u1:${S1}`]);
+  assert.ok(!gone.socket.names().includes("voice-session-ended"));
+  assert.ok(gone.adapters[0].calls.some(([c]) => c === "stop"));
+  assert.equal(gone.registry.size(), 0);
+});
+
+test("stop during connect closes the late connection", async () => {
+  const a = fakeAdapter();
+  let release;
+  a.start = (sink) => new Promise((r) => { a.sink = sink; release = r; });
+  const { socket } = setup({ createAdapter: () => a });
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  socket.fire("stop-nova-sonic");
+  release();
+  await tick();
+  assert.equal(a.calls.filter(([c]) => c === "stop").length >= 1, true);
+});
+
+test("dispose detaches the run for the grace period without notifying", async () => {
+  const { socket, adapters, handle, registry } = setup();
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(registry.size(), 1);
+  handle.dispose();
+  assert.equal(registry.size(), 1);
+  assert.ok(!adapters[0].calls.some(([c]) => c === "stop"));
+  assert.ok(!socket.names().includes("voice-session-ended"));
+});
+
+test("dispose during the context fetch aborts it", async () => {
+  let signal;
+  const { socket, handle, adapters } = setup({
+    fetchContext: ({ signal: s }) => new Promise((resolve, reject) => {
+      signal = s;
+      s.addEventListener("abort", () => reject(new Error("aborted")));
+    }),
+  });
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  handle.dispose();
+  await tick();
+  assert.equal(signal.aborted, true);
+  assert.equal(adapters.length, 0);
+  assert.deepEqual(socket.names(), []);
+});
+
+// ─── terminal failures ──────────────────────────────────────────────────────
+
+function terminal(socket) {
+  return socket.sent.filter(([n]) => n === "nova-error" || n === "voice-session-ended");
+}
+
+test("an adapter failure ends the run once with the same specific message on both events", async () => {
+  const { socket, adapters } = setup();
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  adapters[0].sink.failed({ reason: "spawn_failed", message: "Python not found" });
+  adapters[0].sink.ended({ reason: "process_exit" });
+  adapters[0].sink.failed({ reason: "x", message: "later" });
+  assert.deepEqual(terminal(socket), [
+    ["nova-error", { error: "Python not found" }],
+    ["voice-session-ended", { reason: "spawn_failed", message: "Python not found" }],
+  ]);
+  assert.ok(adapters[0].calls.some(([c]) => c === "stop"));
+});
+
+test("a start that throws ends once with its message", async () => {
+  const a = fakeAdapter();
+  a.start = async () => { throw new Error("Failed to connect to voice agent"); };
+  const { socket, registry } = setup({ createAdapter: () => a });
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.deepEqual(terminal(socket).map(([n, p]) => [n, p.error || p.message]), [
+    ["nova-error", "Failed to connect to voice agent"],
+    ["voice-session-ended", "Failed to connect to voice agent"],
+  ]);
+  assert.equal(registry.size(), 0);
+});
+
+test("pre-run failures also end the client's session with the specific message", async () => {
+  const ctxFail = setup({ fetchContext: async () => { throw new VoiceContextError("Voice is turned off for this patient.", 403); } });
+  ctxFail.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.deepEqual(terminal(ctxFail.socket).map(([n, p]) => [n, p.error || p.message]), [
+    ["nova-error", "Voice is turned off for this patient."],
+    ["voice-session-ended", "Voice is turned off for this patient."],
+  ]);
+
+  const tts = setup({ createAdapter: () => { throw new VoiceUnavailableError("unsupported_mode", "Voice mode is not available yet"); } });
+  tts.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(terminal(tts.socket).length, 2);
+  assert.equal(tts.socket.sent[1][1].message, "Voice mode is not available yet");
+
+  const denied = setup({ verifySessionOwnership: async () => ({ authorized: false }) });
+  denied.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.deepEqual(denied.socket.names(), ["nova-error", "voice-session-ended"]);
+});
+
+test("a failed token refresh stays recoverable", async () => {
+  const { socket, adapters } = setup({ verifyToken: async () => { throw new Error("bad"); } });
+  socket.fire("start-nova-sonic", IDS);
+  await tick();
+  socket.fire("refresh-token", { token: "x" });
+  await tick();
+  assert.deepEqual(socket.names(), ["nova-error"]);
+  assert.ok(!adapters[0].calls.some(([c]) => c === "stop"));
+});
+
+// ─── reconnect within the grace period ──────────────────────────────────────
+
+function addSocket(first, { id, userId = "u1", token = "tok2", overrides = {} } = {}) {
+  const extra = fakeSocket();
+  extra.id = id;
+  extra.userId = userId;
+  extra.handshake = { auth: { token } };
+  const handle = attachVoiceHandlers(extra, {
+    verifySessionOwnership: async () => ({ authorized: true }),
+    verifyToken: async () => ({ sub: userId, email: "a@b.c" }),
+    fetchContext: async (arg) => { first.contextCalls.push(arg); return CONTEXT; },
+    createAdapter: () => { const a = fakeAdapter(); first.adapters.push(a); return a; },
+    registry: first.registry, now: () => first.clock.t, logger: quiet,
+    ...overrides,
+  });
+  return { extra, handle };
+}
+
+function twoSockets(overrides = {}) {
+  const first = setup(overrides);
+  const { extra, handle } = addSocket(first, { id: "sock2", overrides });
+  return { ...first, second: extra, handle2: handle };
+}
+
+const stopCalls = (adapter) => adapter.calls.filter(([c]) => c === "stop").length;
+
+test("a real disconnect, then the same user's start, reattaches to the live run", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.adapters[0].sink.ready();
+  t.socket.connected = false;
+  t.socket.fire("disconnect"); // the production wiring, not dispose()
+  assert.equal(t.registry.size(), 1);
+  assert.equal(stopCalls(t.adapters[0]), 0);
+  t.clock.t += 10000;
+
+  t.second.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(t.adapters.length, 1);
+  assert.equal(t.contextCalls.length, 2); // reattach re-runs the context authorization
+  assert.deepEqual(t.adapters[0].calls, [["token", "tok2"]]);
+  assert.deepEqual(t.second.names(), ["nova-started", "voice-started"]);
+  assert.equal(t.second.sent[0][1].resumed, true);
+  assert.equal(t.second.sent[1][1].resumed, true);
+
+  t.adapters[0].sink.audio("a");
+  assert.equal(t.second.names().at(-1), "audio-chunk");
+  assert.ok(!t.socket.names().includes("audio-chunk"));
+  t.clock.t += 600000;
+  assert.deepEqual(t.registry.reapIdle(), [`u1:${S1}`]);
+});
+
+test("a reattach keeps the run's pinned model and config, not the newly fetched ones", async () => {
+  let calls = 0;
+  const t = twoSockets({
+    fetchContext: async () => (++calls === 1 ? CONTEXT : { ...CONTEXT, voice_id: "matthew", model: { ...MODEL, key: "other" } }),
+  });
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.adapters[0].sink.ready();
+  t.socket.fire("disconnect");
+  t.second.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(t.second.sent.at(-1)[1].model_key, "nova-2-sonic");
+});
+
+test("a reattach that fails authorization is refused and leaves the detached run for its owner", async () => {
+  for (const failure of [
+    () => { throw new VoiceContextError("Voice is turned off for this group."); },
+    () => { throw new VoiceContextError("Access denied"); },
+  ]) {
+    let deny = false;
+    const t = twoSockets({ fetchContext: async () => { if (deny) failure(); return CONTEXT; } });
+    t.socket.fire("start-nova-sonic", IDS);
+    await tick();
+    t.adapters[0].sink.ready();
+    t.socket.fire("disconnect");
+    deny = true;
+    t.clock.t += 5000;
+    t.second.fire("start-nova-sonic", IDS);
+    await tick();
+    assert.equal(t.second.sent[0][0], "nova-error");
+    assert.equal(t.second.sent[1][0], "voice-session-ended");
+    assert.equal(t.adapters.length, 1);
+    assert.equal(stopCalls(t.adapters[0]), 0);
+    assert.equal(t.registry.size(), 1);
+
+    // still claimable by its rightful owner until the deadline, then reaped
+    deny = false;
+    t.clock.t += 5000;
+    t.second.fire("start-nova-sonic", IDS);
+    await tick();
+    assert.equal(t.second.names().at(-1), "voice-started");
+  }
+});
+
+test("a reattach must name the run's own patient and group", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.socket.fire("disconnect");
+  for (const ids of [{ ...IDS, patient_id: P2 }, { ...IDS, simulation_group_id: G2 }]) {
+    t.clock.t += 5000;
+    t.second.fire("start-nova-sonic", ids);
+    await tick();
+  }
+  assert.equal(t.contextCalls.length, 1);
+  assert.deepEqual(t.second.names(), ["nova-error", "voice-session-ended", "nova-error", "voice-session-ended"]);
+  assert.equal(t.adapters.length, 1);
+  assert.equal(stopCalls(t.adapters[0]), 0);
+  assert.equal(t.registry.size(), 1);
+});
+
+test("canonical ids: spelling does not matter, invalid ids never reach ownership or the registry", async () => {
+  const owned = [];
+  const t = twoSockets({ verifySessionOwnership: async (id) => { owned.push(id); return { authorized: true }; } });
+  t.socket.fire("start-nova-sonic", { ...IDS, session_id: S1.toUpperCase(), patient_id: P1.toUpperCase() });
+  await tick();
+  assert.deepEqual(owned, [S1]);
+  assert.deepEqual(t.contextCalls[0].ids, IDS);
+  assert.ok(t.registry.get(`u1:${S1}`));
+  t.socket.fire("disconnect");
+  t.second.fire("start-nova-sonic", { ...IDS, session_id: S1.toUpperCase() });
+  await tick();
+  assert.equal(t.adapters.length, 1);
+  assert.equal(t.registry.size(), 1);
+
+  const bad = setup({ verifySessionOwnership: async (id) => { owned.push(`bad:${id}`); return { authorized: true }; } });
+  for (const [i, patch] of [{ session_id: "s1" }, { patient_id: "../x" }, { simulation_group_id: `${G1}0` }].entries()) {
+    bad.clock.t += 5000 * (i + 1);
+    bad.socket.fire("start-nova-sonic", { ...IDS, ...patch });
+    await tick();
+  }
+  assert.ok(!owned.some((id) => String(id).startsWith("bad:")));
+  assert.equal(bad.contextCalls.length, 0);
+  assert.equal(bad.registry.size(), 0);
+  assert.equal(bad.socket.names().filter((n) => n === "nova-error").length, 3);
+});
+
+test("a second window cannot start a chat that is still starting; both completion orders", async () => {
+  for (const order of ["first-then-second", "second-then-first"]) {
+    let release;
+    const hold = new Promise((resolve) => { release = resolve; });
+    const t = twoSockets({ fetchContext: async () => { await hold; return CONTEXT; } });
+    t.socket.fire("start-nova-sonic", IDS);
+    await tick();
+    assert.equal(t.registry.size(), 1); // reserved before the context fetch resolved
+    assert.deepEqual(t.registry.reapIdle(), []); // a pending reservation is never reaped
+
+    const second = () => { t.second.fire("start-nova-sonic", IDS); return tick(); };
+    if (order === "first-then-second") {
+      release();
+      await tick();
+      t.adapters[0].sink.ready();
+      await second();
+    } else {
+      await second();
+      release();
+      await tick();
+      t.adapters[0].sink.ready();
+    }
+    assert.equal(t.adapters.length, 1, order);
+    assert.deepEqual(t.second.sent.slice(0, 2), [
+      ["nova-error", { error: "Voice is already starting for this chat in another window." }],
+      ["voice-session-ended", { reason: "conflict", message: "Voice is already starting for this chat in another window." }],
+    ], order);
+    assert.equal(t.socket.names().at(-1), "voice-started", order);
+    assert.equal(stopCalls(t.adapters[0]), 0, order);
+    t.adapters[0].sink.audio("a");
+    assert.equal(t.socket.names().at(-1), "audio-chunk", order);
+  }
+});
+
+test("a reservation is released when the start fails or the socket drops mid-start", async () => {
+  const failing = setup({ fetchContext: async () => { throw new Error("boom"); } });
+  failing.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(failing.registry.size(), 0);
+
+  let signal;
+  const t = twoSockets({ fetchContext: ({ signal: s }) => new Promise((resolve, reject) => { signal = s; s.addEventListener("abort", () => reject(new Error("aborted"))); }) });
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(t.registry.size(), 1);
+  t.socket.fire("disconnect");
+  await tick();
+  assert.equal(signal.aborted, true);
+  assert.equal(t.registry.size(), 0);
+});
+
+test("a run attached to another live socket cannot be started again, and a displaced socket has no start rights", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.clock.t += 5000;
+  t.second.fire("start-nova-sonic", IDS); // attached to a live socket: conflict
+  await tick();
+  assert.equal(t.second.names()[0], "nova-error");
+  assert.equal(t.adapters.length, 1);
+
+  // the first socket drops, the second takes over, then the first (stale) tries again
+  t.socket.fire("disconnect");
+  t.clock.t += 5000;
+  t.second.fire("start-nova-sonic", IDS);
+  await tick();
+  t.clock.t += 5000;
+  const before = t.second.sent.length;
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(t.adapters.length, 1);
+  assert.equal(t.second.sent.length, before);
+  assert.equal(t.socket.names().at(-1), "voice-session-ended");
+  t.socket.fire("audio-input", { data: "old" });
+  t.socket.fire("stop-nova-sonic");
+  t.second.fire("audio-input", { data: "new" });
+  assert.deepEqual(t.adapters[0].calls.filter(([c]) => c === "audio"), [["audio", "new"]]);
+});
+
+test("a reconnect after the grace deadline but before the sweep finalizes the old run and starts fresh", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.socket.fire("disconnect");
+  t.clock.t += 30000; // exactly the grace period; the sweeper has not run
+  t.second.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(stopCalls(t.adapters[0]), 1);
+  assert.equal(t.adapters.length, 2);
+  assert.ok(!t.second.sent.some(([, p]) => p && p.resumed));
+  assert.equal(t.registry.size(), 1);
+  assert.equal(t.contextCalls.length, 2);
+});
+
+test("a deadline that passes while the reattach is authorizing is honoured", async () => {
+  let advance = () => {};
+  const t = twoSockets({ fetchContext: async () => { advance(); return CONTEXT; } });
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.socket.fire("disconnect");
+  t.clock.t += 29000;
+  advance = () => { t.clock.t += 2000; };
+  t.second.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(stopCalls(t.adapters[0]), 1);
+  assert.equal(t.adapters.length, 2);
+});
+
+test("the same user starting a different chat gets its own run and never reattaches another", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.socket.fire("disconnect");
+  t.clock.t += 5000;
+  t.second.fire("start-nova-sonic", { ...IDS, session_id: S2 });
+  await tick();
+  assert.equal(t.adapters.length, 2);
+  assert.deepEqual(t.adapters[0].calls, []);
+  assert.equal(t.registry.size(), 2);
+  assert.ok(!t.second.sent.some(([, p]) => p && p.resumed));
+
+  // a different user never reattaches the first chat
+  const other = addSocket(t, { id: "sock3", userId: "u2" });
+  t.clock.t += 5000;
+  other.extra.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.equal(t.adapters.length, 3);
+  assert.equal(t.registry.size(), 3);
+});
+
+test("a rejected start leaves an active run and its UI alone", async () => {
+  const t = setup({
+    fetchContext: async (arg) => {
+      if (arg.ids.patient_id === P2) throw new VoiceContextError("Voice is turned off for this patient.");
+      return CONTEXT;
+    },
+    verifySessionOwnership: async (id) => ({ authorized: id !== S2 }),
+  });
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.adapters[0].sink.ready();
+  const attempts = [
+    { session_id: "nope" }, // invalid
+    { session_id: S2 }, // not owned
+    { patient_id: P2 }, // context denied
+  ];
+  for (const patch of attempts) {
+    t.clock.t += 5000;
+    t.socket.sent.length = 0;
+    t.socket.fire("start-nova-sonic", { ...IDS, ...patch });
+    await tick();
+    assert.deepEqual(t.socket.names(), ["nova-error"], JSON.stringify(patch));
+  }
+  assert.equal(stopCalls(t.adapters[0]), 0);
+  t.socket.fire("audio-input", { data: "still" });
+  assert.deepEqual(t.adapters[0].calls, [["audio", "still"]]);
+  assert.equal(t.registry.size(), 1);
+});
+
+test("a second start while this socket's own start is in flight is rejected without disturbing it", async () => {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const t = setup({ fetchContext: async () => { await hold; return CONTEXT; } });
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  t.clock.t += 5000;
+  t.socket.fire("start-nova-sonic", IDS);
+  await tick();
+  assert.deepEqual(t.socket.names(), ["nova-error"]);
+  release();
+  await tick();
+  assert.equal(t.adapters.length, 1);
+  t.adapters[0].sink.ready();
+  assert.equal(t.socket.names().at(-1), "voice-started");
+});
+
+// ─── factory ────────────────────────────────────────────────────────────────
+
+const base = { ids: IDS, userId: "u1", token: "tok" };
+
+test("factory picks AgentCore when configured and local otherwise", () => {
+  const agent = createVoiceAdapter({ ...base, context: CONTEXT, config: { voiceAgentArn: "arn", agentCoreRegion: "ca-central-1" } });
+  assert.equal(agent.kind, "agentcore");
+  const local = createVoiceAdapter({ ...base, context: CONTEXT, config: { voiceAgentArn: "", baseEnv: {} }, deps: {} });
+  assert.equal(local.kind, "local");
+});
+
+test("factory passes the start timeout to the AgentCore handshake", async () => {
+  let seen;
+  const adapter = createVoiceAdapter({
+    ...base, context: CONTEXT, config: { voiceAgentArn: "arn", startTimeoutMs: 1234 },
+    deps: { connectAgent: async (opts) => { seen = opts; throw new Error("stop here"); } },
+  });
+  await assert.rejects(adapter.start(sinkRecorder().sink));
+  assert.equal(seen.handshakeTimeoutMs, 1234);
+});
+
+test("factory refuses voice_tts, disabled, unknown and non-sonic models", () => {
+  const config = { voiceAgentArn: "arn" };
+  const cases = [
+    [{ ...CONTEXT, module: "voice_tts", model: null }, "unsupported_mode"],
+    [{ ...CONTEXT, model: { ...MODEL, enabled: false } }, "unsupported_model"],
+    [{ ...CONTEXT, model: null }, "unsupported_model"],
+    [{ ...CONTEXT, model: { ...MODEL, implementation: "other" } }, "unsupported_model"],
+    [{ ...CONTEXT, module: "mystery" }, "unsupported_model"],
+  ];
+  for (const [context, reason] of cases) {
+    assert.throws(() => createVoiceAdapter({ ...base, context, config }), (e) => e instanceof VoiceUnavailableError && e.reason === reason);
+  }
+});
+
+test("init config carries the resolved model id and region from the context", () => {
+  const init = buildInitConfig({ context: CONTEXT, ids: IDS, userId: "u1", token: "tok", textGenerationEndpoint: "https://x" });
+  assert.equal(init.model_id, "amazon.nova-2-sonic-v1:0");
+  assert.equal(init.model_region, "us-east-1");
+  assert.equal(init.patient_prompt, "voice prompt");
+  assert.equal(init.voice_id, "amy");
+});
+
+// ─── context fetch ──────────────────────────────────────────────────────────
+
+test("fetchVoiceContext sends the secret header and validates the response", async () => {
+  let call;
+  const ok = (body, status = 200) => async (url, init) => { call = { url, init }; return { ok: status < 300, status, json: async () => body }; };
+  const body = await fetchVoiceContext({ ids: IDS, token: "tok", endpoint: "https://api", callbackToken: "sek", fetchImpl: ok(CONTEXT) });
+  assert.equal(body.voice_id, "amy");
+  assert.match(call.url, /mode=voice_context/);
+  assert.equal(call.init.headers["x-callback-token"], "sek");
+  assert.equal(call.init.headers.Authorization, "tok");
+
+  await assert.rejects(fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "", fetchImpl: ok(CONTEXT) }));
+  await assert.rejects(fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: ok({ session_id: "other" }) }));
+  await assert.rejects(
+    fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: ok({ error: "Voice not allowed" }, 422) }),
+    /Voice not allowed/,
+  );
+  await assert.rejects(
+    fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: ok({ error: "secret detail" }, 500) }),
+    /could not be loaded/,
+  );
+  await assert.rejects(
+    fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: ok({ error: "Voice is turned off for this group." }, 403) }),
+    /turned off for this group/,
+  );
+});
+
+test("fetchVoiceContext times out and follows the caller's abort", async () => {
+  const hang = (_url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  await assert.rejects(
+    fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: hang, timeoutMs: 10 }),
+    /timed out/,
+  );
+  const controller = new AbortController();
+  const pending = fetchVoiceContext({ ids: IDS, token: "t", endpoint: "https://api", callbackToken: "s", fetchImpl: hang, signal: controller.signal, timeoutMs: 60000 });
+  controller.abort();
+  await assert.rejects(pending, /timed out/);
+});
+
+// ─── adapters ───────────────────────────────────────────────────────────────
+
+function sinkRecorder() {
+  const events = [];
+  const sink = {};
+  for (const n of ["audio", "turnStart", "text", "ready", "diagnosis", "error", "ended", "failed"]) sink[n] = (a) => events.push([n, a]);
+  return { sink, events };
+}
+
+function fakeWs() {
+  const ws = new EventEmitter();
+  ws.readyState = 1; ws.sent = []; ws.send = (s) => ws.sent.push(JSON.parse(s)); ws.closed = 0;
+  ws.close = () => { ws.closed++; ws.emit("close", 1000, ""); };
+  return ws;
+}
+
+test("agentcore adapter sends init with the context, maps agent messages and client commands", async () => {
+  const ws = fakeWs();
+  const adapter = createAgentCoreAdapter({ initConfig: { session_id: S1, cognito_token: "tok" }, agentArn: "arn", region: "r", connect: async () => ws });
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  assert.deepEqual(ws.sent[0], { type: "init", session_id: S1, cognito_token: "tok" });
+  const msg = (m) => ws.emit("message", Buffer.from(JSON.stringify(m)));
+  msg({ type: "audio", data: "a" });
+  msg({ type: "user-turn-start" });
+  msg({ type: "text", text: "Nova Sonic ready", role: "assistant" });
+  msg({ type: "diagnosis_verdict", verdict: true });
+  msg({ type: "error", error: "stream_error", message: "m" });
+  assert.deepEqual(events.map(([n]) => n), ["audio", "turnStart", "text", "ready", "diagnosis", "ended"]);
+
+  adapter.sendAudio("x"); adapter.sendAudio("y"); adapter.endAudio(); adapter.setToken("t"); adapter.sendText("hi");
+  assert.deepEqual(ws.sent.slice(1).map((m) => m.type), ["start_audio", "audio", "audio", "end_audio", "set_token", "text"]);
+  adapter.stop();
+  assert.equal(ws.sent.at(-1).type, "end_session");
+});
+
+test("agentcore drops malformed records without throwing and keeps working", async () => {
+  const ws = fakeWs();
+  const adapter = createAgentCoreAdapter({ initConfig: {}, agentArn: "arn", region: "r", connect: async () => ws });
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  const raw = (s) => ws.emit("message", Buffer.from(s));
+  for (const bad of [
+    "null", "7", '"text"', "[]", "{}", '{"type":5}', '{"type":null}', '{"type":"text","text":5}',
+    '{"type":"text","text":"hi","role":{}}', '{"type":"audio"}', '{"type":"turn-start"}', '{"type":"user-text","text":null}',
+    '{"type":"diagnosis_complete"}', '{"type":"error","error":{}}', "not json",
+  ]) {
+    assert.doesNotThrow(() => raw(bad), bad);
+  }
+  assert.deepEqual(events, []);
+  raw('{"type":"text","text":"Nova Sonic ready"}');
+  assert.deepEqual(events.map(([n]) => n), ["text", "ready"]);
+});
+
+test("agentcore survives a sink that throws on a valid record", async () => {
+  const ws = fakeWs();
+  const adapter = createAgentCoreAdapter({ initConfig: {}, agentArn: "arn", region: "r", connect: async () => ws });
+  const { sink } = sinkRecorder();
+  sink.audio = () => { throw new Error("sink exploded"); };
+  await adapter.start(sink);
+  assert.doesNotThrow(() => ws.emit("message", Buffer.from('{"type":"audio","data":"a"}')));
+});
+
+test("agentcore invalid_model is terminal", async () => {
+  const ws = fakeWs();
+  const adapter = createAgentCoreAdapter({ initConfig: {}, agentArn: "arn", region: "r", connect: async () => ws });
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  ws.emit("message", Buffer.from(JSON.stringify({ type: "error", error: "invalid_model" })));
+  assert.equal(events[0][0], "failed");
+  assert.equal(events[0][1].reason, "invalid_model");
+});
+
+test("agentcore init carries the token refreshed while connecting", async () => {
+  const ws = fakeWs();
+  let release;
+  const adapter = createAgentCoreAdapter({
+    initConfig: { cognito_token: "old" }, agentArn: "arn", region: "r",
+    connect: () => new Promise((resolve) => { release = () => resolve(ws); }),
+  });
+  const started = adapter.start(sinkRecorder().sink);
+  adapter.setToken("fresh");
+  release();
+  await started;
+  assert.equal(ws.sent[0].cognito_token, "fresh");
+});
+
+test("stopping a stalled agentcore connect closes the pending socket and sends nothing", async () => {
+  const pending = fakeWs();
+  pending.readyState = 0;
+  let release;
+  const adapter = createAgentCoreAdapter({
+    initConfig: {}, agentArn: "arn", region: "r",
+    connect: ({ onSocket }) => new Promise((resolve) => { onSocket(pending); release = () => resolve(pending); }),
+  });
+  const started = adapter.start(sinkRecorder().sink);
+  adapter.stop();
+  assert.equal(pending.closed, 1);
+  release();
+  await started;
+  assert.deepEqual(pending.sent, []);
+});
+
+test("a connect that resolves after stop is closed without init", async () => {
+  const late = fakeWs();
+  let release;
+  const adapter = createAgentCoreAdapter({
+    initConfig: {}, agentArn: "arn", region: "r", connect: () => new Promise((resolve) => { release = () => resolve(late); }),
+  });
+  const started = adapter.start(sinkRecorder().sink);
+  adapter.stop();
+  release();
+  await started;
+  assert.equal(late.closed, 1);
+  assert.deepEqual(late.sent, []);
+});
+
+test("openWebSocket passes the handshake timeout and rejects a failed upgrade", async () => {
+  let created;
+  class Fake extends EventEmitter {
+    constructor(url, opts) { super(); created = { url, opts, ws: this }; }
+  }
+  const attempt = (fire) => {
+    const p = openWebSocket({ WebSocketImpl: Fake, url: "wss://x", headers: { h: 1 }, handshakeTimeoutMs: 777, onSocket: () => fire(() => created.ws) });
+    return p;
+  };
+  const opened = attempt(() => {});
+  assert.equal(created.opts.handshakeTimeout, 777);
+  created.ws.emit("open");
+  assert.equal(await opened, created.ws);
+
+  const errored = attempt(() => {});
+  created.ws.emit("error", new Error("timeout"));
+  await assert.rejects(errored, /timeout/);
+  const closed = attempt(() => {});
+  created.ws.emit("close");
+  await assert.rejects(closed, /closed before/);
+});
+
+function fakeChild(cmd) {
+  const c = new EventEmitter();
+  c.stdout = new PassThrough(); c.stderr = new EventEmitter();
+  c.stdin = Object.assign(new EventEmitter(), { writable: true, written: [], write(s) { this.written.push(JSON.parse(s)); } });
+  c.killed = 0;
+  c.kill = () => { c.killed++; c.emit("close", 0); };
+  c.cmd = cmd;
+  return c;
+}
+
+function localSetup(extra = {}) {
+  const spawned = [];
+  const adapter = createLocalSonicAdapter({
+    env: { context: CONTEXT, ids: IDS, userId: "u1" }, token: "tok", baseEnv: {},
+    getCredentials: async () => ({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }),
+    spawnImpl: (cmd, args, opts) => { const c = fakeChild(cmd); c.env = opts.env; spawned.push(c); return c; },
+    ...extra,
+  });
+  return { adapter, spawned };
+}
+
+test("local adapter buffers split stdout lines, gates audio on ready, and retries with python", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  spawned[0].emit("error", Object.assign(new Error("nope"), { code: "ENOENT" }));
+  assert.equal(spawned[1].cmd, "python");
+
+  const child = spawned[1];
+  adapter.sendAudio("early");
+  assert.equal(child.stdin.written.length, 0);
+  child.stdout.write('{"type":"text","text":"Nova Son');
+  child.stdout.write('ic ready"}\n');
+  await tick();
+  assert.deepEqual(events.map(([n]) => n), ["text", "ready"]);
+  adapter.sendAudio("a");
+  adapter.setToken("new");
+  adapter.sendText("typed");
+  assert.deepEqual(child.stdin.written.map((m) => m.type), ["start_audio", "audio", "set_token", "text"]);
+  assert.equal(child.stdin.written.at(-1).text, "typed");
+});
+
+test("local adapter reports Python missing once when both interpreters are absent", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  spawned[0].emit("error", Object.assign(new Error("nope"), { code: "ENOENT" }));
+  spawned[1].emit("error", Object.assign(new Error("nope"), { code: "ENOENT" }));
+  assert.deepEqual(events, [["failed", { reason: "spawn_failed", message: "Python not found" }]]);
+});
+
+test("local adapter decodes multibyte characters split across chunks", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  const bytes = Buffer.from('{"type":"user-text","text":"café 😀"}\n');
+  const cut = bytes.indexOf(0xf0) + 2;
+  spawned[0].stdout.write(bytes.subarray(0, cut));
+  spawned[0].stdout.write(bytes.subarray(cut));
+  await tick();
+  assert.deepEqual(events, [["text", { text: "café 😀", role: "user" }]]);
+});
+
+test("local adapter ends the run on an oversized unterminated line", async () => {
+  const { adapter, spawned } = localSetup({ maxPartialLineBytes: 64 });
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  spawned[0].stdout.write("x".repeat(100));
+  await tick();
+  assert.equal(events[0][0], "failed");
+  assert.equal(events[0][1].reason, "output_overflow");
+});
+
+test("a dead child pipe cannot crash the server and later writes are dropped", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink } = sinkRecorder();
+  await adapter.start(sink);
+  const child = spawned[0];
+  child.stdout.write('{"type":"text","text":"Nova Sonic ready"}\n');
+  await tick();
+  assert.doesNotThrow(() => child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" })));
+  assert.equal(child.killed, 1);
+  const before = child.stdin.written.length;
+  adapter.sendText("x"); adapter.setToken("t");
+  assert.equal(child.stdin.written.length, before);
+});
+
+test("local adapter drops malformed JSON records without throwing and keeps working", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  const out = spawned[0].stdout;
+  for (const bad of [
+    "null", "7", "[]", "{}", '{"type":5}', '{"type":"text","text":5}', '{"type":"text","text":"x","role":3}',
+    '{"type":"audio"}', '{"type":"turn-start"}', '{"type":"error","error":null}',
+  ]) {
+    assert.doesNotThrow(() => out.write(`${bad}\n`), bad);
+  }
+  await tick();
+  assert.deepEqual(events, []);
+  out.write('{"type":"text","text":"Nova Sonic ready"}\n');
+  await tick();
+  assert.deepEqual(events.map(([n]) => n), ["text", "ready"]);
+});
+
+test("local adapter reports invalid_model from the child as terminal", async () => {
+  const { adapter, spawned } = localSetup();
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  spawned[0].stdout.write('{"type":"error","error":"invalid_model","message":"m"}\n');
+  await tick();
+  assert.equal(events[0][0], "failed");
+  assert.equal(events[0][1].reason, "invalid_model");
+});
+
+test("local adapter spawns with the latest token, even after a refresh during credentials or before the retry", async () => {
+  let release;
+  const first = localSetup({ getCredentials: () => new Promise((resolve) => { release = () => resolve({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }); }) });
+  const started = first.adapter.start(sinkRecorder().sink);
+  first.adapter.setToken("fresh");
+  release();
+  await started;
+  assert.equal(first.spawned[0].env.COGNITO_TOKEN, "fresh");
+
+  const retry = localSetup();
+  await retry.adapter.start(sinkRecorder().sink);
+  retry.adapter.setToken("later");
+  retry.spawned[0].emit("error", Object.assign(new Error("nope"), { code: "ENOENT" }));
+  assert.equal(retry.spawned[1].env.COGNITO_TOKEN, "later");
+});
+
+test("stopping during credential loading never spawns", async () => {
+  let release;
+  const { adapter, spawned } = localSetup({ getCredentials: () => new Promise((resolve) => { release = () => resolve({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }); }) });
+  const started = adapter.start(sinkRecorder().sink);
+  adapter.stop();
+  release();
+  await started;
+  assert.equal(spawned.length, 0);
+});

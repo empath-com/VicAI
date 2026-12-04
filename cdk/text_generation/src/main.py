@@ -12,6 +12,9 @@ from helpers.cohere_embeddings import CohereBedrockEmbeddings
 
 from helpers.streaming import format_streaming_response, get_cognito_token, publish_to_appsync, set_stream_callback_url
 from helpers.authz import authorize_generation, message_belongs_to_chat
+from helpers.voice_context import (
+    VoiceContextError, build_voice_context, caller_is_trusted, stream_callback_token,
+)
 from helpers.conversation import get_default_system_prompt, get_initial_student_query, get_student_query
 from helpers.seed_prompt import seed_prompt
 from shared.models import ModelSelectionError, get_text_model, require
@@ -232,13 +235,12 @@ def get_system_prompt(simulation_group_id):
         """, (simulation_group_id,))
 
         result = cur.fetchone()
-        logger.info(f"Query result: {result}")
         system_prompt = result[0] if result else None
 
         cur.close()
 
         if system_prompt and system_prompt.strip():
-            logger.info(f"System prompt for simulation_group_id {simulation_group_id} found: {system_prompt}")
+            logger.info(f"System prompt for simulation_group_id {simulation_group_id} found ({len(system_prompt)} characters)")
             return system_prompt
         else:
             logger.warning(f"No system prompt configured for simulation_group_id={simulation_group_id}, using default")
@@ -269,7 +271,6 @@ def get_persona_details(persona_id):
         """, (persona_id,))
 
         result = cur.fetchone()
-        logger.info(f"Query result: {result}")
 
         cur.close()
 
@@ -277,8 +278,7 @@ def get_persona_details(persona_id):
             persona_name, persona_age, persona_prompt = result
             persona_prompt = seed_prompt(persona_prompt, DEFAULT_PERSONA_PROMPT)
             llm_completion = True
-            logger.info(f"persona details found for persona_id {persona_id}: "
-                        f"Name: {persona_name}, Age: {persona_age}, Prompt: {persona_prompt}, LLM Completion: {llm_completion}")
+            logger.info(f"persona details found for persona_id {persona_id} (prompt {len(persona_prompt or '')} characters)")
             return persona_name, persona_age, persona_prompt, llm_completion
         else:
             logger.warning(f"No details found for persona_id {persona_id}")
@@ -314,6 +314,26 @@ def _matching_model():
     return get_text_model(_text_deployment(default_key("matching"))).chat_model(streaming=False)
 
 
+_LOGGED_MODES = frozenset(
+    {"chat", "voice_context", "debrief", "match", "test_debrief", "test_system_prompt"}
+)
+
+
+def _request_log_fields(event):
+    """Allowlisted request metadata; never headers, bodies, tokens or parameter values."""
+    request_context = event.get("requestContext") or {}
+    query = event.get("queryStringParameters") or {}
+    mode = query.get("mode", "chat") if isinstance(query, dict) else "chat"
+    return {
+        "resource": event.get("resource"),
+        "path": event.get("path"),
+        "httpMethod": event.get("httpMethod"),
+        "query_parameter_names": sorted(query) if isinstance(query, dict) else [],
+        "mode": mode if isinstance(mode, str) and mode in _LOGGED_MODES else "other",
+        "request_id": request_context.get("requestId"),
+    }
+
+
 def handler(event, context):
     set_stream_callback_url(None)
     api_request = "requestContext" in event
@@ -332,19 +352,16 @@ def handler(event, context):
         )
     # Version: 2024-01-15-empathy-fix-v2 - Force new deployment
     logger.info("🚀 STREAMING FUNCTION STARTED - Text Generation Lambda function is called!")
-    logger.info(f"� Event headers: {event.get('headers', {})}")
-    logger.info(f"🔍 FULL EVENT: {json.dumps(event, default=str)}")
-    
+    logger.info("Request: %s", json.dumps(_request_log_fields(event), default=str))
+
     # TODO(refactor): Extract auth token extraction and JWT parsing into a helper function
     # Extract the user's Cognito token from the API Gateway event
     auth_token = None
-    if 'headers' in event:
+    if event.get('headers'):
         headers = event['headers']
         auth_token = headers.get('Authorization') or headers.get('authorization')
-        logger.info(f"🔍 Found headers: {list(headers.keys())}")
-    
+
     if auth_token:
-        logger.info(f"🎫 Raw auth token: {auth_token[:30]}...")
         # Extract JWT token from Bearer format if present
         if auth_token.startswith('Bearer '):
             jwt_token = auth_token[7:]  # Remove 'Bearer ' prefix
@@ -353,9 +370,9 @@ def handler(event, context):
         
         # Store the JWT token for AppSync authentication
         get_cognito_token.current_token = f"Bearer {jwt_token}"
-        logger.info(f"✅ Cognito JWT token extracted and stored: Bearer {jwt_token[:20]}...")
+        logger.info("Cognito token stored for AppSync authentication")
     else:
-        logger.warning(f"❌ No Authorization header found. Available headers: {list(headers.keys()) if 'headers' in locals() else 'No headers'}")
+        logger.warning("No Authorization header found")
 
     # TODO(refactor): Extract parameter extraction and validation into a helper function
     query_params = event.get("queryStringParameters") or {}
@@ -401,6 +418,12 @@ def handler(event, context):
             "body": json.dumps({"error": "Chat not found" if status == 404 else "Forbidden"}),
         }
 
+    # Server-only context: the socket server proves itself with the shared callback secret.
+    if mode == "voice_context" and not (
+        api_request and caller_is_trusted(event.get("headers"), stream_callback_token())
+    ):
+        return authorization_error(403)
+
     if api_request:
         status, session_id = authorize_generation(
             connect_to_db, authorizer.get("email"), mode, session_id, simulation_group_id, persona_id,
@@ -409,7 +432,7 @@ def handler(event, context):
         if status is not None:
             return authorization_error(status)
 
-    stream = mode not in ("debrief", "match", "test_debrief", "test_system_prompt") and (
+    stream = mode not in ("debrief", "match", "test_debrief", "test_system_prompt", "voice_context") and (
         query_params.get("stream", "false").lower() == "true"
     )
 
@@ -425,6 +448,29 @@ def handler(event, context):
                 "Access-Control-Allow-Methods": "*",
             },
             "body": json.dumps({"error": message}),
+        }
+
+    if mode == "voice_context":
+        try:
+            with connect_to_db().cursor() as cur:
+                context = build_voice_context(
+                    cur, session_id=session_id, group_id=simulation_group_id, persona_id=persona_id,
+                    get_parameter=get_parameter, region=REGION,
+                )
+        except VoiceContextError as exc:
+            return generation_error(exc.status, str(exc))
+        except Exception as exc:
+            logger.error("Could not resolve voice context (%s)", type(exc).__name__)
+            return generation_error(500, "Internal server error")
+        return {
+            "statusCode": 200,
+            "headers": {
+                "Content-Type": "application/json",
+                "Access-Control-Allow-Headers": "*",
+                "Access-Control-Allow-Origin": _get_cors_origin(event),
+                "Access-Control-Allow-Methods": "*",
+            },
+            "body": json.dumps(context),
         }
 
     preview_key = None
@@ -792,9 +838,7 @@ def handler(event, context):
     body = {} if event.get("body") is None else json.loads(event.get("body"))
     question = body.get("message_content", "")
     
-    logger.info(f"🔍 RAW BODY: {event.get('body')}")
-    logger.info(f"🔍 PARSED BODY: {body}")
-    logger.info(f"🔍 QUESTION: '{question}'")
+    logger.info("Request body: %d bytes, question length %d", len(event.get("body") or ""), len(question or ""))
 
     if not question:
         logger.info(f"Start of conversation. Creating conversation history table in DynamoDB.")
@@ -812,11 +856,9 @@ def handler(event, context):
         except Exception as e:
             logger.error(f"Failed to cache key questions: {e}")
     else:
-        logger.info(f"Processing student question: {question}")
+        logger.info("Processing student question (%d characters)", len(question))
         student_query = get_student_query(question)
         is_initial_prompt = False
-        
-    logger.info(f"🔍 FINAL STUDENT QUERY: '{student_query}'")
 
     # ── Message Limit Check ──────────────────────────────────────────────
     if not is_initial_prompt:
@@ -919,7 +961,7 @@ def handler(event, context):
     try:
         logger.info("Generating response from the LLM.")
         
-        logger.info(f"🚀 CALLING get_response with query: '{student_query}'")
+        logger.info("Calling get_response (query length %d)", len(student_query))
         response = get_response(
             query=student_query,
             patient_name=patient_name,

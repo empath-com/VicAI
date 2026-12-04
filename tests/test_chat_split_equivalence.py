@@ -55,6 +55,10 @@ def test_original_declarations_moved_exactly_once():
         and any(kw.arg == "timeout" for kw in node.keywords)
     )
     callback.keywords.append(ast.keyword(arg="allow_redirects", value=ast.Constant(False)))
+    # Intentional: the JWT prefix is no longer logged.
+    token_getter = next(node for node in frozen if isinstance(node, ast.FunctionDef) and node.name == "get_cognito_token")
+    branch = next(node for node in token_getter.body if isinstance(node, ast.If))
+    branch.body = [node for node in branch.body if not isinstance(node, ast.Expr)]
     original = _declarations(n for n in frozen if getattr(n, "name", None) not in _ROUTED_DECLARATIONS)
     split = Counter()
     for module in _MODULES:

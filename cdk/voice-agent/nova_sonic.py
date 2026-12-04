@@ -95,6 +95,28 @@ CHANNELS = 1
 # Model — Nova Sonic 2.0
 # ---------------------------------------------------------------------------
 MODEL_ID = "amazon.nova-2-sonic-v1:0"
+# Nova Sonic is only served from us-east-1 today.
+MODEL_REGION = "us-east-1"
+# Exact copy of `allowed_model_ids` for the enabled speech entries in
+# shared/models/catalogue.json (the image cannot read it; a test keeps them equal).
+ALLOWED_MODEL_IDS = ("amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0")
+_AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d+")
+
+
+def select_model(model_id=None, model_region=None):
+    """Return the (model ID, region) to open, defaulting to today's values.
+
+    Only the explicitly enabled speech model IDs (optionally behind a regional
+    inference-profile prefix) and a plausible region are accepted, so a bad init
+    message cannot point the bidirectional stream at another or disabled model.
+    """
+    model_id = MODEL_ID if model_id in (None, "") else model_id
+    model_region = MODEL_REGION if model_region in (None, "") else model_region
+    if not isinstance(model_id, str) or model_id not in ALLOWED_MODEL_IDS:
+        raise ValueError("Unsupported speech model ID")
+    if not isinstance(model_region, str) or not _AWS_REGION.fullmatch(model_region):
+        raise ValueError("Unsupported speech model region")
+    return model_id, model_region
 
 # If the student's last transcript was this many words or fewer, re-inject the
 # role anchor before the next audio turn. Short/ambiguous inputs (greetings,
@@ -233,12 +255,11 @@ class NovaSonic:
     def __init__(self, websocket, voice_id=None, session_id=None, region=None,
                  patient_name="", patient_prompt="", patient_id="",
                  simulation_group_id="", llm_completion=False, extra_system_prompt="",
-                 user_id=None, cognito_token="", text_generation_endpoint=""):
+                 user_id=None, cognito_token="", text_generation_endpoint="",
+                 model_id=None, model_region=None):
         self.ws = websocket
         self.user_id = user_id or os.getenv("USER_ID")
-        self.model_id = MODEL_ID
-        # Nova Sonic is only available in us-east-1 regardless of deployment region
-        self.region = "us-east-1"
+        self.model_id, self.region = select_model(model_id, model_region)
         self.deployment_region = region or os.getenv("AWS_REGION", "us-east-1")
 
         self.client = None
@@ -1307,6 +1328,7 @@ class NovaSonic:
         - "end_session" → gracefully shut down
         - "interrupt"   → force-close the stream (e.g. user navigated away)
         - "set_voice"   → change the AI voice mid-session
+        - "set_token"   → replace the Cognito token used for matching calls
         """
         audio_started = False
 
@@ -1351,6 +1373,13 @@ class NovaSonic:
                     if self.is_active:
                         await self.end_session()
                         await self.start_session()
+
+                elif msg_type == "set_token":
+                    # Id tokens expire after an hour; the socket server forwards the refreshed one.
+                    token = msg.get("token")
+                    if isinstance(token, str) and token.strip():
+                        self.cognito_token = token
+                        logger.info("Cognito token refreshed")
 
                 elif msg_type == "end_session":
                     logger.info("Client requested session end")
