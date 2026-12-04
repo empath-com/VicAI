@@ -12,7 +12,8 @@ function normalizeRows(rows, numericFields = []) {
 
 // Groups the caller may read: same organization as the caller, and administrator,
 // creator, group instructor or instructor enrollment.
-function ownedGroupIds(sql, email, isAdmin) {
+function ownedGroupIds(sql, email, isAdmin, isSuperAdmin) {
+  if (isSuperAdmin) return sql`(SELECT simulation_group_id FROM "simulation_groups")`;
   if (isAdmin) {
     return sql`(
       SELECT og.simulation_group_id
@@ -25,7 +26,7 @@ function ownedGroupIds(sql, email, isAdmin) {
     SELECT og.simulation_group_id
     FROM "simulation_groups" og
     JOIN "users" cu ON cu.user_email = ${email}
-    WHERE cu.organization_id = og.organization_id
+    WHERE cu.organization_id IS NOT DISTINCT FROM og.organization_id
       AND (
         og.created_by = cu.user_id
         OR EXISTS (SELECT 1 FROM "group_instructors" gi WHERE gi.simulation_group_id = og.simulation_group_id AND gi.user_id = cu.user_id)
@@ -39,7 +40,7 @@ function ownedGroupIds(sql, email, isAdmin) {
 
 module.exports = {
   "GET /instructor/conversation_analytics": async ({
-    event, sqlConnection: sql, response, userEmailAttribute, userRoles, logger,
+    event, sqlConnection: sql, response, userEmailAttribute, userRoles, isSuperAdmin, logger,
   }) => {
     const query = event.queryStringParameters || {};
     const groupId = query.simulation_group_id || null;
@@ -48,7 +49,7 @@ module.exports = {
 
     try {
       const isAdmin = userRoles.includes("admin");
-      if (isAdmin) {
+      if (isAdmin && !isSuperAdmin) {
         const [caller] = await sql`
           SELECT organization_id FROM "users" WHERE user_email = ${userEmailAttribute};
         `;
@@ -59,7 +60,7 @@ module.exports = {
         }
       }
 
-      const owned = ownedGroupIds(sql, userEmailAttribute, isAdmin);
+      const owned = ownedGroupIds(sql, userEmailAttribute, isAdmin, isSuperAdmin);
       const groups = await sql`
         SELECT sg.simulation_group_id, sg.group_name
         FROM "simulation_groups" sg

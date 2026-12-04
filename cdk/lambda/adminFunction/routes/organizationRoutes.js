@@ -1,11 +1,14 @@
 const { organizationColumns, pickProvided, rejectInvalidSelection, assignments } = require("../../lib/shared/modelFields");
+const { requireTargetOrganization } = require("./organizationScope");
 
 module.exports = {
   // ── Organization CRUD ──────────────────────────────────────────────
-  async "GET /admin/organizations"({ sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/organizations"({ sqlConnection: sqlConnectionTableCreator, response, logger, scope }) {
     try {
       const orgs = await sqlConnectionTableCreator`
-            SELECT * FROM "organizations" ORDER BY created_at DESC;
+            SELECT * FROM "organizations"
+            ${scope.superAdmin ? sqlConnectionTableCreator`` : sqlConnectionTableCreator`WHERE organization_id = ${scope.organizationId}`}
+            ORDER BY created_at DESC;
           `;
       response.body = JSON.stringify(orgs);
     } catch (err) {
@@ -15,13 +18,15 @@ module.exports = {
     }
   },
 
-  async "GET /admin/organization"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/organization"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
+        if (!requireTargetOrganization(ctx, organization_id)) return;
         const org = await sqlConnectionTableCreator`
               SELECT * FROM "organizations"
               WHERE organization_id = ${organization_id};

@@ -1174,11 +1174,36 @@ paths:
     post:
       tags:
         - Admin
-      summary: Restore default empathy evaluation prompt
+      summary: Restore an empathy prompt from content or a history entry
       operationId: admin_restore_empathy_prompt_POST
+      parameters:
+        - in: query
+          name: history_id
+          schema: { type: string, format: uuid }
+          description: ID of the organization history entry or global seed to restore
+        - in: query
+          name: organization_id
+          schema: { type: string, format: uuid }
+          description: Target organization unless overridden in the body
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+                  description: Write destination. Only super admins may explicitly target null (global).
+                prompt_content:
+                  type: string
+                  description: Required when history_id is omitted
+                empathy_tool:
+                  type: string
       responses:
         "200":
-          description: Default empathy prompt restored successfully
+          description: Empathy prompt restored successfully
           content:
             application/json:
               schema:
@@ -1186,7 +1211,7 @@ paths:
                 properties:
                   message:
                     type: string
-                    example: "Default empathy prompt restored successfully"
+                    example: "Empathy prompt restored successfully"
         "401":
           description: Unauthorized
         "500":
@@ -5164,7 +5189,9 @@ paths:
         "200":
           description: Enrollment created successfully
         "400":
-          description: Bad Request
+          description: Target must be an instructor or admin and must match the group's organization when it has one
+        "403":
+          description: Group is outside the caller's organization
         "500":
           description: Internal Server Error
       security:
@@ -5574,20 +5601,20 @@ paths:
     delete:
       tags:
         - Admin
-      summary: Delete all enrolments for an instructor
+      summary: Delete instructor enrolments within the caller's scope
       operationId: admin_delete_instructor_enrolments_DELETE
+      parameters:
+        - in: query
+          name: instructor_email
+          description: Required unless instructor_email is supplied in the body
+          schema: { type: string, format: email }
       requestBody:
-        required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - instructor_email
               properties:
-                instructor_email:
-                  type: string
-                  description: Email of the instructor whose enrolments are to be deleted
+                instructor_email: { type: string, format: email }
       responses:
         "200":
           description: Instructor enrolments deleted successfully
@@ -5609,6 +5636,8 @@ paths:
                   error:
                     type: string
                     example: "instructor_email is required"
+        "403":
+          description: Target is not staff in the caller's organization
         "500":
           description: Internal Server Error
       security:
@@ -6260,6 +6289,54 @@ paths:
           description: Bad Request
         "500":
           description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/user_organization:
+    <<: *commonOptions
+    put:
+      tags:
+        - Admin
+      summary: Assign or clear an instructor or admin organization (super admin only)
+      operationId: admin_user_organization_PUT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_email, organization_id]
+              properties:
+                user_email:
+                  type: string
+                  format: email
+                organization_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        "200":
+          description: Organization assignment updated and foreign instructor enrollments removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_email, organization_id, removed_instructor_enrollments]
+                properties:
+                  user_email: { type: string, format: email }
+                  organization_id: { type: string, format: uuid, nullable: true }
+                  removed_instructor_enrollments: { type: integer, minimum: 0 }
+        "400":
+          description: Invalid request or user is not an instructor or admin
+        "403":
+          description: Super admin required
+        "404":
+          description: User or organization not found
       security:
         - adminAuthorizer: []
       x-amazon-apigateway-integration:

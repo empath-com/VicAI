@@ -1,5 +1,5 @@
 const { handleAiAnalyticsQuery } = require("../analytics/aiAnalyticsHandler");
-const { requireOrganization } = require("./organizationScope");
+const { requireGroup } = require("./organizationScope");
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const backfillLimit = 25;
@@ -23,8 +23,7 @@ module.exports = {
     }
 
     try {
-      const organizationId = await requireOrganization(ctx);
-      if (!organizationId) return;
+      const { organizationId } = ctx.scope;
       return { question, ...await handleAiAnalyticsQuery(sqlConnection, organizationId, question) };
     } catch (error) {
       // Do not log model SQL, raw analytics rows, or database error messages that quote them.
@@ -51,18 +50,8 @@ module.exports = {
     }
 
     try {
-      const organizationId = await requireOrganization(ctx);
-      if (!organizationId) return;
-      if (groupId) {
-        const [group] = await sqlConnection`
-          SELECT simulation_group_id FROM simulation_groups
-          WHERE simulation_group_id = ${groupId} AND organization_id = ${organizationId};
-        `;
-        if (!group) {
-          response.statusCode = 403;
-          return { error: "Forbidden: simulation group is outside your organization or does not exist" };
-        }
-      }
+      const { superAdmin, organizationId } = ctx.scope;
+      if (groupId && !await requireGroup(ctx, groupId)) return;
       const functionName = process.env.TEXT_GEN_FUNCTION_NAME;
       if (!functionName) {
         response.statusCode = 500;
@@ -77,7 +66,7 @@ module.exports = {
         JOIN enrollments e ON e.enrollment_id = si.enrollment_id
         JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
         LEFT JOIN conversation_analytics_jobs j ON j.chat_id = c.chat_id
-        WHERE g.organization_id = ${organizationId}
+        WHERE (${superAdmin} OR g.organization_id = ${organizationId})
           AND (${groupId ?? null}::uuid IS NULL OR g.simulation_group_id = ${groupId ?? null}::uuid)
           AND g.analytics_enabled AND e.enrollment_type = 'student' AND c.status = 'concluded'
           AND (j.chat_id IS NULL OR (j.attempts < ${MAX_ATTEMPTS} AND
@@ -123,15 +112,14 @@ module.exports = {
   async "GET /admin/conversation_analytics_backfill_status"(ctx) {
     const { response, sqlConnection, logger } = ctx;
     try {
-      const organizationId = await requireOrganization(ctx);
-      if (!organizationId) return;
+      const { superAdmin, organizationId } = ctx.scope;
       const scope = sqlConnection`
         FROM chats c
         JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
         JOIN enrollments e ON e.enrollment_id = si.enrollment_id
         JOIN simulation_groups g ON g.simulation_group_id = e.simulation_group_id
         LEFT JOIN conversation_analytics_jobs j ON j.chat_id = c.chat_id
-        WHERE g.organization_id = ${organizationId} AND e.enrollment_type = 'student'
+        WHERE (${superAdmin} OR g.organization_id = ${organizationId}) AND e.enrollment_type = 'student'
           AND g.analytics_enabled AND c.status = 'concluded'
       `;
       const [counts, failures] = await Promise.all([

@@ -67,7 +67,7 @@ const token = session.tokens?.idToken?.toString();
 |---|---|---|
 | `studentAuthorizer` | Student | `/student/*` |
 | `instructorAuthorizer` | Instructor | `/instructor/*` |
-| `adminAuthorizer` | Admin | `/admin/*` |
+| `adminAuthorizer` | Organization admin or super admin | `/admin/*` |
 
 **Important:** Roles are NOT hierarchical. Having `admin` does NOT grant access to `/instructor/*` or `/student/*` endpoints. Each role's endpoints require the corresponding authorizer.
 
@@ -82,7 +82,7 @@ When no email query parameter is provided, the handler automatically uses the to
 Beyond the API Gateway authorizer (JWT validation), backend handlers perform a secondary role check against the database:
 
 - **Instructor endpoints** verify the authenticated user has `instructor` or `admin` in their DB `roles` array. If not, the request is rejected with **403 Forbidden**.
-- **Admin endpoints** grant access if the user has `admin` in EITHER the Cognito `admin` group (from `cognito:groups` JWT claim) OR the database `roles` array. This allows fresh deployers to bootstrap admin access via the Cognito group without needing direct DB access.
+- **Admin endpoints** grant access to users with the DB `admin` role or the Cognito `admin` or `superadmin` group. Ordinary admins need an organization and are limited to it. Only members of the Cognito `superadmin` group may administer organizations, work across organizations, or change global settings. See [Admin roles and route scopes](ADMIN_ROLES.md).
 
 ### CORS Origin Restriction
 
@@ -4084,15 +4084,16 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/lowe
 
 ### Enroll Instructor
 
-Assign an instructor to a simulation group.
+Assign an instructor or admin to a simulation group. For every caller, including a super admin, the target must have a staff role and must belong to the group's organization if the group has one. An ineligible target returns `400`.
 
 **Endpoint:** `POST /admin/enroll_instructor`
+
+**Query parameter:** `simulation_group_id` (required).
 
 **Request Body:**
 
 ```json
 {
-  "simulation_group_id": "uuid",
   "instructor_email": "instructor@example.com"
 }
 ```
@@ -4106,24 +4107,24 @@ Assign an instructor to a simulation group.
 
 ```json
 {
-  "message": "Instructor enrolled and patients linked successfully"
+  "message": "Instructor enrolled and patients linked successfully."
 }
 ```
 
 **Example (cURL):**
 
 ```bash
-curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/enroll_instructor" \
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/enroll_instructor?simulation_group_id=uuid" \
   -H "Authorization: eyJraWQiOiJ..." \
   -H "Content-Type: application/json" \
-  -d '{"simulation_group_id": "uuid", "instructor_email": "instructor@example.com"}'
+  -d '{"instructor_email": "instructor@example.com"}'
 ```
 
 ---
 
 ### Delete Instructor Enrollments
 
-Remove all enrollments for an instructor.
+Remove instructor enrollments. An organization admin can target only staff in their own organization and removes only instructor enrollments in that organization's groups. An out-of-scope target returns `403`.
 
 **Endpoint:** `DELETE /admin/delete_instructor_enrolments`
 
@@ -4210,7 +4211,7 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/group
 
 ### Get Instructor Preview Chats
 
-Get an instructor's Student View chats for a simulation group. The route requires admin access but does not check organization membership.
+Get an instructor's Student View chats for a simulation group. The group must belong to the caller's organization unless the caller is a super admin.
 
 **Endpoint:** `GET /admin/instructorPreviewChats`
 
@@ -4631,7 +4632,7 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/upda
 
 ### Restore Empathy Prompt
 
-Restore the default empathy evaluation prompt.
+Restore from `?history_id=<uuid>` or provide `prompt_content` in the body. An organization admin may copy their own history or a global seed into their organization, but may not write to global history. A body `organization_id` overrides the query parameter, including explicit JSON `null` (global, super admins only). With no target, a super admin restores a history entry in its original organization or global scope.
 
 **Endpoint:** `POST /admin/restore_empathy_prompt`
 
@@ -4639,14 +4640,14 @@ Restore the default empathy evaluation prompt.
 
 ```json
 {
-  "message": "Default empathy prompt restored successfully"
+  "message": "Empathy prompt restored successfully"
 }
 ```
 
 **Example (cURL):**
 
 ```bash
-curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/restore_empathy_prompt" \
+curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/restore_empathy_prompt?history_id=<uuid>" \
   -H "Authorization: eyJraWQiOiJ..." \
   -H "Content-Type: application/json"
 ```
@@ -4654,6 +4655,8 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/rest
 ---
 
 ## Organization Management
+
+**Assign or clear a user's organization (super admin only):** `PUT /admin/user_organization` takes JSON `{ "user_email": "staff@example.test", "organization_id": "organization UUID" }`. Use JSON `null` to clear the assignment. The same transaction removes instructor enrollments and group-instructor links in groups with a non-null organization other than the destination. Student enrollments and groups without an organization are unaffected. A successful response contains `user_email`, `organization_id`, and `removed_instructor_enrollments`. Returns `400` for invalid input or a user without an instructor/admin role, `403` for a non-super admin, and `404` for an unknown user or organization.
 
 ### Get Model Catalogue
 
@@ -4667,19 +4670,19 @@ Return the full model catalogue, including disabled entries and the catalogue de
 
 ### Update Group Model Settings
 
-Set a group's empathy judge, empathy sample and debrief models. The group must belong to the caller's organization.
+Set a group's empathy judge, empathy sample and debrief models. The group must belong to the caller's organization unless the caller is a super admin.
 
 **Endpoint:** `PUT /admin/group_model_settings?simulation_group_id=<id>`
 
 **Request Body:** same as `PUT /instructor/group_model_settings`.
 
-**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body. Both groups outside the caller's organization and unknown groups return `403` to avoid disclosing whether a group exists. `404` means the group disappeared after authorization.
+**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body. An organization admin gets `403` for an out-of-scope or unknown group. A super admin gets `404` for an unknown group.
 
 ---
 
 ### Get All Organizations
 
-List all organizations.
+List the caller's organization, or all organizations for a super admin.
 
 **Endpoint:** `GET /admin/organizations`
 
@@ -4744,7 +4747,7 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/organ
 
 ### Create Organization
 
-Create a new organization.
+Create a new organization (super admin only).
 
 **Endpoint:** `POST /admin/create_organization`
 
@@ -4828,7 +4831,7 @@ curl -X PUT "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/updat
 
 ### Delete Organization
 
-Delete an organization.
+Delete an organization (super admin only).
 
 **Endpoint:** `DELETE /admin/delete_organization`
 
@@ -5446,7 +5449,7 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/upda
 
 ## Dashboard Statistics
 
-All four endpoints are scoped to the administrator's organization and share these query parameters:
+All four endpoints are scoped to the administrator's organization (all organizations for a super admin) and share these query parameters:
 
 - `days` (integer, optional): Window in days. Trend endpoints default to 30; count endpoints are unbounded when omitted.
 - `simulation_group_id` (string, optional): Restrict to one simulation group
@@ -5540,7 +5543,7 @@ default is `ca.amazon.nova-lite-v1:0`; configure the profile with CDK context
 
 ### Ask an Analytics Question
 
-Answer a natural-language question about the administrator's organization.
+Answer a natural-language question about the administrator's organization, or across organizations for a super admin.
 
 **Endpoint:** `POST /admin/ai_analytics_query`
 

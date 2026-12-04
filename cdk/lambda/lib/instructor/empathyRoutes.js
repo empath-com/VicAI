@@ -31,7 +31,6 @@ module.exports = {
         WHERE u.user_email = ${studentEmail}
           AND e.simulation_group_id = ${simulationGroupId}
           AND e.enrollment_type = 'student'
-          AND u.organization_id = sg.organization_id
         LIMIT 1;
       `;
       if (!students.length) {

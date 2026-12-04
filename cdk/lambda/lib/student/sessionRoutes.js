@@ -140,7 +140,7 @@ const routes = {
     }
   },
 
-  "DELETE /student/delete_session": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "DELETE /student/delete_session": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkSessionContextAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -163,15 +163,10 @@ const routes = {
       }
 
       try {
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUser = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUser) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionContextAccess(sessionId, simulationGroupId, patientId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Step 1: Get the user ID using the student_email
@@ -182,13 +177,7 @@ const routes = {
                 LIMIT 1;
             `;
 
-        if (userResult.length === 0) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Student not found." });
-          return;
-        }
-
-        const userId = userResult[0].user_id;
+        const userId = userResult[0]?.user_id;
 
         // Step 2: Update last_accessed for the corresponding student_interaction entry
         await sqlConnection`
@@ -215,15 +204,15 @@ const routes = {
         }
 
         // Step 4: Get the enrollment ID using user_id and simulation_group_id
-        const enrollmentData = await sqlConnection`
+        const enrollmentData = userId ? await sqlConnection`
                 SELECT enrollment_id
                 FROM "enrollments"
                 WHERE user_id = ${userId} AND simulation_group_id = ${simulationGroupId};
-            `;
+            ` : [];
 
         if (!enrollmentData.length) {
-          response.statusCode = 404;
-          response.body = JSON.stringify({ error: "Enrollment not found." });
+          // An authorized administrator need not have a student enrollment to log against.
+          response.body = JSON.stringify({ success: "Session deleted" });
           return;
         }
 
@@ -259,7 +248,7 @@ const routes = {
     }
   },
 
-  "GET /student/get_messages": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "GET /student/get_messages": async ({ event, sqlConnection, response, logger, checkSessionAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id
@@ -267,15 +256,10 @@ const routes = {
       try {
         const sessionId = event.queryStringParameters.session_id;
 
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUser = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUser) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionAccess(sessionId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Query to get all messages in the given session, sorted by time_sent in ascending order (oldest to newest)
@@ -330,7 +314,7 @@ const routes = {
   },
 
   "PUT /student/update_chat_name": async ({
-    event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership, verifyChatInCallerOrganization,
+    event, sqlConnection, response, logger, checkSessionAccess,
   }) => {
     const sessionId = event.queryStringParameters?.session_id;
     if (!sessionId) {
@@ -357,9 +341,7 @@ const routes = {
     }
 
     try {
-      const verifyAccess = await isAdmin(sqlConnection, userEmailAttribute)
-        ? verifyChatInCallerOrganization : verifySessionOwnership;
-      if (!(await verifyAccess(sqlConnection, sessionId, userEmailAttribute)).authorized) {
+      if (!(await checkSessionAccess(sessionId)).authorized) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });
         return;

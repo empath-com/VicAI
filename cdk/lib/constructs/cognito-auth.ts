@@ -573,6 +573,11 @@ export function createCognitoTriggers(stack: cdk.Stack, props: CognitoTriggersPr
     groupName: "admin",
     description: "Organization administrators — grants admin API access via cognito:groups claim",
   });
+  new cognito.CfnUserPoolGroup(stack, `${id}-SuperAdminGroup`, {
+    userPoolId: userPool.userPoolId,
+    groupName: "superadmin",
+    description: "Super administrators with cross-organization API access",
+  });
 
   // const authorizer = new apigateway.CognitoUserPoolsAuthorizer(stack, 'apiAuthorizer', {
   //   cognitoUserPools: [userPool],

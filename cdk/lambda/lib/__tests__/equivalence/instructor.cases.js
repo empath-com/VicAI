@@ -381,8 +381,18 @@ const happyPaths = [
     body: groupBody,
     sql: [instructorLookup, [group], []],
     status: 201,
-    // New groups store NULL model selections unless the request supplies them.
-    intentionalChange: { sql: [instructorLookup, [group], []], rewriteSql: insertNullColumns("simulation_groups", groupColumns) },
+    intentionalChange: {
+      sql: [instructorLookup, [group], []],
+      rewriteSql(queries) {
+        const withModels = insertNullColumns("simulation_groups", groupColumns)(queries);
+        withModels[1].text = withModels[1].text.replace("SELECT user_id", "SELECT user_id, organization_id");
+        withModels[2].text = withModels[2].text.replace(/\$(\d+)/g, (_, n) => `$${Number(n) + 1}`)
+          .replace("simulation_group_id, group_name", "simulation_group_id, organization_id, group_name")
+          .replace("uuid_generate_v4(), $2", "uuid_generate_v4(), $1, $2");
+        withModels[2].params.unshift(null);
+        return withModels;
+      },
+    },
   },
   {
     route: "GET /instructor/question_bank",
@@ -768,7 +778,13 @@ const secondaryPaths = [
   ["GET view_patients", "no patients in group", 200, {
     sql: [[]], intentionalChange: { sql: [authorized, []], prependedQueries: [editGroupOwnershipQuery], rewriteSql: addViewColumns },
   }],
-  ["DELETE delete_patient", "database admin bypasses ownership check", 200, { roles: ["admin"], sql: [[]] }],
+  ["DELETE delete_patient", "database admin deleting in their organization", 200, {
+    roles: ["admin"], sql: [[]],
+    intentionalChange: { sql: [[], authorized, []], prependedQueries: [
+      ["SELECT 1 FROM users u WHERE u.user_email = $1 AND ( EXISTS ( SELECT 1 FROM personas p JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id WHERE p.persona_id = $2 AND sg.created_by = u.user_id ) OR EXISTS ( SELECT 1 FROM personas p JOIN group_instructors gi ON gi.simulation_group_id = p.simulation_group_id WHERE p.persona_id = $3 AND gi.user_id = u.user_id ) OR EXISTS ( SELECT 1 FROM personas p JOIN enrollments e ON e.simulation_group_id = p.simulation_group_id WHERE p.persona_id = $4 AND e.user_id = u.user_id AND e.enrollment_type = 'instructor' ) );", [instructorEmail, personaId, personaId, personaId]],
+      ["SELECT 1 FROM personas p JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id JOIN users u ON u.organization_id = sg.organization_id WHERE p.persona_id = $1 AND u.user_email = $2;", [personaId, instructorEmail]],
+    ] },
+  }],
   ["GET get_prompt", "group not found", 404, { sql: [[]] }],
   ["GET get_debrief_prompt", "group not found", 404, { sql: [[]] }],
   ["PUT debrief_prompt", "group not found", 404, { sql: [[]] }],
@@ -779,8 +795,12 @@ const secondaryPaths = [
   ["PUT generate_access_code", "still succeeds when update returns no group", 200, {
     sql: [[]], intentionalChange: { sql: [authorized, []], queries: [editGroupOwnershipQuery, ACCESS_CODE_UPDATE] },
   }],
-  ["GET get_access_code", "database admin bypasses ownership check", 200, {
+  ["GET get_access_code", "database admin reading in their organization", 200, {
     roles: ["admin"], sql: [[{ group_access_code: group.group_access_code }]],
+    intentionalChange: { sql: [[], authorized, [{ group_access_code: group.group_access_code }]], prependedQueries: [
+      editGroupOwnershipQuery,
+      ["SELECT 1 FROM simulation_groups sg JOIN users u ON u.organization_id = sg.organization_id WHERE sg.simulation_group_id = $1 AND u.user_email = $2;", [groupId, instructorEmail]],
+    ] },
   }],
   ["GET previous_prompts", "no previous prompts", 200, { sql: [[]] }],
   ["GET student_patients_messages", "student id avoids email lookup", 200, {
@@ -795,7 +815,13 @@ const secondaryPaths = [
     sql: [[{ ...file, filepath: `${groupId}/${personaId}/other/medication-list.pdf` }]],
   }],
   ["POST update_voice_settings", "group not found", 404, { sql: [[]] }],
-  ["POST create_simulation_group", "instructor not found", 404, { sql: [[]] }],
+  ["POST create_simulation_group", "instructor not found", 404, {
+    sql: [[]],
+    intentionalChange: {
+      sql: [[]],
+      queries: [['SELECT user_id, organization_id FROM "users" WHERE user_email = $1 LIMIT 1;', ["learner@example.test"]]],
+    },
+  }],
   ["GET question_bank", "organization bank is empty", 200, { sql: [authorized, []] }],
   ["POST question_bank", "empty question title", 400, { body: { ...questionBody, title: "" }, sql: [instructorLookup] }],
   ["PUT question_bank", "question not found", 404, { sql: [[]] }],

@@ -435,7 +435,7 @@ module.exports = {
     }
   },
 
-  "DELETE /instructor/delete_patient": async ({ event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyPersonaOwnership }) => {
+  "DELETE /instructor/delete_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorPersonaAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.persona_id
@@ -443,15 +443,11 @@ module.exports = {
       const personaId = event.queryStringParameters.persona_id;
 
       try {
-        // Authorization: verify persona ownership (admin bypasses)
-        if (!userRoles.includes("admin")) {
-          const personaAuthz = await verifyPersonaOwnership(sqlConnection, personaId, userEmailAttribute);
-          if (!personaAuthz.authorized) {
-            logger.warn("Forbidden: instructor does not own persona", { personaId, userEmailAttribute });
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-            return;
-          }
+        if (!(await checkInstructorPersonaAccess(personaId)).authorized) {
+          logger.warn("Forbidden: caller cannot access persona", { personaId, userEmailAttribute });
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+          return;
         }
 
         // Delete the patient from the patients table

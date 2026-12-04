@@ -1,0 +1,32 @@
+# Admin roles and organization scope
+
+Membership in the Cognito `superadmin` group grants admin API access without a database admin role or an organization. Manage this group manually in the Cognito console. The existing `admin` Cognito group and DB `admin` role still grant admin access, but ordinary admins need `users.organization_id`.
+
+Students have no direct organization membership. Admin queries find them through student enrollments in `simulation_groups`; a student enrolled in two organizations can appear to both sets of admins, but each sees only the groups and activity in its own organization. Instructors have at most one organization. `POST /instructor/create_simulation_group` uses the caller's organization (or `NULL`). `POST /admin/create_simulation_group` uses the organization admin's own organization (a different supplied value is forbidden); super admins must supply `organization_id`.
+
+`PUT /admin/user_organization` takes `{ "user_email": "...", "organization_id": "UUID or null" }` (use JSON `null` to clear it). It is super-admin-only and returns `{ user_email, organization_id, removed_instructor_enrollments }`. In the same transaction it removes instructor enrollments and instructor links in groups assigned to any other organization. Groups without an organization and student enrollments are unaffected. It returns 400 for malformed requests or a user without an instructor/admin role, and 404 for an unknown user or organization.
+
+Organization admins can change roles and individual token limits only for staff in their organization, except that elevation can claim an unassigned user and assign the organization atomically. A non-null foreign organization prevents elevation even for student-only users. Super-admin elevation leaves the organization unchanged. Demotion clears `organization_id` when neither staff role remains. Lowering an instructor as an organization admin removes only instructor enrollments in the caller's organization; the super-admin operation retains global cleanup. Effective student membership remains enrollment-based regardless of any legacy value in the user row.
+
+An organization admin without membership receives `403 {"error":"Forbidden: organization membership required"}` on organization routes and the catalogue. Super-admin-only routes return `403 {"error":"Forbidden: super admin required"}` to non-super admins. Direct resource operations generally return 403 for out-of-scope targets; list queries filter results.
+
+## Route scope
+
+Paths are relative to `/admin/`. Super admins bypass caller organization checks on all routes; paths that inherently require a resource or explicit organization ID still do.
+
+| Scope | Methods and paths |
+|---|---|
+| Super admin only | `POST create_organization`, `PUT update_organization`, `DELETE delete_organization`, `PUT user_organization`, `GET system_prompts`, `POST update_system_prompt`, `POST restore_system_prompt`, `POST update_all_token_limits` |
+| Organization: organizations and thresholds | `GET organizations`, `GET organization`, `GET/PUT organization_thresholds` |
+| Organization: groups, access and enrollments | `GET simulation_groups`, `POST create_simulation_group`, `GET groupInstructors`, `GET instructorGroups`, `GET instructorPreviewChats`, `POST enroll_instructor`, `POST updateGroupAccess`, `POST regenerate_access_code`, `POST update_group_message_limit`, `DELETE delete_instructor_enrolments`, `DELETE delete_group_instructor_enrolments`, `DELETE delete_group`, `PUT group_model_settings` |
+| Organization: users and roles | `GET users`, `GET instructors`, `POST elevate_instructor`, `POST elevate_admin`, `POST lower_instructor`, `POST lower_admin`, `POST update_user_token_limit` |
+| Organization: banks | `GET/POST/PUT/DELETE question_bank`, `GET/POST/PUT/DELETE dtp_bank`, `GET/POST/PUT/DELETE recommendations_bank` |
+| Organization: prompts and feedback | `GET empathy_prompts`, `POST update_empathy_prompt`, `POST restore_empathy_prompt`, `GET issue_reports`, `DELETE issue_report`, `GET/DELETE debrief_feedback` |
+| Organization: stats and analytics | `GET active_students_count`, `GET completed_exercises_count`, `GET active_students_trend`, `GET completed_exercises_trend`, `POST ai_analytics_query`, `POST backfill_conversation_analytics`, `GET conversation_analytics_backfill_status` |
+| Unchanged global reference data | `GET model_catalogue` (static catalogue, not tenant data; organization admins still need membership) |
+
+For empathy prompt list, update, and body-based restore, a super admin can specify `organization_id` to target an organization; omission targets the global prompt. An explicit JSON `null` means global and overrides a query parameter. A super-admin history-ID restore without an explicit target restores within the entry's own scope. Organization admins may copy a global seed into their own organization but cannot write to global history.
+
+All three role pipelines recognize the Cognito `superadmin` claim. No DB staff role or organization is required for super-admin resource access. In instructor and student routes, ordinary ownership, enrollment or session access is checked before any admin override. A DB admin may use the override only for a resource in their organization; an admin enrolled as a student elsewhere still has the same access to their own work as any other student. Persona duplication still requires its source and destination groups to share an organization because their assignments reference organization banks.
+
+The two token-limit routes are Lambda handlers only, as before; they are not exposed in OpenAPI. No existing group or user memberships are backfilled.

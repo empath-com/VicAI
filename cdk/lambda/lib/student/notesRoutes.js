@@ -1,6 +1,6 @@
 const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
-  "GET /student/get_notes": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "GET /student/get_notes": async ({ event, sqlConnection, response, logger, checkSessionAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.session_id
@@ -8,15 +8,10 @@ const routes = {
       const sessionId = event.queryStringParameters.session_id;
 
       try {
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUser = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUser) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionAccess(sessionId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Query to get the notes for the session
@@ -44,7 +39,7 @@ const routes = {
     }
   },
 
-  "PUT /student/update_notes": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "PUT /student/update_notes": async ({ event, sqlConnection, response, logger, checkSessionAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.session_id &&
@@ -54,15 +49,10 @@ const routes = {
       const { notes } = JSON.parse(event.body);
 
       try {
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUser = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUser) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionAccess(sessionId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Update the notes for the session

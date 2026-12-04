@@ -1,5 +1,5 @@
 const routes = {
-  "POST /student/create_message": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "POST /student/create_message": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkSessionContextAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -23,15 +23,10 @@ const routes = {
       }
 
       try {
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUserMsg = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUserMsg) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionContextAccess(sessionId, simulationGroupId, patientId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Check message limit for this simulation group
@@ -122,7 +117,7 @@ const routes = {
     }
   },
 
-  "POST /student/create_ai_message": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
+  "POST /student/create_ai_message": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkSessionContextAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.session_id &&
@@ -146,15 +141,10 @@ const routes = {
       }
 
       try {
-        // Authorization: verify session ownership (admins bypass)
-        const isAdminUserAi = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUserAi) {
-          const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
-          if (!ownership.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkSessionContextAccess(sessionId, simulationGroupId, patientId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Insert the new AI message into the Messages table with a generated UUID for message_id

@@ -2,8 +2,7 @@ const { EMPTY_SUMMARY, summarizeEvaluation } = require("../shared/empathyCriteri
 
 module.exports = {
   "GET /student/empathy_summary": async ({
-    event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment, verifySessionOwnership,
-    verifyGroupInCallerOrganization, verifyChatInCallerOrganization,
+    event, sqlConnection, response, logger, checkEnrollmentAccess, checkSessionAccess,
   }) => {
     const { simulation_group_id: simulationGroupId, session_id: sessionId, patient_id: personaId } =
       event.queryStringParameters || {};
@@ -14,25 +13,14 @@ module.exports = {
     }
 
     try {
-      // This route has no admin bypass for enrollment or chat ownership.
-      if (await isAdmin(sqlConnection, userEmailAttribute)) {
-        const group = await verifyGroupInCallerOrganization(sqlConnection, simulationGroupId, userEmailAttribute);
-        const chatInScope = group.authorized && (!sessionId ||
-          (await verifyChatInCallerOrganization(sqlConnection, sessionId, userEmailAttribute)).authorized);
-        if (!chatInScope) {
-          response.statusCode = 403;
-          response.body = JSON.stringify({ error: "Forbidden" });
-          return;
-        }
-      }
-      const enrollment = await verifyEnrollment(sqlConnection, simulationGroupId, userEmailAttribute);
+      const enrollment = await checkEnrollmentAccess(simulationGroupId);
       if (!enrollment.authorized) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });
         return;
       }
       if (sessionId) {
-        const ownership = await verifySessionOwnership(sqlConnection, sessionId, userEmailAttribute);
+        const ownership = await checkSessionAccess(sessionId);
         if (!ownership.authorized) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden" });
@@ -40,8 +28,8 @@ module.exports = {
         }
       }
 
-      // A chat takes precedence over a persona filter; preview enrollments and
-      // users outside the group's organization are never summarised.
+      // When no specific authorized chat was requested, prefer the caller's own enrollment.
+      const enrollmentId = sessionId ? null : enrollment.enrollmentId ?? null;
       const personaFilter = sessionId ? null : personaId || null;
       const rows = await sqlConnection`
         SELECT m.empathy_evaluation
@@ -49,11 +37,9 @@ module.exports = {
         JOIN "chats" c ON m.chat_id = c.chat_id
         JOIN "student_interactions" si ON c.student_interaction_id = si.student_interaction_id
         JOIN "enrollments" e ON si.enrollment_id = e.enrollment_id
-        JOIN "users" u ON e.user_id = u.user_id
-        JOIN "simulation_groups" sg ON e.simulation_group_id = sg.simulation_group_id
-        WHERE e.enrollment_id = ${enrollment.enrollmentId}
+        WHERE e.simulation_group_id = ${simulationGroupId}
+          AND (${enrollmentId}::uuid IS NULL OR e.enrollment_id = ${enrollmentId})
           AND e.enrollment_type = 'student'
-          AND u.organization_id = sg.organization_id
           AND (${sessionId || null}::uuid IS NULL OR c.chat_id = ${sessionId || null})
           AND (${personaFilter}::uuid IS NULL OR si.persona_id = ${personaFilter})
           AND m.sender_type = 'student'
@@ -80,8 +66,7 @@ module.exports = {
   },
 
   "GET /student/empathy_enabled": async ({
-    event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment,
-    verifyGroupInCallerOrganization,
+    event, sqlConnection, response, logger, checkEnrollmentAccess,
   }) => {
     const simulationGroupId = event.queryStringParameters?.simulation_group_id;
     if (!simulationGroupId) {
@@ -91,9 +76,7 @@ module.exports = {
     }
 
     try {
-      const verifyAccess = await isAdmin(sqlConnection, userEmailAttribute)
-        ? verifyGroupInCallerOrganization : verifyEnrollment;
-      if (!(await verifyAccess(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
+      if (!(await checkEnrollmentAccess(simulationGroupId)).authorized) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });
         return;

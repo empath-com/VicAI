@@ -51,7 +51,7 @@ module.exports = {
     }
   },
 
-  "GET /instructor/get_access_code": async ({ event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyGroupOwnership }) => {
+  "GET /instructor/get_access_code": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -60,15 +60,11 @@ module.exports = {
         event.queryStringParameters.simulation_group_id;
 
       try {
-        // Authorization: verify group ownership (admin bypasses)
-        if (!userRoles.includes("admin")) {
-          const groupAuthz = await verifyGroupOwnership(sqlConnection, simulationGroupId, userEmailAttribute);
-          if (!groupAuthz.authorized) {
-            logger.warn("Forbidden: instructor does not own group", { simulationGroupId, userEmailAttribute });
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-            return;
-          }
+        if (!(await checkInstructorGroupAccess(simulationGroupId)).authorized) {
+          logger.warn("Forbidden: caller cannot access group", { simulationGroupId, userEmailAttribute });
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+          return;
         }
 
         // Query to get the access code

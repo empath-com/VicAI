@@ -5,8 +5,26 @@ const {
   normalizeBankCreateFields,
 } = require("../shared/bankItemFields");
 
+async function canReadBank({ sqlConnection: sql, userEmailAttribute: email, userRoles, isSuperAdmin }, orgId) {
+  if (isSuperAdmin) return true;
+  const rows = userRoles.includes("admin")
+    ? await sql`SELECT 1 FROM "users" WHERE user_email = ${email} AND organization_id = ${orgId}`
+    : await sql`
+        SELECT 1
+        FROM "users" u
+        JOIN "enrollments" e ON e.user_id = u.user_id
+        JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
+        WHERE u.user_email = ${email}
+          AND e.enrollment_type = 'instructor'
+          AND g.organization_id = ${orgId}
+        LIMIT 1;
+      `;
+  return rows.length > 0;
+}
+
 module.exports = {
-  "GET /instructor/question_bank": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "GET /instructor/question_bank": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     try {
       const organizationId = event.queryStringParameters?.organization_id;
       if (!organizationId) {
@@ -15,17 +33,7 @@ module.exports = {
         return;
       }
 
-      const membership = await sqlConnection`
-            SELECT 1
-            FROM "users" u
-            JOIN "enrollments" e ON e.user_id = u.user_id
-            JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
-            WHERE u.user_email = ${userEmailAttribute}
-              AND e.enrollment_type = 'instructor'
-              AND g.organization_id = ${organizationId}
-            LIMIT 1;
-          `;
-      if (membership.length === 0) {
+      if (!(await canReadBank(ctx, organizationId))) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden: organization access required" });
         return;
@@ -196,24 +204,15 @@ module.exports = {
       }
   },
 
-  "GET /instructor/dtp_bank": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "GET /instructor/dtp_bank": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
-        const membership = await sqlConnection`
-              SELECT 1
-              FROM "users" u
-              JOIN "enrollments" e ON e.user_id = u.user_id
-              JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
-              WHERE u.user_email = ${userEmailAttribute}
-                AND e.enrollment_type = 'instructor'
-                AND g.organization_id = ${organization_id}
-              LIMIT 1;
-            `;
-        if (membership.length === 0) {
+        if (!(await canReadBank(ctx, organization_id))) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden: organization access required" });
           return;
@@ -399,24 +398,15 @@ module.exports = {
       }
   },
 
-  "GET /instructor/recommendations_bank": async ({ event, sqlConnection, response, userEmailAttribute }) => {
+  "GET /instructor/recommendations_bank": async (ctx) => {
+    const { event, sqlConnection, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
-        const membership = await sqlConnection`
-              SELECT 1
-              FROM "users" u
-              JOIN "enrollments" e ON e.user_id = u.user_id
-              JOIN "simulation_groups" g ON g.simulation_group_id = e.simulation_group_id
-              WHERE u.user_email = ${userEmailAttribute}
-                AND e.enrollment_type = 'instructor'
-                AND g.organization_id = ${organization_id}
-              LIMIT 1;
-            `;
-        if (membership.length === 0) {
+        if (!(await canReadBank(ctx, organization_id))) {
           response.statusCode = 403;
           response.body = JSON.stringify({ error: "Forbidden: organization access required" });
           return;

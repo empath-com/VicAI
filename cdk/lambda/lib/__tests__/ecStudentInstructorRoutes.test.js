@@ -2,7 +2,7 @@ jest.mock("postgres", () => jest.fn(), { virtual: true });
 jest.mock("@aws-sdk/client-secrets-manager", () => ({ SecretsManagerClient: jest.fn() }), { virtual: true });
 jest.mock("@aws-sdk/client-cognito-identity-provider", () => ({
   CognitoIdentityProviderClient: jest.fn(),
-}), { virtual: true });
+}));
 jest.mock("@aws-sdk/client-lambda", () => ({ LambdaClient: jest.fn(), InvokeCommand: jest.fn() }), { virtual: true });
 
 const mockS3 = jest.fn();
@@ -52,12 +52,12 @@ function setup(role, script) {
   });
   return {
     ...replay,
-    async call(route, { query = null, body = null } = {}) {
+    async call(route, { query = null, body = null, groups = [] } = {}) {
       const [httpMethod, resource] = route.split(" ");
       const res = await handler({
         httpMethod, resource, queryStringParameters: query, body: body === null ? null : JSON.stringify(body),
         headers: { Origin: "https://learner.example.test" },
-        requestContext: { authorizer: { email: "learner@example.test", cognitoGroups: "[]" } },
+        requestContext: { authorizer: { email: "learner@example.test", cognitoGroups: JSON.stringify(groups) } },
       }, {});
       replay.verify();
       return { status: res.statusCode, body: JSON.parse(res.body) };
@@ -111,6 +111,8 @@ describe("EC heartbeat and conversation analytics accounting", () => {
       { total_attempts: 1, objective_evaluated_attempts: 0, objective_achievement_rate: 0 },
     ]);
     const { text } = replay.queries.find(({ text }) => text.includes("AS objective_achievement_rate"));
+    expect(text).toContain("cu.organization_id IS NOT DISTINCT FROM og.organization_id");
+    expect(text).toContain("og.created_by = cu.user_id");
     expect(text).toContain("e.enrollment_type = 'student'");
     expect(text).toContain('LEFT JOIN "chats" c ON c.student_interaction_id = si.student_interaction_id AND e.enrollment_id IS NOT NULL');
     expect(text).toContain("COUNT(cas.objective_achieved) AS objective_evaluated_attempts");
@@ -134,6 +136,15 @@ describe("EC heartbeat and conversation analytics accounting", () => {
     expect((await replay.call(analyticsRoute, { query: { simulation_group_id: ids.destination } })).status).toBe(403);
   });
 
+  test("a Cognito superadmin without staff roles can read group analytics without an organization", async () => {
+    const replay = setup("instructor", [[], groups, [], [], [], [], [], [], [], [], []]);
+    const reply = await replay.call(analyticsRoute, { groups: ["superadmin"] });
+    expect(reply.status).toBe(200);
+    expect(reply.body.filters.groups).toEqual(groups);
+    expect(replay.queries[1].text).toContain('IN (SELECT simulation_group_id FROM "simulation_groups")');
+    expect(replay.queries[1].text).not.toContain("organization_id");
+  });
+
   test("an admin without an organization is denied even without a group filter", async () => {
     const replay = setup("instructor", [admin, [{ organization_id: null }]]);
     expect(await replay.call(analyticsRoute)).toEqual({
@@ -147,31 +158,31 @@ describe("student routes", () => {
 
   test("empathy_summary clamps the latest evaluation and scopes SQL", async () => {
     const replay = setup("student", [
-      [{ roles: ["student"] }], [{ enrollment_id: ids.enrollment }], one,
+      [{ enrollment_id: ids.enrollment }], one,
       [{ empathy_evaluation: { evaluation_tool: "PRISM", prepare: 9, recognise: 0, interact: 4 } }],
     ]);
     const { status, body } = await replay.call("GET /student/empathy_summary", { query: sessionQuery });
     expect(status).toBe(200);
     expect(body).toMatchObject({ empathy_tool: "PRISM", prepare: 5, recognise: 1, interact: 4, self_assess: 3 });
-    const { text, params } = replay.queries[3];
+    const { text, params } = replay.queries[2];
     expect(text).toContain("e.enrollment_type = 'student'");
-    expect(text).toContain("u.organization_id = sg.organization_id");
-    expect(params).toContain(ids.enrollment);
+    expect(text).not.toContain("u.organization_id = sg.organization_id");
+    expect(params).toEqual([ids.group, null, null, ids.chat, ids.chat, null, null]);
   });
 
   test("empathy_summary denies a student who is not enrolled", async () => {
-    const replay = setup("student", [[{ roles: ["student"] }], denied]);
+    const replay = setup("student", [denied, [{ roles: ["student"] }]]);
     expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
   });
 
   test("empathy_summary denies a chat owned by someone else", async () => {
-    const replay = setup("student", [[{ roles: ["student"] }], [{ enrollment_id: ids.enrollment }], denied]);
+    const replay = setup("student", [[{ enrollment_id: ids.enrollment }], denied, [{ roles: ["student"] }]]);
     expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
   });
 
   test("empathy_enabled uses the organization default when the group has no override", async () => {
     const replay = setup("student", [
-      [{ roles: ["student"] }], [{ enrollment_id: ids.enrollment }],
+      [{ enrollment_id: ids.enrollment }],
       [{ organization_id: ids.org, empathy_enabled: true, empathy_tool_override: null, empathy_prompt_override: null }],
       [{ empathy_tool: "NURSE_RELAXED" }],
     ]);
@@ -180,7 +191,7 @@ describe("student routes", () => {
   });
 
   test("empathy_enabled denies a non-enrolled student", async () => {
-    const replay = setup("student", [[{ roles: ["student"] }], denied]);
+    const replay = setup("student", [denied, [{ roles: ["student"] }]]);
     expect((await replay.call("GET /student/empathy_enabled", { query: { simulation_group_id: ids.group } })).status)
       .toBe(403);
   });
@@ -206,14 +217,14 @@ describe("student routes", () => {
   });
 
   test("update_chat_name renames an owned chat and accepts EC's session_name", async () => {
-    const replay = setup("student", [[{ roles: ["student"] }], one, [{ chat_id: ids.chat, chat_name: "Visit 2" }]]);
+    const replay = setup("student", [one, [{ chat_id: ids.chat, chat_name: "Visit 2" }]]);
     const result = await replay.call("PUT /student/update_chat_name", { query: { session_id: ids.chat }, body: { session_name: " Visit 2 " } });
     expect(result.status).toBe(200);
-    expect(replay.queries[2].params).toEqual(["Visit 2", ids.chat]);
+    expect(replay.queries[1].params).toEqual(["Visit 2", ids.chat]);
   });
 
   test("update_chat_name denies a chat the student does not own", async () => {
-    const replay = setup("student", [[{ roles: ["student"] }], denied]);
+    const replay = setup("student", [denied, [{ roles: ["student"] }]]);
     expect((await replay.call("PUT /student/update_chat_name", { query: { session_id: ids.chat }, body: { chat_name: "x" } })).status)
       .toBe(403);
   });
@@ -223,22 +234,22 @@ describe("student routes", () => {
     ["GET /student/empathy_enabled", { simulation_group_id: ids.group }, null, ids.group],
     ["GET /student/empathy_summary", sessionQuery, null, ids.group],
   ])("%s denies admins without an organization match", async (route, query, body, resourceId) => {
-    const replay = setup("student", [[{ roles: ["admin"] }], denied]);
+    const replay = setup("student", [denied, [{ roles: ["admin"] }], denied]);
     expect(await replay.call(route, { query, body })).toEqual({ status: 403, body: { error: "Forbidden" } });
-    expect(replay.queries[1]).toMatchObject({
+    expect(replay.queries[2]).toMatchObject({
       text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"),
       params: [resourceId, "learner@example.test"],
     });
   });
 
   test("empathy_summary denies a cross-organization chat even for an in-organization group", async () => {
-    const replay = setup("student", [[{ roles: ["admin"] }], one, denied]);
+    const replay = setup("student", [denied, [{ roles: ["admin"] }], one, denied, denied]);
     expect((await replay.call("GET /student/empathy_summary", { query: sessionQuery })).status).toBe(403);
-    expect(replay.queries[2].params).toEqual([ids.chat, "learner@example.test"]);
+    expect(replay.queries[4].params).toEqual([ids.chat, "learner@example.test"]);
   });
 
   test("update_chat_name lets an admin rename an in-organization chat", async () => {
-    const replay = setup("student", [[{ roles: ["admin"] }], one, [{ chat_id: ids.chat, chat_name: "Visit" }]]);
+    const replay = setup("student", [denied, [{ roles: ["admin"] }], one, [{ chat_id: ids.chat, chat_name: "Visit" }]]);
     expect((await replay.call("PUT /student/update_chat_name", {
       query: { session_id: ids.chat }, body: { chat_name: "Visit" },
     })).status).toBe(200);
@@ -255,6 +266,7 @@ describe("instructor empathy summary organization scope", () => {
       text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"),
       params: [ids.group, "learner@example.test"],
     });
+
   });
 
   test("returns the summary for an admin in the group's organization", async () => {
@@ -262,6 +274,86 @@ describe("instructor empathy summary organization scope", () => {
       [{ enrollment_id: ids.enrollment, organization_id: ids.org, empathy_tool_override: "CARE" }], []]);
     expect((await replay.call("GET /instructor/empathy_summary", { query })).status).toBe(200);
   });
+});
+
+describe("organization-scoped admin fallback", () => {
+  const email = "learner@example.test";
+  const admin = [{ roles: ["student", "admin"] }];
+  const query = { simulation_group_id: ids.group, session_id: ids.chat, patient_id: ids.persona,
+    persona_id: ids.persona, student_email: email, llm_verdict: "true" };
+  const body = { message_content: "test", notes: "test", prompt: "test" };
+
+  test.each([
+    ["DELETE /student/delete_session", ids.chat],
+    ["GET /student/get_messages", ids.chat],
+    ["GET /student/get_notes", ids.chat],
+    ["PUT /student/update_notes", ids.chat],
+    ["POST /student/create_message", ids.chat],
+    ["POST /student/create_ai_message", ids.chat],
+    ["POST /student/update_persona_score", ids.group],
+    ["GET /student/patient_context", ids.group],
+  ])("%s denies an org A admin without personal access to the org B resource", async (route, id) => {
+    const replay = setup("student", [denied, admin, denied]);
+    expect((await replay.call(route, { query, body })).status).toBe(403);
+    expect(replay.queries[2]).toMatchObject({
+      text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"), params: [id, email],
+    });
+  });
+
+  test.each([
+    ["DELETE /instructor/delete_patient", ids.persona],
+    ["GET /instructor/get_access_code", ids.group],
+    ["PUT /instructor/prompt", ids.group],
+  ])("%s denies an org A admin an org B resource, even with stale staff ownership", async (route, id) => {
+    for (const owned of [denied, one]) {
+      const replay = setup("instructor", [admin, owned, denied]);
+      expect((await replay.call(route, { query, body })).status).toBe(403);
+      expect(replay.queries[2]).toMatchObject({
+        text: expect.stringContaining("JOIN users u ON u.organization_id = sg.organization_id"), params: [id, email],
+      });
+    }
+  });
+
+  test.each(["question_bank", "dtp_bank", "recommendations_bank"])("%s scopes admins, not superadmins", async (bank) => {
+    const route = `GET /instructor/${bank}`;
+    const options = { query: { organization_id: ids.org } };
+    const inside = setup("instructor", [admin, one, []]);
+    expect((await inside.call(route, options)).status).toBe(200);
+    expect(inside.queries[1]).toMatchObject({
+      text: expect.stringContaining("WHERE user_email = $1 AND organization_id = $2"), params: [email, ids.org],
+    });
+    expect((await setup("instructor", [admin, denied]).call(route, options)).status).toBe(403);
+    expect((await setup("instructor", [[], []]).call(route, { ...options, groups: ["superadmin"] })).status).toBe(200);
+  });
+
+  test("a superadmin without DB roles can read student group and session data", async () => {
+    const replay = setup("student", [denied, denied, []]);
+    expect((await replay.call("GET /student/empathy_summary", { query, groups: ["superadmin"] })).status).toBe(200);
+    expect(replay.queries[2].params).toEqual([ids.group, null, null, ids.chat, ids.chat, null, null]);
+  });
+
+  test("an admin enrolled in a different organization reads their own summary without an org check", async () => {
+    const replay = setup("student", [[{ enrollment_id: ids.enrollment }], []]);
+    expect((await replay.call("GET /student/empathy_summary", {
+      query: { simulation_group_id: ids.group }, groups: ["admin"],
+    })).status).toBe(200);
+    expect(replay.queries[1].params).toEqual([ids.group, ids.enrollment, ids.enrollment, null, null, null, null]);
+  });
+
+  test("session deletion succeeds for an in-organization admin with no student enrollment", async () => {
+    const replay = setup("student", [denied, admin, one, one, [{ user_id: "staff" }], [], [{ chat_id: ids.chat }], []]);
+    expect(await replay.call("DELETE /student/delete_session", { query })).toEqual({
+      status: 200, body: { success: "Session deleted" },
+    });
+    expect(replay.queries.some(({ text }) => text.includes("user_engagement_log"))).toBe(false);
+  });
+
+  test.each(["POST /student/create_message", "POST /student/create_ai_message", "DELETE /student/delete_session"])(
+    "%s rejects mismatched chat/group/persona IDs before writing", async (route) => {
+      const replay = setup("student", [one, denied]);
+      expect((await replay.call(route, { query, body })).status).toBe(403);
+      expect(replay.queries[1].params).toEqual([ids.chat, ids.group, ids.persona]);
+    });
 });
 
 describe("instructor prompt history, edit_patient and voices", () => {
@@ -524,7 +616,7 @@ describe("instructor empathy_summary and conversation_analytics", () => {
     const { status, body } = await replay.call("GET /instructor/empathy_summary", { query: summaryQuery });
     expect(status).toBe(200);
     expect(body).toMatchObject({ empathy_tool: "CARE", total_interactions: 2, empathy_interactions: 2, making_feel_at_ease: 1 });
-    expect(replay.queries[2].text).toContain("u.organization_id = sg.organization_id");
+    expect(replay.queries[2].text).not.toContain("u.organization_id = sg.organization_id");
     expect(replay.queries[2].text).toContain("e.enrollment_type = 'student'");
   });
 
@@ -545,7 +637,7 @@ describe("instructor empathy_summary and conversation_analytics", () => {
     expect(body.completion_by_case[0].completion_rate).toBe(50);
     for (const { text } of replay.queries.slice(1)) {
       expect(text).not.toMatch(/\bINSERT\b|\bUPDATE\b|\bDELETE\b/);
-      expect(text).toContain("cu.organization_id = og.organization_id");
+      expect(text).toContain("cu.organization_id IS NOT DISTINCT FROM og.organization_id");
     }
     expect(replay.queries.slice(2).every(({ text }) => !text.includes("preview") || text.includes("enrollment_type = 'student'")))
       .toBe(true);

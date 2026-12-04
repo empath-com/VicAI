@@ -1,4 +1,15 @@
-const { requireOrganization } = require("./organizationScope");
+const { requireTargetOrganization, forbidden } = require("./organizationScope");
+
+function requestedOrganization(ctx, body) {
+  return body && Object.hasOwn(body, "organization_id")
+    ? body.organization_id : ctx.event.queryStringParameters?.organization_id;
+}
+
+function empathyOrganization(ctx, body) {
+  const requested = requestedOrganization(ctx, body);
+  if (requested !== undefined && !requireTargetOrganization(ctx, requested)) return undefined;
+  return ctx.scope.superAdmin ? requested ?? null : ctx.scope.organizationId;
+}
 const empathySchemaVersion = require("./empathySchemaVersion.json");
 const empathyPlaceholders = ["{patient_context}", "{user_text}"];
 
@@ -164,12 +175,12 @@ module.exports = {
   async "GET /admin/empathy_prompts"(ctx) {
     const { sqlConnection: sql, response, logger } = ctx;
     try {
-      const organizationId = await requireOrganization(ctx);
-      if (!organizationId) return;
+      const organizationId = empathyOrganization(ctx);
+      if (organizationId === undefined) return;
       const [organizationPrompt, ...history] = await sql`
         SELECT history_id, prompt_content, empathy_tool, schema_identifier, schema_variant, schema_version, created_at
         FROM "empathy_prompt_history"
-        WHERE organization_id = ${organizationId}
+        WHERE ${organizationId === null ? sql`organization_id IS NULL` : sql`organization_id = ${organizationId}`}
         ORDER BY created_at DESC NULLS LAST, history_id DESC;
       `;
       let current = organizationPrompt;
@@ -198,11 +209,12 @@ module.exports = {
     const { event, sqlConnection: sql, response, logger } = ctx;
     if (event.body) {
       try {
-        const { prompt_content, empathy_tool } = JSON.parse(event.body);
+        const body = JSON.parse(event.body);
+        const { prompt_content, empathy_tool } = body;
         if (!validateEmpathyPrompt(response, prompt_content)) return;
 
-        const organizationId = await requireOrganization(ctx);
-        if (!organizationId) return;
+        const organizationId = empathyOrganization(ctx, body);
+        if (organizationId === undefined) return;
         await insertEmpathyPrompt(sql, organizationId, prompt_content, empathy_tool);
 
         response.body = JSON.stringify({
@@ -229,17 +241,21 @@ module.exports = {
           : null;
 
       if (historyId) {
-        const organizationId = await requireOrganization(ctx);
-        if (!organizationId) return;
+        const body = event.body ? JSON.parse(event.body) : null;
+        const organizationId = empathyOrganization(ctx, body);
+        if (organizationId === undefined) return;
+        const useHistoryScope = ctx.scope.superAdmin && requestedOrganization(ctx, body) === undefined;
         const rows = await sql`
-              SELECT prompt_content, empathy_tool
+              SELECT prompt_content, empathy_tool${ctx.scope.superAdmin ? sql`, organization_id` : sql``}
               FROM "empathy_prompt_history"
-              WHERE history_id = ${historyId} AND organization_id = ${organizationId}
+              WHERE history_id = ${historyId}
+                ${useHistoryScope ? sql`` : sql`AND (organization_id = ${organizationId} OR organization_id IS NULL)`}
               LIMIT 1;
             `;
 
         const fromHistory = rows[0]?.prompt_content;
         if (!fromHistory) {
+          if (!ctx.scope.superAdmin) return void forbidden(response);
           response.statusCode = 404;
           response.body = JSON.stringify({
             error: "History entry not found",
@@ -248,7 +264,7 @@ module.exports = {
         }
 
         if (!validateEmpathyPrompt(response, fromHistory)) return;
-        await insertEmpathyPrompt(sql, organizationId, fromHistory, rows[0].empathy_tool);
+        await insertEmpathyPrompt(sql, useHistoryScope ? rows[0].organization_id : organizationId, fromHistory, rows[0].empathy_tool);
 
         response.body = JSON.stringify({
           message: "Empathy prompt restored successfully",
@@ -258,11 +274,12 @@ module.exports = {
 
       // Fallback: body-based restore
       if (event.body) {
-        const { prompt_content, empathy_tool } = JSON.parse(event.body);
+        const body = JSON.parse(event.body);
+        const { prompt_content, empathy_tool } = body;
         if (!validateEmpathyPrompt(response, prompt_content)) return;
 
-        const organizationId = await requireOrganization(ctx);
-        if (!organizationId) return;
+        const organizationId = empathyOrganization(ctx, body);
+        if (organizationId === undefined) return;
         await insertEmpathyPrompt(sql, organizationId, prompt_content, empathy_tool);
 
         response.body = JSON.stringify({

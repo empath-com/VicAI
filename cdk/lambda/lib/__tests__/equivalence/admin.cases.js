@@ -20,6 +20,9 @@ const learner = {
   last_name: "Rivera",
 };
 const { user_email: instructor_email } = instructor;
+const enrollmentId = "00000000-0000-4000-8000-000000000501";
+const enrollmentGroup = ["SELECT organization_id FROM simulation_groups WHERE simulation_group_id = $1 FOR SHARE", [simulation_group_id]];
+const enrollmentTarget = ["SELECT user_id, roles, organization_id FROM users WHERE user_email = $1 FOR SHARE", [instructor_email]];
 const target = { email: instructor_email };
 const created_at = "2026-03-16T15:00:00.000Z";
 const previous = "2026-03-09T15:00:00.000Z";
@@ -123,7 +126,7 @@ const empathySeedQuery = [
   [],
 ];
 const empathyRestoreQuery = [
-  'SELECT prompt_content, empathy_tool FROM "empathy_prompt_history" WHERE history_id = $1 AND organization_id = $2 LIMIT 1;',
+  'SELECT prompt_content, empathy_tool FROM "empathy_prompt_history" WHERE history_id = $1 AND (organization_id = $2 OR organization_id IS NULL) LIMIT 1;',
   [history_id, organization_id],
 ];
 const empathyInsert = (content, tool, identifier, variant) => [
@@ -157,6 +160,14 @@ const happyPaths = [
       [],
       [],
     ],
+    intentionalChange: {
+      sql: [[{ organization_id }], [{ ...instructor, organization_id, roles: ["instructor"] }], [{ enrollment_id: enrollmentId }], []],
+      rewriteSql: ([auth, , insert]) => [
+        auth, ...[enrollmentGroup, enrollmentTarget].map(([text, params]) => ({ text, params, helpers: [] })), insert,
+        { text: "INSERT INTO student_interactions (persona_id, enrollment_id, persona_score, last_accessed, is_completed) SELECT persona_id, $1, 0, CURRENT_TIMESTAMP, FALSE FROM personas WHERE simulation_group_id = $2 ON CONFLICT (persona_id, enrollment_id) DO UPDATE SET last_accessed = CURRENT_TIMESTAMP",
+          params: [enrollmentId, simulation_group_id], helpers: [] },
+      ],
+    },
   },
   {
     route: "POST /admin/create_simulation_group",
@@ -246,6 +257,11 @@ const happyPaths = [
     route: "POST /admin/lower_instructor",
     body: target,
     sql: [[{ user_id: instructor.user_id, roles: ["instructor"] }], [], []],
+    intentionalChange: {
+      sql: [[{ user_id: instructor.user_id, roles: ["instructor"] }], [], []],
+      rewriteSql: rows => rows.map(q => q.text.startsWith('UPDATE "users"')
+        ? { ...q, text: q.text.replace("SET roles = $1", "SET roles = $1, organization_id = NULL") } : q),
+    },
   },
   {
     route: "POST /admin/elevate_admin",
@@ -287,6 +303,7 @@ const happyPaths = [
   },
   {
     route: "GET /admin/empathy_prompts",
+    organizationScoped: true,
     sql: [
       [{ prompt_content: empathyPrompt, created_at }],
       [{ history_id, prompt_content: oldEmpathyPrompt, created_at: previous }],
@@ -306,6 +323,7 @@ const happyPaths = [
   },
   {
     route: "POST /admin/update_empathy_prompt",
+    organizationScoped: true,
     body: { prompt_content: empathyPrompt, empathy_tool: "NURSE_RELAXED" },
     sql: [[]],
     intentionalChange: {
@@ -315,6 +333,7 @@ const happyPaths = [
   },
   {
     route: "POST /admin/restore_empathy_prompt",
+    organizationScoped: true,
     query: { history_id },
     sql: [[{ prompt_content: oldEmpathyPrompt }], []],
     intentionalChange: {
@@ -338,6 +357,7 @@ const happyPaths = [
   {
     route: "POST /admin/restore_empathy_prompt",
     name: "rejects a history rubric missing the transcript placeholder",
+    organizationScoped: true,
     query: { history_id },
     sql: [[{ prompt_content: "Consider {patient_context}." }], []],
     intentionalChange: {
@@ -619,13 +639,17 @@ const secondaryPaths = [
     query: null,
     sql: [[{ ...group, persona_count: 2, student_count: 12, instructor_count: 1 }]],
   }),
-  noRows("POST /admin/enroll_instructor", "target instructor not found", 400),
+  secondary("POST /admin/enroll_instructor", "target instructor not found", 400, {
+    sql: [[]], intentionalChange: { sql: [[{ organization_id }], []], queries: [enrollmentGroup, enrollmentTarget] },
+  }),
   secondary("POST /admin/create_simulation_group", "default prompt and organization with access disabled", 200, {
     body: { ...groupFields, group_student_access: false },
     sql: [[{ ...groupFields, simulation_group_id, organization_id: null, group_student_access: false }]],
     intentionalChange: {
-      sql: [[{ ...groupFields, simulation_group_id, organization_id: null, group_student_access: false }]],
-      rewriteSql: insertNullColumns("simulation_groups", groupColumns),
+      sql: [],
+      queries: [],
+      statusCode: 400,
+      body: { error: "organization_id is required" },
     },
   }),
   noRows("GET /admin/groupInstructors", "group has no instructors"),
@@ -676,6 +700,7 @@ const secondaryPaths = [
     body: { token_limit: 999 }, rawBody: true,
   }),
   secondary("GET /admin/empathy_prompts", "empty organization history falls back to the global seed", 200, {
+    organizationScoped: true,
     sql: [[], []],
     intentionalChange: {
       // The global seed supplies the current prompt, but never appears in organization history.
@@ -688,7 +713,11 @@ const secondaryPaths = [
     body: { prompt_content: " " }, rawBody: true,
   }),
   secondary("POST /admin/restore_empathy_prompt", "history entry not found in caller organization", 404, {
-    sql: [[]], intentionalChange: { sql: [[{ organization_id }], []], queries: [empathyOrgQuery, empathyRestoreQuery] },
+    organizationScoped: true,
+    sql: [[]], intentionalChange: {
+      sql: [[{ organization_id }], []], queries: [empathyOrgQuery, empathyRestoreQuery],
+      statusCode: 403, body: { error: "Forbidden: resource is outside your organization" },
+    },
   }),
   noRows("GET /admin/organizations", "no organizations"),
   noRows("GET /admin/organization", "organization not found", 404),

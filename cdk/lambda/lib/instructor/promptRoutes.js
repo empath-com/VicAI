@@ -2,7 +2,7 @@ const { DEFAULT_SYSTEM_PROMPT } = require("../shared/defaultPrompts");
 const { DEFAULT_PERSONA_PROMPT } = require("./defaultPersonaPrompt");
 
 module.exports = {
-  "PUT /instructor/prompt": async ({ event, sqlConnection, response, userEmailAttribute, userRoles, logger, verifyGroupOwnership }) => {
+  "PUT /instructor/prompt": async ({ event, sqlConnection, response, userEmailAttribute, logger, checkInstructorGroupAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -14,15 +14,11 @@ module.exports = {
         const instructor_email = userEmailAttribute || event.queryStringParameters.instructor_email;
         const { prompt } = JSON.parse(event.body);
 
-        // Authorization: verify group ownership (admin bypasses)
-        if (!userRoles.includes("admin")) {
-          const groupAuthz = await verifyGroupOwnership(sqlConnection, simulation_group_id, userEmailAttribute);
-          if (!groupAuthz.authorized) {
-            logger.warn("Forbidden: instructor does not own group", { simulation_group_id, userEmailAttribute });
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-            return;
-          }
+        if (!(await checkInstructorGroupAccess(simulation_group_id)).authorized) {
+          logger.warn("Forbidden: caller cannot access group", { simulation_group_id, userEmailAttribute });
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+          return;
         }
 
         // Retrieve the current system prompt

@@ -1,5 +1,5 @@
 const routes = {
-  "POST /student/update_persona_score": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment }) => {
+  "POST /student/update_persona_score": async ({ event, sqlConnection, response, logger, checkEnrollmentAccess }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.patient_id &&
@@ -15,15 +15,10 @@ const routes = {
         const llmVerdict =
           event.queryStringParameters.llm_verdict === "true"; // Convert to boolean
 
-        // Authorization: verify enrollment in simulation group (admins bypass)
-        const isAdminUserScore = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUserScore) {
-          const enrollment = await verifyEnrollment(sqlConnection, simulationGroupId, userEmailAttribute);
-          if (!enrollment.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkEnrollmentAccess(simulationGroupId)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Retrieve user_id from the Users table

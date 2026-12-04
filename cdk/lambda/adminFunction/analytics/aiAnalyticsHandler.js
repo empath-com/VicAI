@@ -2,7 +2,7 @@ const { MAX_ANALYTICS_ROWS, runScopedQuery, schemaDescription, validateAndNormal
 
 const systemPrompt = `Convert the question into a compact PostgreSQL analytics query.
 Use SELECT or WITH followed by SELECT. Do not use semicolons, comments, quoted identifiers, or schema names.
-Use only the tables and columns listed below. They already exclude preview data and are scoped to one organization.
+Use only the tables and columns listed below. They already exclude preview data and reflect the caller's authorized scope.
 Prefix all aliases, including CTE and result column names, with a_. Prefer aggregates and group non-aggregated columns.
 Available functions: count, sum, min, max, avg, round, abs, coalesce, nullif, date_trunc, date_part, lower, upper,
 row_number, rank, dense_rank, lag, lead, greatest, least.

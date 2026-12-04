@@ -2,7 +2,7 @@ jest.mock("postgres", () => jest.fn(), { virtual: true });
 jest.mock("@aws-sdk/client-secrets-manager", () => ({ SecretsManagerClient: jest.fn() }), { virtual: true });
 jest.mock("@aws-sdk/client-cognito-identity-provider", () => ({
   CognitoIdentityProviderClient: jest.fn(),
-}), { virtual: true });
+}));
 jest.mock("@aws-sdk/client-lambda", () => ({ LambdaClient: jest.fn(), InvokeCommand: jest.fn() }), { virtual: true });
 jest.mock("@aws-sdk/client-s3", () => ({ S3Client: jest.fn(), ListObjectsV2Command: jest.fn() }), { virtual: true });
 
@@ -10,8 +10,12 @@ const { createReplay } = require("./equivalence/replay");
 const { createRoleRequestHandler } = require("../shared/requestPipeline");
 const { routeDomains: studentDomains } = require("../student/domains");
 const { routeDomains: instructorDomains } = require("../instructor/domains");
-const organizationRoutes = require("../../adminFunction/routes/organizationRoutes");
-const modelRoutes = require("../../adminFunction/routes/modelRoutes");
+let mockAdminSql;
+jest.mock("../../adminFunction/routes/router", () => {
+  const { adminConfig } = jest.requireActual("../../adminFunction/routes/router");
+  return { adminConfig: { ...adminConfig, getDbConnection: async () => mockAdminSql } };
+});
+const { handler: adminHandler } = require("../../adminFunction/adminFunction");
 const { listForRole } = require("../shared/modelCatalogue");
 const { withoutModelFields } = require("../shared/modelFields");
 
@@ -45,16 +49,25 @@ function setup(role, script) {
 }
 const instructor = (...script) => setup("instructor", [[{ roles: ["instructor"] }], ...script]);
 
-// Admin routes run without the role pipeline, so call them with the context they receive.
-async function callAdmin(routes, route, sql, { query = null, body = null } = {}) {
-  const response = { statusCode: 200, body: "" };
-  await routes[route]({
-    event: { queryStringParameters: query, body: body === null ? null : JSON.stringify(body) },
-    sqlConnection: sql, response, userEmailAttribute: "admin@example.test", userRoles: ["admin"],
-    logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
-  });
-  return { status: response.statusCode, body: JSON.parse(response.body) };
+async function callAdmin(route, script = [], { query = null, body = null, superAdmin = false } = {}) {
+  const replay = createReplay([[{ roles: ["admin"] }], ...script], []);
+  mockAdminSql = replay.sql;
+  const [httpMethod, resource] = route.split(" ");
+  const response = await adminHandler({
+    httpMethod, resource, queryStringParameters: query, body: body === null ? null : JSON.stringify(body),
+    requestContext: { authorizer: { email: "admin@example.test", cognitoGroups: JSON.stringify(superAdmin ? ["superadmin"] : []) } },
+  }, {});
+  replay.verify();
+  return { status: response.statusCode, body: JSON.parse(response.body), queries: replay.queries };
 }
+
+test.each([
+  "POST /admin/create_organization", "PUT /admin/update_organization", "DELETE /admin/delete_organization",
+  "PUT /admin/user_organization", "GET /admin/system_prompts", "POST /admin/update_system_prompt",
+  "POST /admin/restore_system_prompt", "POST /admin/update_all_token_limits",
+])("%s rejects an organization admin before the route runs", async (route) => {
+  expect(await callAdmin(route)).toMatchObject({ status: 403, body: { error: "Forbidden: super admin required" } });
+});
 
 beforeEach(() => {
   jest.spyOn(console, "log").mockImplementation(() => {});
@@ -69,8 +82,8 @@ describe("model catalogue routes", () => {
     expect(result).toEqual({ status: 200, body: listForRole("instructor") });
     expect(result.body.defaults).toBeUndefined();
 
-    const admin = await callAdmin(modelRoutes, "GET /admin/model_catalogue", null);
-    expect(admin).toEqual({ status: 200, body: listForRole("admin") });
+    const admin = await callAdmin("GET /admin/model_catalogue", [[{ organization_id: ids.org }]]);
+    expect(admin).toMatchObject({ status: 200, body: listForRole("admin") });
     expect(admin.body.defaults).toBeDefined();
   });
 });
@@ -203,51 +216,48 @@ describe("group model fields", () => {
     });
 
     test("admin update requires a group in the caller's organization", async () => {
-      const replay = createReplay([one, [{ empathy_model_key: null, empathy_sample_model_key: null }], updated], []);
-      const ok = await callAdmin(modelRoutes, "PUT /admin/group_model_settings", replay.sql, {
+      const script = [[{ organization_id: ids.org }], one, [{ empathy_model_key: null, empathy_sample_model_key: null }], updated];
+      const ok = await callAdmin("PUT /admin/group_model_settings", script, {
         query, body: { empathy_model_key: judge, empathy_sample_model_key: sample },
       });
-      expect(ok).toEqual({ status: 200, body: updated[0] });
-      expect(replay.queries[0].text).toContain("u.organization_id = sg.organization_id");
+      expect(ok).toMatchObject({ status: 200, body: updated[0] });
+      expect(ok.queries[2]).toMatchObject({
+        text: expect.stringContaining("AND organization_id = $2"),
+        params: [ids.group, ids.org],
+      });
     });
 
     test.each(["unknown", "out-of-organization"])("admin update conceals an %s group with 403", async () => {
-      const outside = createReplay([[]], []);
-      const denied = await callAdmin(modelRoutes, "PUT /admin/group_model_settings", outside.sql, { query, body: { debrief_model_key: null } });
+      const denied = await callAdmin("PUT /admin/group_model_settings", [[{ organization_id: ids.org }], []], { query, body: { debrief_model_key: null } });
       expect(denied.status).toBe(403);
-      expect(outside.queries).toHaveLength(1);
     });
   });
 });
 
 describe("organization defaults", () => {
   test("update_organization rejects a sample default that is not an empathy sample model", async () => {
-    const replay = createReplay([], []);
-    const result = await callAdmin(organizationRoutes, "PUT /admin/update_organization", replay.sql, {
-      query: { organization_id: ids.org }, body: { default_empathy_sample_model_key: judge },
+    const result = await callAdmin("PUT /admin/update_organization", [], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_empathy_sample_model_key: judge },
     });
     expect(result.status).toBe(400);
-    expect(replay.queries).toHaveLength(0);
   });
 
   test("update_organization leaves omitted defaults alone and clears explicit nulls", async () => {
-    const replay = createReplay([[{ organization_id: ids.org }]], []);
-    await callAdmin(organizationRoutes, "PUT /admin/update_organization", replay.sql, {
-      query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
+    const result = await callAdmin("PUT /admin/update_organization", [[{ organization_id: ids.org }]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
     });
-    const { text, params } = replay.queries[0];
+    expect(result.status).toBe(200);
+    const { text, params } = result.queries[1];
     expect(text).toContain('"default_debrief_model_key" = $8 WHERE');
     expect(text).not.toContain("default_base_model_key");
     expect(params[7]).toBeNull();
   });
 
   test("create_organization rejects an unknown default", async () => {
-    const replay = createReplay([], []);
-    const result = await callAdmin(organizationRoutes, "POST /admin/create_organization", replay.sql, {
-      body: { name: "Org", default_base_model_key: "no-such-model" },
+    const result = await callAdmin("POST /admin/create_organization", [], {
+      superAdmin: true, body: { name: "Org", default_base_model_key: "no-such-model" },
     });
     expect(result.status).toBe(400);
-    expect(replay.queries).toHaveLength(0);
   });
 });
 

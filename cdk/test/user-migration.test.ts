@@ -37,6 +37,15 @@ function apiTemplate(extra: Record<string, string> = {}) {
   return Template.fromStack(api);
 }
 
+test("creates separate admin and superadmin groups in the same user pool", () => {
+  const resources = apiTemplate().findResources("AWS::Cognito::UserPoolGroup");
+  expect(resources.ApiAdminGroup.Properties.GroupName).toBe("admin");
+  expect(resources.ApiSuperAdminGroup.Properties).toMatchObject({
+    GroupName: "superadmin",
+    UserPoolId: resources.ApiAdminGroup.Properties.UserPoolId,
+  });
+});
+
 describe("EC user migration trigger", () => {
   test("is absent unless the EC context is set", () => {
     const template = apiTemplate();

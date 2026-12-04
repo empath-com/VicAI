@@ -195,7 +195,7 @@ module.exports = {
       try {
         // Get the instructor's user_id
         const userResult = await sqlConnection`
-              SELECT user_id FROM "users" WHERE user_email = ${instructor_email} LIMIT 1;
+              SELECT user_id, organization_id FROM "users" WHERE user_email = ${instructor_email} LIMIT 1;
             `;
 
         if (userResult.length === 0) {
@@ -211,6 +211,7 @@ module.exports = {
         const newGroup = await sqlConnection`
               INSERT INTO "simulation_groups" (
                 simulation_group_id,
+                organization_id,
                 group_name,
                 group_description,
                 group_access_code,
@@ -223,6 +224,7 @@ module.exports = {
               )
               VALUES (
                 uuid_generate_v4(),
+                ${userResult[0].organization_id ?? null},
                 ${group_name},
                 ${group_description || null},
                 ${accessCode},

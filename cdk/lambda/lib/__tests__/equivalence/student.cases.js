@@ -596,9 +596,18 @@ module.exports = [
     },
     {
       route: "GET /student/get_messages",
-      name: "lets an admin read an empty chat without an ownership lookup",
+      name: "lets an admin read an empty chat in their organization",
       query: sessionQuery,
       sql: [[{ roles: ["admin"] }], []],
+      intentionalChange: {
+        sql: [[], [{ roles: ["admin"] }], [{}], []],
+        rewriteSql: ([role, messages]) => [
+          { text: "SELECT u.user_id FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id JOIN users u ON u.user_id = e.user_id WHERE c.chat_id = $1 AND u.user_email = $2;", params: [chatId, email], helpers: [] },
+          role,
+          { text: "SELECT 1 FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id JOIN users u ON u.organization_id = sg.organization_id WHERE c.chat_id = $1 AND u.user_email = $2;", params: [chatId, email], helpers: [] },
+          messages,
+        ],
+      },
       status: 200,
     },
     {
@@ -733,4 +742,24 @@ module.exports = [
     },
     { route: "GET /student/unknown", name: "rejects an unsupported route", sql: [], status: 400 },
   ].map((testCase) => ({ ...testCase, kind: "secondary", happy: false })),
-];
+].map((entry) => {
+  // Frozen routes consulted roles before ownership. Live routes consult roles only on denial.
+  if (entry.sql?.[0] !== rolesRows || entry.sql.length < 2) return entry;
+  const [role, owner, ...rest] = entry.sql;
+  const tuple = owner.length && ["POST /student/create_message", "POST /student/create_ai_message",
+    "DELETE /student/delete_session"].includes(entry.route);
+  return { ...entry, intentionalChange: {
+    sql: [owner, ...(!owner.length ? [role] : tuple ? [[{}]] : []), ...rest],
+    rewriteSql: ([roleQuery, ownerQuery, ...remaining]) => {
+      if (entry.route === "GET /student/patient_context" && owner.length) {
+        remaining[1].text += " AND simulation_group_id = $2";
+        remaining[1].params.push(groupId);
+      }
+      const contextQuery = {
+        text: "SELECT 1 FROM chats c JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id JOIN enrollments e ON e.enrollment_id = si.enrollment_id WHERE c.chat_id = $1 AND e.simulation_group_id = $2 AND si.persona_id = $3",
+        params: [chatId, groupId, personaId], helpers: [],
+      };
+      return [ownerQuery, ...(!owner.length ? [roleQuery] : tuple ? [contextQuery] : []), ...remaining];
+    },
+  } };
+});

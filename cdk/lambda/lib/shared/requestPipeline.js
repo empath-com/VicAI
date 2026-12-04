@@ -81,20 +81,19 @@ function createRoleRequestHandler({
     const sqlConnection = await getDbConnection();
     const callerEmail = role === "admin" ? event.requestContext.authorizer.email : userEmailAttribute;
     let userRoles;
+    const cognitoGroups = JSON.parse(event.requestContext.authorizer.cognitoGroups || "[]");
+    const isSuperAdmin = Array.isArray(cognitoGroups) && cognitoGroups.includes("superadmin");
     if (admin || instructor) {
       // Admin access is granted if the user has 'admin' in EITHER:
       //   1. The Cognito 'admin' group (cognito:groups claim in the JWT), OR
       //   2. The database roles array.
       // This allows fresh deployers to bootstrap admin access via Cognito group
       // without needing direct DB access.
-      const cognitoGroups = role === "admin"
-        ? JSON.parse(event.requestContext.authorizer.cognitoGroups || "[]") : [];
       const rows = await lookupRoles(sqlConnection, callerEmail);
       userRoles = rows[0]?.roles || [];
-      // For instructors, verify 'instructor' or 'admin' against the database only.
       const allowed = instructor
-        ? userRoles.includes("instructor") || userRoles.includes("admin")
-        : cognitoGroups.includes("admin") || userRoles.includes("admin");
+        ? isSuperAdmin || userRoles.includes("instructor") || userRoles.includes("admin")
+        : isSuperAdmin || (Array.isArray(cognitoGroups) && cognitoGroups.includes("admin")) || userRoles.includes("admin");
       if (!allowed) {
         if (admin) logger.warn("Forbidden: user lacks admin role", { adminEmail: callerEmail, userRoles, cognitoGroups });
         else logger.warn("Forbidden: user lacks instructor/admin role", { userEmailAttribute, userRoles });
@@ -104,8 +103,18 @@ function createRoleRequestHandler({
 
     try {
       const handlerContext = {
-        ...context, ...authz, event, sqlConnection, response, userEmailAttribute: callerEmail, userRoles, logger,
+        ...context, ...authz, event, sqlConnection, response, userEmailAttribute: callerEmail, userRoles, isSuperAdmin, logger,
       };
+      if (!admin && isSuperAdmin) {
+        const allow = async () => ({ authorized: true });
+        for (const key of ["verifyGroupInCallerOrganization", "verifyPersonaInCallerOrganization", "verifyChatInCallerOrganization"]) {
+          handlerContext[key] = allow;
+        }
+        if (instructor) handlerContext.userRoles = [...new Set([...userRoles, "admin"])];
+      }
+      if (!admin) {
+        Object.assign(handlerContext, authz.resourceAccess(handlerContext));
+      }
 
       const definition = routeMap[route];
       if (!definition) throw new Error(`Unsupported route: "${route}"`);

@@ -6,9 +6,12 @@ const { seedPrompt } = require("../../lib/shared/seedPrompt.js");
 const { groupColumns, pickProvided, rejectInvalidSelection, assignments } = require("../../lib/shared/modelFields");
 
 module.exports = {
-  async "GET /admin/simulation_groups"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/simulation_groups"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger, scope } = ctx;
     try {
-      const orgId = event.queryStringParameters?.organization_id || null;
+      const requestedOrg = event.queryStringParameters?.organization_id;
+      if (requestedOrg && !requireTargetOrganization(ctx, requestedOrg)) return;
+      const orgId = scope.superAdmin ? requestedOrg || null : scope.organizationId;
       // Query simulation groups with student, instructor, and persona counts
       // Optionally filtered by organization_id
       const simulationGroups = await sqlConnectionTableCreator`
@@ -46,7 +49,8 @@ module.exports = {
     }
   },
 
-  async "POST /admin/enroll_instructor"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/enroll_instructor"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger, scope } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -62,71 +66,45 @@ module.exports = {
           return;
         }
 
-        // Retrieve user_id from users table based on the instructor email
-        const userResult = await sqlConnectionTableCreator`
-                  SELECT user_id
-                  FROM "users"
-                  WHERE user_email = ${instructor_email};
-                `;
+        return await sqlConnectionTableCreator.begin(async tx => {
+          // Hold both validated rows until the enrollment and persona links commit.
+          const [group] = await tx`
+            SELECT organization_id FROM simulation_groups WHERE simulation_group_id = ${simulation_group_id} FOR SHARE
+          `;
+          if (!scope.superAdmin && group?.organization_id !== scope.organizationId) return void forbidden(response);
+          if (!group) {
+            response.statusCode = 400;
+            return { error: "Simulation group not found" };
+          }
+          const [target] = await tx`
+            SELECT user_id, roles, organization_id FROM users WHERE user_email = ${instructor_email} FOR SHARE
+          `;
+          if (!target || !target.roles.some(role => role === "instructor" || role === "admin")) {
+            response.statusCode = 400;
+            return { error: target ? "Target must be an instructor or admin" : "Instructor email not found" };
+          }
+          if (group.organization_id !== null && group.organization_id !== target.organization_id) {
+            response.statusCode = 400;
+            return { error: "Instructor must belong to the group's organization" };
+          }
 
-        const user_id = userResult[0]?.user_id;
+          const enrollment = await tx`
+            INSERT INTO "enrollments" (enrollment_id, simulation_group_id, user_id, enrollment_type, time_enrolled)
+            VALUES (uuid_generate_v4(), ${simulation_group_id}, ${target.user_id}, 'instructor', CURRENT_TIMESTAMP)
+            ON CONFLICT (simulation_group_id, user_id) DO UPDATE SET
+              enrollment_id = EXCLUDED.enrollment_id, enrollment_type = EXCLUDED.enrollment_type,
+              time_enrolled = EXCLUDED.time_enrolled
+            RETURNING enrollment_id;
+          `;
 
-        if (!user_id) {
-          response.statusCode = 400;
-          response.body = JSON.stringify({
-            error: "Instructor email not found",
-          });
-          return;
-        }
-
-        // Insert enrollment into enrollments table with current timestamp for the 'instructor' role
-        const enrollment = await sqlConnectionTableCreator`
-                  INSERT INTO "enrollments" (enrollment_id, simulation_group_id, user_id, enrollment_type, time_enrolled)
-                  VALUES (uuid_generate_v4(), ${simulation_group_id}, ${user_id}, 'instructor', CURRENT_TIMESTAMP)
-                  ON CONFLICT (simulation_group_id, user_id) 
-                  DO UPDATE SET 
-                      enrollment_id = EXCLUDED.enrollment_id,
-                      enrollment_type = EXCLUDED.enrollment_type,
-                      time_enrolled = EXCLUDED.time_enrolled
-                  RETURNING enrollment_id;
-                `;
-
-        const enrollment_id = enrollment[0]?.enrollment_id;
-
-        if (enrollment_id) {
-          // Retrieve all persona IDs associated with the simulation group
-          const personasResult = await sqlConnectionTableCreator`
-                    SELECT persona_id
-                    FROM "personas"
-                    WHERE simulation_group_id = ${simulation_group_id};
-                  `;
-
-          // Insert a record into student_interactions for each persona in the simulation group
-          // ON CONFLICT handles the case where the user was previously enrolled (e.g. as student)
-          const studentInteractionInsertions = personasResult.map(
-            (persona) => {
-              return sqlConnectionTableCreator`
-                      INSERT INTO "student_interactions" (student_interaction_id, persona_id, enrollment_id, persona_score, last_accessed, persona_context_embedding, is_completed)
-                      VALUES (uuid_generate_v4(), ${persona.persona_id}, ${enrollment_id}, 0, CURRENT_TIMESTAMP, NULL, FALSE)
-                      ON CONFLICT (persona_id, enrollment_id)
-                      DO UPDATE SET last_accessed = CURRENT_TIMESTAMP;
-                    `;
-            }
-          );
-
-          // Execute all insertions
-          await Promise.all(studentInteractionInsertions);
-        }
-
-        response.body = JSON.stringify({
-          message: "Instructor enrolled and patients linked successfully.",
+          await tx`
+            INSERT INTO student_interactions (persona_id, enrollment_id, persona_score, last_accessed, is_completed)
+            SELECT persona_id, ${enrollment[0].enrollment_id}, 0, CURRENT_TIMESTAMP, FALSE
+            FROM personas WHERE simulation_group_id = ${simulation_group_id}
+            ON CONFLICT (persona_id, enrollment_id) DO UPDATE SET last_accessed = CURRENT_TIMESTAMP
+          `;
+          return { message: "Instructor enrolled and patients linked successfully." };
         });
-
-        // Optionally insert into User Engagement Log (uncomment if needed)
-        // await sqlConnectionTableCreator`
-            //   INSERT INTO "user_engagement_log" (log_id, user_id, simulation_group_id, patient_id, enrolment_id, timestamp, engagement_type)
-            //   VALUES (uuid_generate_v4(), ${user_id}, ${simulation_group_id}, null, ${enrolment_id}, CURRENT_TIMESTAMP, 'enrollment_created');
-            // `;
       } catch (err) {
         response.statusCode = 500;
         logger.error("Operation failed", { error: err.message, stack: err.stack });
@@ -139,7 +117,8 @@ module.exports = {
     }
   },
 
-  async "POST /admin/create_simulation_group"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/create_simulation_group"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger, scope } = ctx;
     if (event.body) {
       try {
         const body = JSON.parse(event.body);
@@ -152,6 +131,8 @@ module.exports = {
           // admin_voice_enabled,      // uncomment after migration 005 runs
           // instructor_voice_enabled,  // uncomment after migration 005 runs
         } = body;
+        if (!scope.superAdmin && organization_id != null && organization_id !== "" &&
+            !requireTargetOrganization(ctx, organization_id)) return;
         const selection = pickProvided(body, groupColumns);
 
         if (!group_name || !group_description || group_student_access === undefined) {
@@ -160,6 +141,11 @@ module.exports = {
           return;
         }
         if (rejectInvalidSelection(response, selection)) return;
+        if (scope.superAdmin && !organization_id) {
+          response.statusCode = 400;
+          response.body = JSON.stringify({ error: "organization_id is required" });
+          return;
+        }
 
         logger.info("Simulation group creation start", { group_name, group_description });
 
@@ -188,7 +174,7 @@ module.exports = {
                   )
                   VALUES (
                       uuid_generate_v4(),
-                      ${organization_id || null},
+                      ${scope.superAdmin ? organization_id : scope.organizationId},
                       ${group_name},
                       ${group_description},
                       ${group_access_code},
@@ -214,12 +200,14 @@ module.exports = {
     }
   },
 
-  async "GET /admin/groupInstructors"({ event, sqlConnection: sqlConnectionTableCreator, response }) {
+  async "GET /admin/groupInstructors"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
       const { simulation_group_id } = event.queryStringParameters;
+      if (!await requireGroup(ctx, simulation_group_id)) return;
 
       // SQL query to fetch all instructors for a given group
       const instructors = await sqlConnectionTableCreator`
@@ -249,8 +237,8 @@ module.exports = {
     }
   },
 
-  // Preserves upstream's global admin access; there is no organization check.
-  async "GET /admin/instructorPreviewChats"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/instructorPreviewChats"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -259,6 +247,7 @@ module.exports = {
       const { simulation_group_id, instructor_id } = event.queryStringParameters;
 
       try {
+        if (!await requireGroup(ctx, simulation_group_id)) return;
         const chats = await sqlConnectionTableCreator`
               SELECT c.chat_id, c.chat_name, c.started_at, c.last_accessed,
                      c.ended_at, c.status, c.notes,
@@ -335,7 +324,7 @@ module.exports = {
     }
   },
 
-  async "GET /admin/instructorGroups"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/instructorGroups"({ event, sqlConnection: sqlConnectionTableCreator, response, logger, scope }) {
     if (
       event.queryStringParameters != null &&
       (event.queryStringParameters.instructor_id || event.queryStringParameters.instructor_email)
@@ -352,7 +341,8 @@ module.exports = {
                 SELECT g.simulation_group_id, g.group_name, g.group_description
                 FROM "enrollments" e
                 JOIN "simulation_groups" g ON e.simulation_group_id = g.simulation_group_id
-                WHERE e.user_id = ${instructorId} AND e.enrollment_type = 'instructor';
+                WHERE e.user_id = ${instructorId} AND e.enrollment_type = 'instructor'
+                ${scope.superAdmin ? sqlConnectionTableCreator`` : sqlConnectionTableCreator`AND g.organization_id = ${scope.organizationId}`};
               `;
         } else {
           // Fall back to email lookup for backwards compatibility
@@ -361,7 +351,8 @@ module.exports = {
                 FROM "enrollments" e
                 JOIN "simulation_groups" g ON e.simulation_group_id = g.simulation_group_id
                 JOIN "users" u ON e.user_id = u.user_id
-                WHERE u.user_email = ${instructor_email} AND e.enrollment_type = 'instructor';
+                WHERE u.user_email = ${instructor_email} AND e.enrollment_type = 'instructor'
+                ${scope.superAdmin ? sqlConnectionTableCreator`` : sqlConnectionTableCreator`AND g.organization_id = ${scope.organizationId}`};
               `;
         }
 
@@ -379,13 +370,15 @@ module.exports = {
     }
   },
 
-  async "POST /admin/updateGroupAccess"({ event, sqlConnection: sqlConnectionTableCreator, response }) {
+  async "POST /admin/updateGroupAccess"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
       event.queryStringParameters.access
     ) {
       const { simulation_group_id, access } = event.queryStringParameters;
+      if (!await requireGroup(ctx, simulation_group_id)) return;
       // const { admin_voice_enabled, instructor_voice_enabled } = event.queryStringParameters; // uncomment after migration 005 runs
       const accessBool = access.toLowerCase() === "true";
 
@@ -409,7 +402,8 @@ module.exports = {
     }
   },
 
-  async "POST /admin/regenerate_access_code"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/regenerate_access_code"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -417,6 +411,7 @@ module.exports = {
       try {
         const { simulation_group_id } = event.queryStringParameters;
 
+        if (!await requireGroup(ctx, simulation_group_id)) return;
         // Generate a new random access code (8 chars, uppercase alphanumeric)
         const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let newCode = "";
@@ -448,7 +443,7 @@ module.exports = {
     }
   },
 
-  async "DELETE /admin/delete_instructor_enrolments"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "DELETE /admin/delete_instructor_enrolments"({ event, sqlConnection: sqlConnectionTableCreator, response, logger, scope }) {
     const body = event.body ? JSON.parse(event.body) : {};
     const instructor_email = body.instructor_email || (event.queryStringParameters && event.queryStringParameters.instructor_email);
 
@@ -459,29 +454,26 @@ module.exports = {
     }
 
     try {
-      // Retrieve the user's ID
-      const userResult = await sqlConnectionTableCreator`
-                        SELECT user_id 
-                        FROM "users"
-                        WHERE user_email = ${instructor_email};
-                    `;
-
-      const userId = userResult[0]?.user_id;
-
-      if (!userId) {
-        response.statusCode = 404;
-        response.body = JSON.stringify({ error: "Instructor not found" });
-        return;
-      }
-
-      // Delete all enrollments for the instructor
-      await sqlConnectionTableCreator`
-                        DELETE FROM "enrollments"
-                        WHERE user_id = ${userId} AND enrollment_type = 'instructor';
-                    `;
-
-      response.body = JSON.stringify({
-        message: "Instructor enrolments deleted successfully.",
+      return await sqlConnectionTableCreator.begin(async tx => {
+        const [target] = await tx`
+          SELECT user_id FROM "users" WHERE user_email = ${instructor_email}
+          ${scope.superAdmin ? tx`` : tx`
+            AND organization_id = ${scope.organizationId}
+            AND roles && ARRAY['instructor', 'admin']::varchar[] FOR SHARE`};
+        `;
+        if (!target) {
+          if (!scope.superAdmin) return void forbidden(response);
+          response.statusCode = 404;
+          return { error: "Instructor not found" };
+        }
+        await tx`
+          DELETE FROM "enrollments" WHERE user_id = ${target.user_id} AND enrollment_type = 'instructor'
+          ${scope.superAdmin ? tx`` : tx`
+            AND simulation_group_id IN (
+              SELECT simulation_group_id FROM simulation_groups WHERE organization_id = ${scope.organizationId}
+            )`};
+        `;
+        return { message: "Instructor enrolments deleted successfully." };
       });
     } catch (err) {
       response.statusCode = 500;
@@ -490,7 +482,8 @@ module.exports = {
     }
   },
 
-  async "DELETE /admin/delete_group_instructor_enrolments"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "DELETE /admin/delete_group_instructor_enrolments"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -498,6 +491,7 @@ module.exports = {
       try {
         const { simulation_group_id } = event.queryStringParameters;
 
+        if (!await requireGroup(ctx, simulation_group_id)) return;
         // Delete all enrollments for the group where enrollment_type is 'instructor'
         await sqlConnectionTableCreator`
                       DELETE FROM "enrollments"
@@ -518,7 +512,8 @@ module.exports = {
     }
   },
 
-  async "DELETE /admin/delete_group"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "DELETE /admin/delete_group"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -526,6 +521,7 @@ module.exports = {
       try {
         const { simulation_group_id } = event.queryStringParameters;
 
+        if (!await requireGroup(ctx, simulation_group_id)) return;
         // Clean up S3 objects for the entire simulation group
         if (DATA_INGESTION_BUCKET || EMBEDDING_STORAGE_BUCKET) {
           const bucketsToClean = [
@@ -593,7 +589,8 @@ module.exports = {
   },
 
   // ── Message Limit ────────────────────────────────────────────────
-  async "POST /admin/update_group_message_limit"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "POST /admin/update_group_message_limit"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -601,6 +598,7 @@ module.exports = {
     ) {
       try {
         const { simulation_group_id } = event.queryStringParameters;
+        if (!await requireGroup(ctx, simulation_group_id)) return;
         let body = JSON.parse(event.body);
         // Handle double-stringified body from API Gateway
         if (typeof body === 'string') {
@@ -648,3 +646,4 @@ module.exports = {
     }
   },
 };
+const { requireGroup, requireTargetOrganization, forbidden } = require("./organizationScope");

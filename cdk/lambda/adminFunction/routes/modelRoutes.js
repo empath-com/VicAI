@@ -1,6 +1,6 @@
 const { listForRole } = require("../../lib/shared/modelCatalogue");
 const { updateGroupSelection } = require("../../lib/shared/modelFields");
-const { verifyGroupInCallerOrganization } = require("../../lib/shared/authz");
+const { requireGroup } = require("./organizationScope");
 
 module.exports = {
   async "GET /admin/model_catalogue"({ response }) {
@@ -8,7 +8,8 @@ module.exports = {
     response.body = JSON.stringify(listForRole("admin"));
   },
 
-  async "PUT /admin/group_model_settings"({ event, sqlConnection, response, userEmailAttribute, logger }) {
+  async "PUT /admin/group_model_settings"(ctx) {
+    const { event, sqlConnection, response, logger } = ctx;
     const simulationGroupId = event.queryStringParameters?.simulation_group_id;
     if (!simulationGroupId) {
       response.statusCode = 400;
@@ -16,12 +17,7 @@ module.exports = {
       return;
     }
     try {
-      if (!(await verifyGroupInCallerOrganization(sqlConnection, simulationGroupId, userEmailAttribute)).authorized) {
-        logger.warn("Forbidden: group is outside the caller's organization", { simulationGroupId, userEmailAttribute });
-        response.statusCode = 403;
-        response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-        return;
-      }
+      if (!await requireGroup(ctx, simulationGroupId)) return;
       await updateGroupSelection(sqlConnection, response, simulationGroupId, event.body);
     } catch (err) {
       logger.error("Operation failed", { error: err.message, stack: err.stack });

@@ -148,7 +148,7 @@ const routes = {
     }
   },
 
-  "GET /student/patient_context": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifyEnrollment }) => {
+  "GET /student/patient_context": async ({ event, sqlConnection, response, logger, checkEnrollmentAccess }) => {
     if (
       event.queryStringParameters &&
       event.queryStringParameters.simulation_group_id &&
@@ -158,15 +158,10 @@ const routes = {
         event.queryStringParameters;
 
       try {
-        // Authorization: verify enrollment in simulation group (admins bypass)
-        const isAdminUserCtx = await isAdmin(sqlConnection, userEmailAttribute);
-        if (!isAdminUserCtx) {
-          const enrollment = await verifyEnrollment(sqlConnection, simulation_group_id, userEmailAttribute);
-          if (!enrollment.authorized) {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden" });
-            return;
-          }
+        if (!(await checkEnrollmentAccess(simulation_group_id)).authorized) {
+          response.statusCode = 403;
+          response.body = JSON.stringify({ error: "Forbidden" });
+          return;
         }
 
         // Get system prompt
@@ -181,6 +176,7 @@ const routes = {
           SELECT persona_name, persona_age, persona_prompt, voice_persona_prompt, llm_completion
           FROM "personas" 
           WHERE persona_id = ${patient_id}
+            AND simulation_group_id = ${simulation_group_id}
         `;
 
         if (systemPromptResult.length === 0 || patientResult.length === 0) {

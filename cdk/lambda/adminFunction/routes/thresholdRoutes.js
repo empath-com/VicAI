@@ -19,13 +19,15 @@ function validateThreshold(value, fieldName) {
 
 module.exports = {
   // ── Organization Thresholds ────────────────────────────────────────
-  async "GET /admin/organization_thresholds"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/organization_thresholds"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
+        if (!requireTargetOrganization(ctx, organization_id)) return;
         const org = await sqlConnectionTableCreator`
               SELECT key_question_threshold, dtp_threshold, recommendation_threshold
               FROM "organizations"
@@ -52,13 +54,15 @@ module.exports = {
     }
   },
 
-  async "PUT /admin/organization_thresholds"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "PUT /admin/organization_thresholds"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.organization_id
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
+        if (!requireTargetOrganization(ctx, organization_id)) return;
         const body = JSON.parse(event.body);
 
         // Validate each provided field
@@ -118,3 +122,4 @@ module.exports = {
     }
   },
 };
+const { requireTargetOrganization } = require("./organizationScope");

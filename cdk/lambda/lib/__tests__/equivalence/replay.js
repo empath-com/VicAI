@@ -18,7 +18,7 @@ function createReplay(sqlScript, sdkScript) {
 
   function record(text, params, helpers) {
     const index = queries.length;
-    const normalized = text.trim().replace(/\s+/g, " ");
+    const normalized = text.trim().replace(/\s+/g, " ").replace(/ ;$/, ";");
     queries.push(structuredClone({ text: normalized, params, helpers }));
     const step = take(sqlScript, index, `SQL #${index + 1}: ${normalized}`);
     if (step.reject) throw new Error(step.reject);
@@ -70,6 +70,7 @@ function createReplay(sqlScript, sdkScript) {
   sql.json = (value) => ({ [typed]: { __sqlJson: value } });
   sql.array = (value, type) => ({ [typed]: { __sqlArray: value, type } });
   sql.unsafe = (text, params = []) => pendingQuery(text, params, [{ __sqlUnsafe: text }]);
+  sql.begin = async (useTransaction) => useTransaction(sql);
 
   function sdk(module, command, input) {
     const index = calls.length;

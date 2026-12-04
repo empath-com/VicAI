@@ -219,7 +219,42 @@ async function verifyChatInCallerOrganization(sql, chatId, callerEmail) {
   }
 }
 
+// Bind checks to the authenticated caller, never to an email supplied by the route.
+function resourceAccess(ctx) {
+  const { sqlConnection: sql, userEmailAttribute: email, userRoles, isSuperAdmin } = ctx;
+  let studentAdmin;
+  const check = (ownership, organization, staffResource = false) => async (id) => {
+    const owned = await ownership(sql, id, email);
+    // Staff ownership (e.g. created_by) may predate an admin's organization move.
+    // Student enrollments and personal sessions, unlike staff access, span organizations.
+    if (owned.authorized && !(staffResource && userRoles.includes("admin"))) return owned;
+    const admin = isSuperAdmin || (userRoles ? userRoles.includes("admin")
+      : await (studentAdmin ??= ctx.isAdmin(sql, email)));
+    return admin ? organization(sql, id, email) : owned;
+  };
+  const checkSessionAccess = check(ctx.verifySessionOwnership, ctx.verifyChatInCallerOrganization);
+  return {
+    checkSessionAccess,
+    async checkSessionContextAccess(chatId, groupId, personaId) {
+      const access = await checkSessionAccess(chatId);
+      if (!access.authorized) return access;
+      // These routes also act on a separately supplied group and persona.
+      const rows = await sql`
+        SELECT 1 FROM chats c
+        JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+        JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+        WHERE c.chat_id = ${chatId} AND e.simulation_group_id = ${groupId} AND si.persona_id = ${personaId}
+      `;
+      return { authorized: rows.length > 0 };
+    },
+    checkEnrollmentAccess: check(ctx.verifyEnrollment, ctx.verifyGroupInCallerOrganization),
+    checkInstructorGroupAccess: check(ctx.verifyGroupOwnership, ctx.verifyGroupInCallerOrganization, true),
+    checkInstructorPersonaAccess: check(ctx.verifyPersonaOwnership, ctx.verifyPersonaInCallerOrganization, true),
+  };
+}
+
 module.exports = {
+  resourceAccess,
   verifySessionOwnership,
   verifyGroupOwnership,
   verifyEnrollment,

@@ -1,4 +1,6 @@
-module.exports = {
+const { requireTargetOrganization, forbidden } = require("./organizationScope");
+
+const routes = {
   // ── Question Bank CRUD ─────────────────────────────────────────────
   async "GET /admin/question_bank"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
     if (
@@ -474,3 +476,38 @@ module.exports = {
     }
   },
 };
+
+const bankIds = {
+  question_bank: "question_id",
+  dtp_bank: "dtp_id",
+  recommendations_bank: "recommendation_id",
+};
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+module.exports = Object.fromEntries(Object.entries(routes).map(([route, handler]) => [route, async (ctx) => {
+  const { event, scope, sqlConnection: sql, response } = ctx;
+  const query = event.queryStringParameters;
+  const [method, path] = route.split(" ");
+  const table = path.slice("/admin/".length);
+  const id = bankIds[table];
+  try {
+    for (const key of ["organization_id", id]) {
+      if (query?.[key] != null && !uuid.test(query[key])) {
+        response.statusCode = 400;
+        return { error: `${key} must be a UUID` };
+      }
+    }
+    if (query?.organization_id && !requireTargetOrganization(ctx, query.organization_id)) return;
+    if (!scope.superAdmin && (method === "PUT" || method === "DELETE") && query?.[id]) {
+      const rows = await sql`
+        SELECT 1 FROM ${sql(table)} WHERE ${sql(id)} = ${query[id]} AND organization_id = ${scope.organizationId}
+      `;
+      if (!rows.length) return void forbidden(response);
+    }
+    return await handler(ctx);
+  } catch (err) {
+    ctx.logger.error("Bank operation failed", { error: err.message, stack: err.stack });
+    response.statusCode = 500;
+    return { error: "Internal server error" };
+  }
+}]));

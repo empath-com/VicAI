@@ -1,12 +1,23 @@
+const { requireGroup, forbidden } = require("./organizationScope");
+
+function feedbackScope(sql, scope) {
+  return scope.superAdmin ? sql`` : sql`
+    AND simulation_group_id IN (
+      SELECT simulation_group_id FROM simulation_groups WHERE organization_id = ${scope.organizationId}
+    )`;
+}
+
 module.exports = {
   // ── Issue Reports & Debrief Feedback ─────────────────────────────
-  async "GET /admin/issue_reports"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/issue_reports"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
       try {
         const { simulation_group_id } = event.queryStringParameters;
+        if (!await requireGroup(ctx, simulation_group_id)) return;
 
         const reports = await sqlConnectionTableCreator`
               SELECT
@@ -41,7 +52,7 @@ module.exports = {
     }
   },
 
-  async "DELETE /admin/issue_report"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "DELETE /admin/issue_report"({ event, sqlConnection: sqlConnectionTableCreator, response, logger, scope }) {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.report_id
@@ -52,10 +63,12 @@ module.exports = {
         const deleted = await sqlConnectionTableCreator`
               DELETE FROM "issue_reports"
               WHERE report_id = ${report_id}
+              ${feedbackScope(sqlConnectionTableCreator, scope)}
               RETURNING report_id;
             `;
 
         if (deleted.length === 0) {
+          if (!scope.superAdmin) return void forbidden(response);
           response.statusCode = 404;
           response.body = JSON.stringify({ error: "Issue report not found" });
         } else {
@@ -72,13 +85,15 @@ module.exports = {
     }
   },
 
-  async "GET /admin/debrief_feedback"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "GET /admin/debrief_feedback"(ctx) {
+    const { event, sqlConnection: sqlConnectionTableCreator, response, logger } = ctx;
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
     ) {
       try {
         const { simulation_group_id } = event.queryStringParameters;
+        if (!await requireGroup(ctx, simulation_group_id)) return;
 
         const feedback = await sqlConnectionTableCreator`
               SELECT
@@ -113,7 +128,7 @@ module.exports = {
     }
   },
 
-  async "DELETE /admin/debrief_feedback"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
+  async "DELETE /admin/debrief_feedback"({ event, sqlConnection: sqlConnectionTableCreator, response, logger, scope }) {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.feedback_id
@@ -124,10 +139,12 @@ module.exports = {
         const deleted = await sqlConnectionTableCreator`
               DELETE FROM "debrief_feedback"
               WHERE feedback_id = ${feedback_id}
+              ${feedbackScope(sqlConnectionTableCreator, scope)}
               RETURNING feedback_id;
             `;
 
         if (deleted.length === 0) {
+          if (!scope.superAdmin) return void forbidden(response);
           response.statusCode = 404;
           response.body = JSON.stringify({ error: "Debrief feedback not found" });
         } else {

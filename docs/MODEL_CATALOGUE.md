@@ -9,7 +9,7 @@
 | Matching, analytics | Catalogue only |
 | Voice | Persona module (default `voice_llm`). Native voice uses the persona's speech model or the catalogue default. `voice_tts` uses the resolved base model with no speech model. |
 
-Both `group_model_settings` routes return `403` for either an unknown group or a group the caller cannot access, so they do not disclose whether the group exists. They return `404` if the group disappears after authorization.
+Organization admins can update group model settings only in their own organization; super admins can update any group. Both `group_model_settings` routes conceal inaccessible groups with `403`; a super admin who bypasses the organization check receives `404` for an unknown group. The admin catalogue itself is static, but ordinary admins need organization membership to read it. See [Admin roles](ADMIN_ROLES.md).
 
 Unknown, disabled, or incompatible selected keys fail instead of falling back. Empathy judge and sample must differ in both key and foundation model, even if their inference-profile regions differ.
 

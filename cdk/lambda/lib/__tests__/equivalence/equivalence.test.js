@@ -221,9 +221,14 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
     const [expected] = await run(legacy, role, [testCase]);
     expect(expected.statusCode).toBe(testCase.status ?? 200);
     const { intentionalChange } = testCase;
-    const [actual] = await run(live, role, [intentionalChange ? {
+    const liveCase = intentionalChange ? {
       ...testCase, sql: intentionalChange.sql, sdk: [...(testCase.sdk ?? []), ...(intentionalChange.extraSdk ?? [])],
-    } : testCase]);
+    } : testCase;
+    const legacyAdmin = role === "admin" && !testCase.organizationScoped &&
+      ((testCase.roles ?? ["admin"]).includes("admin") || testCase.cognitoGroups?.includes("admin"));
+    const [actual] = await run(live, role, [legacyAdmin ? {
+      ...liveCase, cognitoGroups: [...(liveCase.cognitoGroups ?? []), "superadmin"],
+    } : liveCase]);
     if (!intentionalChange) {
       expect(actual).toStrictEqual(expected);
     } else {
