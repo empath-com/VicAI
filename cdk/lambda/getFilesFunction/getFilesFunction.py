@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import psycopg2
 from aws_lambda_powertools import Logger
 from cors_helper import get_cors_headers
+from authz_policy import authorize_for_route, caller_from_event
 
 logger = Logger()
 
@@ -161,41 +162,11 @@ def get_file_metadata_from_db(persona_id, file_name, file_type):
         connection.rollback()
         return None, None, None
 
-def verify_enrollment(user_email, simulation_group_id):
-    """Verify the requesting user is enrolled in the simulation group or is an admin/instructor."""
-    conn = connect_to_db()
-    cur = conn.cursor()
-    try:
-        cur.execute(
-            """SELECT u.roles FROM "users" u
-               WHERE u.user_email = %s
-               AND (
-                 'admin' = ANY(u.roles)
-                 OR 'instructor' = ANY(u.roles)
-                 OR EXISTS (
-                   SELECT 1 FROM "enrollments" e
-                   WHERE e.user_id = u.user_id AND e.simulation_group_id = %s
-                 )
-               )""",
-            (user_email, simulation_group_id)
-        )
-        result = cur.fetchone()
-        cur.close()
-        if result is None:
-            return None
-        return result[0]  # Return the roles array
-    except Exception as e:
-        cur.close()
-        logger.error(f"Error verifying enrollment: {e}")
-        return None
-
-
 @logger.inject_lambda_context
 def lambda_handler(event, context):
-    # Extract user identity from authorizer context
-    user_email = event.get("requestContext", {}).get("authorizer", {}).get("email", "")
+    caller = caller_from_event(event)
 
-    query_params = event.get("queryStringParameters", {})
+    query_params = event.get("queryStringParameters") or {}
 
     simulation_group_id = query_params.get("simulation_group_id", "")
     persona_id = query_params.get("persona_id", "")
@@ -211,21 +182,20 @@ def lambda_handler(event, context):
             'body': json.dumps('Missing required parameters: simulation_group_id or persona_id')
         }
 
-    # Verify enrollment/authorization
-    user_roles = verify_enrollment(user_email, simulation_group_id)
-    if user_roles is None:
+    # Authorize the group and bind the persona to it before any S3 or DB access
+    if not authorize_for_route(connect_to_db(), caller, simulation_group_id, persona_id):
         logger.warning("Unauthorized access attempt to getFiles", extra={
-            "user_email": user_email,
+            "user_email": caller.email,
             "simulation_group_id": simulation_group_id
         })
         return {
             'statusCode': 403,
             "headers": get_cors_headers(event),
-            'body': json.dumps('Forbidden: You are not enrolled in this simulation group')
+            'body': json.dumps('Forbidden: You do not have access to this simulation group')
         }
 
-    # Determine if caller is a student (not admin or instructor)
-    is_student = 'admin' not in user_roles and 'instructor' not in user_roles
+    # Answer keys are returned on staff routes only
+    is_student = caller.area != "instructor"
 
     try:
         document_prefix = f"{simulation_group_id}/{persona_id}/documents/"

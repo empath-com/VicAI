@@ -4,6 +4,7 @@ import json
 import logging
 import psycopg2
 from cors_helper import get_cors_headers
+from authz_policy import authorize_session_owner_or_admin, caller_from_event
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -115,29 +116,8 @@ def delete_last_two_db_messages(session_id):
         connection.rollback()
         return False
 
-def verify_session_ownership(session_id, user_email):
-    """Return True if user_email owns the session, False otherwise."""
-    conn = connect_to_db()
-    try:
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT c.chat_id
-            FROM chats c
-            JOIN student_interactions si ON c.student_interaction_id = si.student_interaction_id
-            JOIN enrollments e ON si.enrollment_id = e.enrollment_id
-            JOIN users u ON e.user_id = u.user_id
-            WHERE c.chat_id = %s AND u.user_email = %s
-        """, (session_id, user_email))
-        row = cur.fetchone()
-        cur.close()
-        return row is not None
-    except Exception as e:
-        logger.error(f"Error verifying session ownership: {e}")
-        return False
-
-
 def lambda_handler(event, context):
-    query_params = event.get("queryStringParameters", {})
+    query_params = event.get("queryStringParameters") or {}
 
     session_id = query_params.get("session_id", "")
 
@@ -149,41 +129,15 @@ def lambda_handler(event, context):
             'body': json.dumps('Missing required parameter: session_id')
         }
 
-    authorizer = event.get("requestContext", {}).get("authorizer", {})
-    user_email = authorizer.get("email", "")
-
-    # Check admin role from the database (single source of truth for roles)
-    is_admin = False
-    if user_email:
-        conn = connect_to_db()
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """SELECT roles FROM "users" WHERE user_email = %s""",
-                (user_email,)
-            )
-            row = cur.fetchone()
-            cur.close()
-            if row and row[0] and "admin" in row[0]:
-                is_admin = True
-        except Exception as e:
-            cur.close()
-            logger.error(f"Error checking admin role: {e}")
-
-    if not is_admin:
-        if not user_email:
-            return {
-                'statusCode': 403,
-                "headers": get_cors_headers(event),
-                'body': json.dumps('Forbidden')
-            }
-        if not verify_session_ownership(session_id, user_email):
-            logger.warning(f"Ownership check failed: user={user_email} session={session_id}")
-            return {
-                'statusCode': 403,
-                "headers": get_cors_headers(event),
-                'body': json.dumps('Forbidden')
-            }
+    # Session owner, same-organization admin or super admin, before any history access
+    caller = caller_from_event(event)
+    if not authorize_session_owner_or_admin(connect_to_db(), caller, session_id):
+        logger.warning(f"Ownership check failed: user={caller.email} session={session_id}")
+        return {
+            'statusCode': 403,
+            "headers": get_cors_headers(event),
+            'body': json.dumps('Forbidden')
+        }
 
     try:
         # Fetch the conversation history from DynamoDB

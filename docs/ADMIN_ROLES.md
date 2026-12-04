@@ -34,3 +34,18 @@ On instructor routes, the group creator and assigned instructors retain access t
 On student routes, session ownership and personal group enrollment take precedence over organization checks. An enrolled student can use groups in more than one organization, even if the student also has an admin role. DB admins who are not personally enrolled or do not own the session can use the override only in their own organization. Out-of-scope resources and mismatched related IDs return 403.
 
 The two token-limit routes are Lambda handlers only, as before; they are not exposed in OpenAPI. No existing group or user memberships are backfilled.
+
+## Standalone Python Lambdas and text generation
+
+`get_all_files`, `get_profile_pictures`, `generate_presigned_url`, `delete_file`, `delete_patient` and `delete_last_message` are standalone Python Lambdas. Each ships an identical `authz_policy.py` (`tests/test_lambda_authz_policy.py` asserts the copies are byte-identical) that applies the same rules as the JS pipeline, using only the DB `users.roles` plus the Cognito `superadmin` claim:
+
+- **Staff routes** (`/instructor/...`): the same staff predicate as above, and a supplied persona must belong to the supplied group. A claim-only super admin needs no `users` row.
+- **Student routes** (`/student/...`): any enrollment in the group, a same-organization admin for a group with an organization, or a super admin. Answer-key files are returned only on `/instructor/` routes.
+- **`delete_last_message`**: the session owner, a same-organization admin of the session's group, or a super admin.
+- An unrecognized route, a malformed ID or a database error denies access. Authorization runs before any S3, DynamoDB or pgvector access.
+
+Text generation (`authorize_generation`) uses the same staff predicate and honours the `superadmin` claim, so a moved instructor loses test-mode access to a group in their former organization.
+
+## Other rules
+
+`GET` question, DTP and recommendations banks require only membership in the requested organization (or super admin), matching bank writes; an instructor enrollment is not needed. A super admin may create an instructor-route group in any existing organization by naming it in `organization_id` (404 if it does not exist; a claim-only super admin's group has no `created_by` and no creator enrollment). Other callers may only name their own organization. `POST /student/record_session_activity` is owner-only: it has no admin or super-admin bypass.

@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 _PLAYGROUND_SESSION = re.compile(r"test-[0-9]+-[a-z0-9]{0,8}")
 
 
-def authorize_generation(connect, email, mode, session_id, group_id, persona_id):
+def authorize_generation(connect, email, mode, session_id, group_id, persona_id, is_super_admin=False):
     """Return (HTTP error status or None, effective session ID or None)."""
     if not email:
         return 403, None
@@ -35,19 +35,23 @@ def authorize_generation(connect, email, mode, session_id, group_id, persona_id)
     try:
         with connect().cursor() as cur:
             if staff_mode:
-                # Match the instructor API: admins are organization-scoped;
-                # instructors can be creators, assignees or instructor enrollees.
+                # Mirror staffGroupPredicate in cdk/lambda/lib/shared/authz.js: creators and
+                # assignees keep organization-less groups, organization groups require the
+                # caller's organization (denying stale access after a move), same-organization
+                # admins and super admins (Cognito group) are allowed.
                 cur.execute(
                     """
                     SELECT u.user_id
-                    FROM users u
-                    JOIN personas p ON p.persona_id = %s
-                    JOIN simulation_groups sg ON sg.simulation_group_id = p.simulation_group_id
-                    WHERE sg.simulation_group_id = %s AND u.user_email = %s
-                      AND CASE WHEN 'admin' = ANY(u.roles)
-                          THEN u.organization_id = sg.organization_id
-                          ELSE 'instructor' = ANY(u.roles) AND (
-                              sg.created_by = u.user_id
+                    FROM simulation_groups sg
+                    JOIN personas p ON p.simulation_group_id = sg.simulation_group_id AND p.persona_id = %s
+                    LEFT JOIN users u ON u.user_email = %s
+                    WHERE sg.simulation_group_id = %s
+                      AND (%s OR (
+                          ('instructor' = ANY(u.roles) OR 'admin' = ANY(u.roles))
+                          AND (sg.organization_id IS NULL OR sg.organization_id = u.organization_id)
+                          AND (
+                              (sg.organization_id IS NOT NULL AND 'admin' = ANY(u.roles))
+                              OR sg.created_by = u.user_id
                               OR EXISTS (
                                   SELECT 1 FROM group_instructors gi
                                   WHERE gi.simulation_group_id = sg.simulation_group_id
@@ -59,9 +63,9 @@ def authorize_generation(connect, email, mode, session_id, group_id, persona_id)
                                     AND e.user_id = u.user_id AND e.enrollment_type = 'instructor'
                               )
                           )
-                      END
+                      ))
                     """,
-                    (persona_id, group_id, email),
+                    (persona_id, email, group_id, bool(is_super_admin)),
                 )
                 caller = cur.fetchone()
                 if caller is None:
@@ -69,7 +73,8 @@ def authorize_generation(connect, email, mode, session_id, group_id, persona_id)
                 if mode == "test_system_prompt":
                     # The UI's synthetic ID addresses DynamoDB history, not a
                     # chat row. Scope it so it can't address anyone else's history.
-                    scope = f"{caller[0]}:{group_id}:{persona_id}:{session_id}"
+                    # Claim-only super admins have no users row, so fall back to the email.
+                    scope = f"{caller[0] or email}:{group_id}:{persona_id}:{session_id}"
                     return None, "playground-" + hashlib.sha256(scope.encode()).hexdigest()
 
             cur.execute(

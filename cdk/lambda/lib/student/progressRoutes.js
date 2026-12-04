@@ -150,7 +150,7 @@ const routes = {
     }
   },
 
-  "POST /student/record_session_activity": async ({ event, sqlConnection, response, logger, checkSessionContextAccess }) => {
+  "POST /student/record_session_activity": async ({ event, sqlConnection, response, logger, checkSessionOwnerContextAccess }) => {
     const { session_id: sessionId, simulation_group_id: simulationGroupId } =
       event.queryStringParameters || {};
     if (!sessionId || !simulationGroupId) {
@@ -175,7 +175,8 @@ const routes = {
     }
 
     try {
-      const access = await checkSessionContextAccess(sessionId, simulationGroupId);
+      // Only the owner records activity; there is no admin or super admin bypass for duration accounting.
+      const access = await checkSessionOwnerContextAccess(sessionId, simulationGroupId);
       if (!access.authorized) {
         response.statusCode = 403;
         response.body = JSON.stringify({ error: "Forbidden" });

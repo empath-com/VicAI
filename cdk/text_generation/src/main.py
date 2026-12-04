@@ -364,7 +364,13 @@ def handler(event, context):
     persona_id = query_params.get("patient_id", "")
     authorizer = ((event.get("requestContext") or {}).get("authorizer") or {})
     student_user_id = authorizer.get("userId", "")
-
+    cognito_groups = authorizer.get("cognitoGroups") or []
+    if isinstance(cognito_groups, str):
+        try:
+            cognito_groups = json.loads(cognito_groups)
+        except ValueError:
+            cognito_groups = []
+    is_super_admin = isinstance(cognito_groups, list) and "superadmin" in cognito_groups
     if not simulation_group_id or not session_id or not persona_id:
         return {
             'statusCode': 400,
@@ -398,6 +404,7 @@ def handler(event, context):
     if api_request:
         status, session_id = authorize_generation(
             connect_to_db, authorizer.get("email"), mode, session_id, simulation_group_id, persona_id,
+            is_super_admin,
         )
         if status is not None:
             return authorization_error(status)

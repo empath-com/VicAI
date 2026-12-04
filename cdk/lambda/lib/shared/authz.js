@@ -274,6 +274,19 @@ function resourceAccess(ctx) {
       AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
       AND (${personaId}::uuid IS NULL OR si.persona_id = ${personaId})
   `);
+  const findOwnedSession = (chatId, groupId = null, personaId = null) => firstAuthorizedRow(sql`
+    SELECT e.simulation_group_id AS "groupId", si.persona_id AS "personaId",
+           si.student_interaction_id AS "interactionId", e.enrollment_id AS "enrollmentId",
+           e.user_id AS "userId"
+    FROM chats c
+    JOIN student_interactions si ON si.student_interaction_id = c.student_interaction_id
+    JOIN enrollments e ON e.enrollment_id = si.enrollment_id
+    JOIN personas p ON p.persona_id = si.persona_id AND p.simulation_group_id = e.simulation_group_id
+    JOIN users u ON u.user_id = e.user_id
+    WHERE c.chat_id = ${chatId} AND u.user_email = ${email}
+      AND (${groupId}::uuid IS NULL OR e.simulation_group_id = ${groupId})
+      AND (${personaId}::uuid IS NULL OR si.persona_id = ${personaId})
+  `);
   const checkSessionAccess = check(ctx.verifySessionOwnership, ctx.verifyChatInCallerOrganization, findSession);
   const checkEnrollmentAccess = check(ctx.verifyEnrollment, ctx.verifyGroupInCallerOrganization,
     (groupId) => firstAuthorizedRow(sql`SELECT 1 FROM simulation_groups WHERE simulation_group_id = ${groupId}`));
@@ -285,6 +298,10 @@ function resourceAccess(ctx) {
       return findSession(chatId, groupId, personaId);
     },
     checkEnrollmentAccess,
+    // Owner only, no admin or super admin bypass, bound to the group and persona.
+    checkSessionOwnerContextAccess(chatId, groupId = null, personaId = null) {
+      return findOwnedSession(chatId, groupId, personaId);
+    },
     instructorGroupIds() {
       return sql`(
         SELECT sg.simulation_group_id
@@ -295,16 +312,12 @@ function resourceAccess(ctx) {
     },
     async canReadInstructorBank(orgId) {
       if (isSuperAdmin) return true;
+      // Same rule as bank writes: membership in the organization; the pipeline already
+      // limits instructor routes to instructors and admins.
       const access = await firstAuthorizedRow(sql`
         SELECT 1
         FROM users u
         WHERE u.user_email = ${email} AND u.organization_id = ${orgId}
-          AND (${!!userRoles?.includes("admin")} OR EXISTS (
-            SELECT 1 FROM enrollments e
-            JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
-            WHERE e.user_id = u.user_id AND e.enrollment_type = 'instructor'
-              AND sg.organization_id = u.organization_id
-          ))
       `);
       return access.authorized;
     },

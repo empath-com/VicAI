@@ -21,6 +21,8 @@ CHAT = str(UUID(int=3))
 OTHER = str(UUID(int=4))
 MESSAGE = str(UUID(int=5))
 OTHER_PERSONA = str(UUID(int=6))
+NO_ORG_GROUP = str(UUID(int=7))
+NO_ORG_PERSONA = str(UUID(int=8))
 PLAYGROUND = "test-1700000000000-abc123"
 
 
@@ -39,7 +41,9 @@ def db():
             ('5', 'enrolled', 'a', '["instructor"]'),
             ('6', 'other_instructor', 'a', '["instructor"]'),
             ('7', 'admin', 'a', '["admin"]'),
-            ('8', 'other_admin', 'b', '["admin","instructor"]');
+            ('8', 'other_admin', 'b', '["admin","instructor"]'),
+            ('9', 'moved', 'b', '["instructor"]'),
+            ('10', 'dual', NULL, '["admin","instructor"]');
         CREATE TABLE simulation_groups(simulation_group_id, organization_id, created_by);
         CREATE TABLE personas(persona_id, simulation_group_id);
         CREATE TABLE group_instructors(simulation_group_id, user_id);
@@ -51,6 +55,9 @@ def db():
     for query, params in [
         ("INSERT INTO simulation_groups VALUES (?, 'a', '3')", (GROUP,)),
         ("INSERT INTO simulation_groups VALUES (?, 'a', '3')", (OTHER,)),
+        ("INSERT INTO simulation_groups VALUES (?, NULL, '10')", (NO_ORG_GROUP,)),
+        ("INSERT INTO personas VALUES (?, ?)", (NO_ORG_PERSONA, NO_ORG_GROUP)),
+        ("INSERT INTO group_instructors VALUES (?, '9')", (GROUP,)),
         ("INSERT INTO personas VALUES (?, ?)", (PERSONA, GROUP)),
         ("INSERT INTO personas VALUES (?, ?)", (OTHER_PERSONA, OTHER)),
         ("INSERT INTO group_instructors VALUES (?, '4'), (?, '8')", (GROUP, GROUP)),
@@ -188,6 +195,30 @@ def test_playground_roles(app, mode, email, status):
 def test_playground_rejects_out_of_scope_resources(app, mode, query, status):
     assert app.handler(event(mode, "creator", **query), None)["statusCode"] == status
     app.initialize_constants.assert_not_called()
+
+
+def test_playground_denies_instructor_moved_to_another_organization(app):
+    # 'moved' is still in group_instructors but now belongs to organization b.
+    assert app.handler(event("test_system_prompt", "moved"), None)["statusCode"] == 403
+    app.initialize_constants.assert_not_called()
+
+
+def test_playground_allows_admin_creator_of_organization_less_group(app):
+    request = event("test_system_prompt", "dual", simulation_group_id=NO_ORG_GROUP, patient_id=NO_ORG_PERSONA)
+    assert app.handler(request, None)["statusCode"] == 200
+
+
+@pytest.mark.parametrize("email", ["claim_only", "other_admin"])
+def test_playground_allows_super_admin_claim(app, email):
+    request = event("test_system_prompt", email)
+    request["requestContext"]["authorizer"]["cognitoGroups"] = json.dumps(["superadmin"])
+    assert app.handler(request, None)["statusCode"] == 200
+
+
+def test_playground_ignores_malformed_super_admin_claim(app):
+    request = event("test_system_prompt", "other_admin")
+    request["requestContext"]["authorizer"]["cognitoGroups"] = "not json"
+    assert app.handler(request, None)["statusCode"] == 403
 
 
 def test_playground_does_not_share_history_between_callers(app):

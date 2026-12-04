@@ -3,6 +3,8 @@ const { DEFAULT_DEBRIEF_PROMPT } = require("../shared/defaultPrompts");
 const { groupColumns, pickProvided, rejectInvalidSelection } = require("../shared/modelFields");
 const { allows, forbidden } = require("./accessChecks");
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 module.exports = {
   "GET /instructor/student_group": async ({ sqlConnection, response, userEmailAttribute: email, logger, instructorGroupIds }) => {
     if (email) {
@@ -175,7 +177,7 @@ module.exports = {
     }
   },
 
-  "POST /instructor/create_simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "POST /instructor/create_simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, isSuperAdmin, logger }) => {
     if (event.body) {
       const instructor_email = userEmailAttribute;
       const body = JSON.parse(event.body);
@@ -202,18 +204,43 @@ module.exports = {
               SELECT user_id, organization_id FROM "users" WHERE user_email = ${instructor_email} LIMIT 1;
             `;
 
-        if (userResult.length === 0) {
+        // A claim-only super admin may have no users row; the group is then created without a creator
+        const caller = userResult[0];
+        if (!caller && !isSuperAdmin) {
           response.statusCode = 404;
           response.body = JSON.stringify({ error: "Instructor not found" });
           return;
         }
 
-        const requestedOrganizations = [body.organization_id, event.queryStringParameters?.organization_id];
-        if (requestedOrganizations.some((id) => id && id !== userResult[0].organization_id)) {
+        const callerOrganizationId = caller?.organization_id ?? null;
+        const requestedOrganizations = [body.organization_id, event.queryStringParameters?.organization_id]
+          .filter(Boolean);
+        let organizationId = callerOrganizationId;
+        if (isSuperAdmin) {
+          if (new Set(requestedOrganizations).size > 1) {
+            response.statusCode = 400;
+            response.body = JSON.stringify({ error: "organization_id values conflict" });
+            return;
+          }
+          const requestedOrganizationId = requestedOrganizations[0];
+          if (requestedOrganizationId) {
+            const organization = UUID_PATTERN.test(requestedOrganizationId)
+              ? await sqlConnection`
+                  SELECT organization_id FROM "organizations" WHERE organization_id = ${requestedOrganizationId};
+                `
+              : [];
+            if (organization.length === 0) {
+              response.statusCode = 404;
+              response.body = JSON.stringify({ error: "Organization not found" });
+              return;
+            }
+            organizationId = requestedOrganizationId;
+          }
+        } else if (requestedOrganizations.some((id) => id !== callerOrganizationId)) {
           return forbidden(response);
         }
 
-        const userId = userResult[0].user_id;
+        const userId = caller?.user_id ?? null;
         const accessCode = generateAccessCode();
 
         // Insert new simulation group
@@ -233,7 +260,7 @@ module.exports = {
               )
               VALUES (
                 uuid_generate_v4(),
-                ${userResult[0].organization_id ?? null},
+                ${organizationId},
                 ${group_name},
                 ${group_description || null},
                 ${accessCode},
@@ -248,7 +275,8 @@ module.exports = {
             `;
 
         // Enroll the instructor in the new group
-        await sqlConnection`
+        if (userId) {
+          await sqlConnection`
               INSERT INTO "enrollments" (
                 enrollment_id,
                 user_id,
@@ -262,6 +290,7 @@ module.exports = {
                 'instructor'
               );
             `;
+        }
 
         response.statusCode = 201;
         response.body = JSON.stringify(newGroup[0]);

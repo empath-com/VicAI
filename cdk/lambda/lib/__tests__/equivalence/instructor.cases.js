@@ -965,10 +965,8 @@ function refreshAuthorization(testCase) {
   const bank = name.endsWith("_bank");
   if (bank) {
     if (method === "GET") {
-      onFirst(() => sqlTrace(`SELECT 1 FROM users u WHERE u.user_email = $1 AND u.organization_id = $2
-        AND ($3 OR EXISTS ( SELECT 1 FROM enrollments e JOIN simulation_groups sg ON sg.simulation_group_id = e.simulation_group_id
-        WHERE e.user_id = u.user_id AND e.enrollment_type = 'instructor' AND sg.organization_id = u.organization_id ))`,
-      [instructorEmail, q.organization_id, false]));
+      onFirst(() => sqlTrace("SELECT 1 FROM users u WHERE u.user_email = $1 AND u.organization_id = $2",
+        [instructorEmail, q.organization_id]));
     } else if (method === "POST") {
       fixture[0] = [{ user_id: instructorId, organization_id: orgId }];
       onFirst((query) => chain(query, query.text.replace("SELECT user_id", "SELECT user_id, organization_id")));

@@ -5,6 +5,7 @@ import boto3
 import psycopg2
 from aws_lambda_powertools import Logger
 from cors_helper import get_cors_headers
+from authz_policy import authorize_staff, caller_from_event
 
 logger = Logger()
 
@@ -130,38 +131,13 @@ def delete_file_from_db(persona_id, file_name, file_type):
         logger.error(f"Error deleting file {file_name}.{file_type} from database: {e}")
         raise
 
-def verify_instructor_ownership(user_email, simulation_group_id):
-    """Verify the requesting user is an instructor of the target simulation group or an admin."""
-    conn = connect_to_db()
-    cur = conn.cursor()
-    try:
-        cur.execute(
-            """SELECT 1 FROM "users" u
-               WHERE u.user_email = %s
-               AND (
-                 'admin' = ANY(u.roles)
-                 OR EXISTS (
-                   SELECT 1 FROM "enrollments" e
-                   WHERE e.user_id = u.user_id AND e.simulation_group_id = %s AND e.enrollment_type = 'instructor'
-                 )
-               )""",
-            (user_email, simulation_group_id)
-        )
-        result = cur.fetchone()
-        cur.close()
-        return result is not None
-    except Exception as e:
-        cur.close()
-        logger.error(f"Error verifying instructor ownership: {e}")
-        return False
 
 
 @logger.inject_lambda_context
 def lambda_handler(event, context):
-    # Extract user identity from authorizer context
-    user_email = event.get("requestContext", {}).get("authorizer", {}).get("email", "")
+    caller = caller_from_event(event)
 
-    query_params = event.get("queryStringParameters", {})
+    query_params = event.get("queryStringParameters") or {}
 
     simulation_group_id = query_params.get("simulation_group_id", "")
     persona_id = query_params.get("persona_id", "")
@@ -183,10 +159,10 @@ def lambda_handler(event, context):
             'body': json.dumps('Missing required parameters: simulation_group_id, persona_id, file_name, file_type, or folder_type')
         }
 
-    # Verify the requesting instructor owns this simulation group
-    if not verify_instructor_ownership(user_email, simulation_group_id):
+    # Authorize the group and bind the persona to it before any S3 or DB access
+    if not authorize_staff(connect_to_db(), caller, simulation_group_id, persona_id):
         logger.warning("Unauthorized access attempt", extra={
-            "user_email": user_email,
+            "user_email": caller.email,
             "simulation_group_id": simulation_group_id
         })
         return {

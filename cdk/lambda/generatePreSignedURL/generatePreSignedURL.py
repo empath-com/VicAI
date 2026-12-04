@@ -4,6 +4,7 @@ import psycopg2
 from botocore.config import Config
 from aws_lambda_powertools import Logger
 from cors_helper import get_cors_headers
+from authz_policy import authorize_staff, caller_from_event
 
 BUCKET = os.environ["BUCKET"]
 REGION = os.environ["REGION"]
@@ -58,31 +59,6 @@ def connect_to_db():
             raise
     return connection
 
-def verify_instructor_ownership(user_email, simulation_group_id):
-    """Verify the requesting user is an instructor of the target simulation group or an admin."""
-    conn = connect_to_db()
-    cur = conn.cursor()
-    try:
-        cur.execute(
-            """SELECT 1 FROM "users" u
-               WHERE u.user_email = %s
-               AND (
-                 'admin' = ANY(u.roles)
-                 OR EXISTS (
-                   SELECT 1 FROM "enrollments" e
-                   WHERE e.user_id = u.user_id AND e.simulation_group_id = %s AND e.enrollment_type = 'instructor'
-                 )
-               )""",
-            (user_email, simulation_group_id)
-        )
-        result = cur.fetchone()
-        cur.close()
-        return result is not None
-    except Exception as e:
-        cur.close()
-        logger.error(f"Error verifying instructor ownership: {e}")
-        return False
-
 def s3_key_exists(bucket, key):
     try:
         s3.head_object(Bucket=bucket, Key=key)
@@ -92,8 +68,7 @@ def s3_key_exists(bucket, key):
 
 @logger.inject_lambda_context(log_event=True)
 def lambda_handler(event, context):
-    # Extract user identity from authorizer context
-    user_email = event.get("requestContext", {}).get("authorizer", {}).get("email", "")
+    caller = caller_from_event(event)
 
     # Use .get() to safely extract query string parameters
     query_params = event.get("queryStringParameters", {})
@@ -136,10 +111,10 @@ def lambda_handler(event, context):
             'body': json.dumps('Invalid file name. Only alphanumeric characters, spaces, hyphens, underscores, dots, parentheses, and commas are allowed (max 200 chars).')
         }
 
-    # Verify the requesting instructor owns this simulation group
-    if not verify_instructor_ownership(user_email, simulation_group_id):
+    # Authorize the group and bind the persona to it before issuing an upload URL
+    if not authorize_staff(connect_to_db(), caller, simulation_group_id, persona_id):
         logger.warning("Unauthorized access attempt", extra={
-            "user_email": user_email,
+            "user_email": caller.email,
             "simulation_group_id": simulation_group_id
         })
         return {

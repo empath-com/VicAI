@@ -420,6 +420,7 @@ describe('Preservation Property: Non-Buggy Database Operations', () => {
         'user_engagement_log',
         'rubrics',
         'key_questions',
+        'organizations',
       ];
 
       fc.assert(

@@ -55,7 +55,7 @@ def routing(monkeypatch):
     monkeypatch.setattr(main, "REGION", "eu-west-1")
     monkeypatch.setattr(main, "initialize_constants", Mock())
     monkeypatch.setattr(main, "connect_to_db", lambda: db)
-    monkeypatch.setattr(main, "authorize_generation", lambda connect, email, mode, session, group, persona: (None, session))
+    monkeypatch.setattr(main, "authorize_generation", lambda connect, email, mode, session, group, persona, is_super_admin=False: (None, session))
     monkeypatch.setattr(main, "get_system_prompt", lambda _: "system")
     monkeypatch.setattr(main, "get_persona_details", lambda _: ("patient", 42, "prompt", False))
     monkeypatch.setattr(main, "get_secret", lambda _: dict.fromkeys(("dbname", "username", "password", "port")))

@@ -88,13 +88,13 @@ describe("EC heartbeat and conversation analytics accounting", () => {
     const firstHeartbeat = {
       session_id: ids.chat, active_duration_seconds: 0, last_activity_at: "2026-03-16T15:00:00.000Z",
     };
-    const replay = setup("student", [one, sessionContext, [firstHeartbeat]]);
+    const replay = setup("student", [sessionContext, [firstHeartbeat]]);
     expect(await replay.call("POST /student/record_session_activity", {
       query: { simulation_group_id: ids.group, session_id: ids.chat },
       body: { active_seconds: 120 },
     })).toEqual({ status: 200, body: firstHeartbeat });
 
-    const { text, params } = replay.queries[2];
+    const { text, params } = replay.queries[1];
     expect(params).toEqual([120, ids.chat, "interaction", ids.group]);
     expect(text).toContain('UPDATE "chats" c SET active_duration_seconds = c.active_duration_seconds + LEAST(');
     expect(text).toContain("$1::integer, 120, GREATEST(0, COALESCE(FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - c.last_activity_at))), 0))");
@@ -199,11 +199,11 @@ describe("student routes", () => {
   });
 
   test("record_session_activity adds validated seconds to an owned active chat", async () => {
-    const replay = setup("student", [one, sessionContext, [{ session_id: ids.chat, active_duration_seconds: 45 }]]);
+    const replay = setup("student", [sessionContext, [{ session_id: ids.chat, active_duration_seconds: 45 }]]);
     const result = await replay.call("POST /student/record_session_activity", { query: sessionQuery, body: { active_seconds: 30 } });
     expect(result).toEqual({ status: 200, body: { session_id: ids.chat, active_duration_seconds: 45 } });
-    expect(replay.queries[2].params).toEqual([30, ids.chat, "interaction", ids.group]);
-    expect(replay.queries[2].text).toContain("c.status = 'active'");
+    expect(replay.queries[1].params).toEqual([30, ids.chat, "interaction", ids.group]);
+    expect(replay.queries[1].text).toContain("c.status = 'active'");
   });
 
   test.each([0, 121, 1.5, "abc"])("record_session_activity rejects active_seconds %p before SQL", async (value) => {
@@ -213,10 +213,22 @@ describe("student routes", () => {
   });
 
   test("record_session_activity denies another student's chat", async () => {
-    const replay = setup("student", [denied, [{ roles: ["student"] }]]);
+    const replay = setup("student", [denied]);
     expect((await replay.call("POST /student/record_session_activity", { query: sessionQuery, body: { active_seconds: 30 } })).status)
       .toBe(403);
+    expect(replay.queries[0].text).toContain("u.user_email =");
   });
+
+  test.each([["same-organization admin", []], ["super admin", ["superadmin"]]])(
+    "record_session_activity gives a %s no duration-write bypass", async (_label, groups) => {
+      const replay = setup("student", [denied]);
+      const result = await replay.call("POST /student/record_session_activity",
+        { query: sessionQuery, body: { active_seconds: 30 }, groups });
+      expect(result).toEqual({ status: 403, body: { error: "Forbidden" } });
+      expect(replay.queries).toHaveLength(1);
+      expect(replay.queries[0].text).not.toMatch(/UPDATE/);
+      expect(replay.queries[0].params).toEqual(expect.arrayContaining([ids.group, "learner@example.test"]));
+    });
 
   test("update_chat_name renames an owned chat and accepts EC's session_name", async () => {
     const replay = setup("student", [one, [{ chat_id: ids.chat, chat_name: "Visit 2" }]]);
@@ -284,7 +296,6 @@ describe("student route organization boundaries", () => {
     ["PUT /student/update_notes", session, { notes: "test" }],
     ["POST /student/update_persona_score", { ...patient, student_email: sameEmail, llm_verdict: "true" }, null, persona],
     ["GET /student/get_completion_status", { ...group, student_email: sameEmail }],
-    ["POST /student/record_session_activity", session, { active_seconds: 30 }],
     ["POST /student/conclude_interaction", session, {}],
     ["GET /student/get_debrief", session],
     ["GET /student/persona_media", { persona_id: ids.persona }, null, persona],
@@ -294,9 +305,11 @@ describe("student route organization boundaries", () => {
     ["GET /student/empathy_enabled", group],
     ["GET /student/empathy_summary", session],
   ];
+  // record_session_activity is owner-only, with no admin path to scope; it has its own denial tests.
   const nonTenantRoutes = new Set([
       "POST /student/create_user", "GET /student/get_user_roles", "GET /student/get_name",
       "GET /student/me", "GET /student/simulation_group", "POST /student/enroll_student",
+      "POST /student/record_session_activity",
   ]);
   test("covers every mapped student route that targets an existing tenant resource", () => {
       const scoped = studentDomains.flatMap(({ routes }) => routes.map(({ key }) => key))
@@ -399,6 +412,59 @@ describe("instructor route organization boundaries", () => {
   });
 });
 
+describe("create_simulation_group organization rules", () => {
+  const route = "POST /instructor/create_simulation_group";
+  const created = [{ simulation_group_id: ids.group }];
+  const superAdmin = ["superadmin"];
+
+  test("a super admin in another organization can create a group in an existing organization", async () => {
+    const replay = instructor([{ user_id: "staff", organization_id: ids.org }], [{ organization_id: ids.destination }], created, []);
+    const result = await replay.call(route, { body: { group_name: "G", organization_id: ids.destination }, groups: superAdmin });
+    expect(result.status).toBe(201);
+    expect(replay.queries[3].params[0]).toBe(ids.destination);
+    expect(replay.queries[3].params).toContain("staff");
+  });
+
+  test.each([
+    ["a missing organization", ids.destination, [[]]],
+    ["a malformed organization ID", "not-a-uuid", []],
+  ])("a super admin naming %s gets 404", async (_label, organizationId, lookup) => {
+    const replay = instructor([{ user_id: "staff", organization_id: null }], ...lookup);
+    const result = await replay.call(route, { body: { group_name: "G", organization_id: organizationId }, groups: superAdmin });
+    expect(result).toEqual({ status: 404, body: { error: "Organization not found" } });
+    expect(replay.queries.every(({ text }) => /^\s*SELECT\b/.test(text))).toBe(true);
+  });
+
+  test("a claim-only super admin without a users row creates a group with no creator or enrollment", async () => {
+    const replay = instructor([], [{ organization_id: ids.destination }], created);
+    const result = await replay.call(route, { body: { group_name: "G", organization_id: ids.destination }, groups: superAdmin });
+    expect(result.status).toBe(201);
+    expect(replay.queries).toHaveLength(4);
+    expect(replay.queries[3].params).toContain(null);
+    expect(replay.queries[3].params).not.toContain("staff");
+  });
+
+  test("a claim-only super admin may create an organization-less group", async () => {
+    const replay = instructor([], created);
+    expect((await replay.call(route, { body: { group_name: "G" }, groups: superAdmin })).status).toBe(201);
+    expect(replay.queries[2].params[0]).toBeNull();
+  });
+
+  test.each([
+    ["another organization", ids.destination, 403],
+    ["their own organization", ids.org, 201],
+  ])("an instructor requesting %s", async (_label, organizationId, status) => {
+    const replay = instructor([{ user_id: "staff", organization_id: ids.org }], ...(status === 201 ? [created, []] : []));
+    const result = await replay.call(route, { body: { group_name: "G", organization_id: organizationId } });
+    expect(result.status).toBe(status);
+    if (status === 201) expect(replay.queries[2].params[0]).toBe(ids.org);
+  });
+
+  test("an instructor with no users row is still rejected", async () => {
+    expect((await instructor([]).call(route, { body: { group_name: "G" } })).status).toBe(404);
+  });
+});
+
 describe("instructor empathy summary organization scope", () => {
   const query = { simulation_group_id: ids.group, student_email: "student@example.test" };
 
@@ -455,14 +521,16 @@ describe("organization-scoped admin fallback", () => {
     expect(replay.queries[1].params).toEqual(expect.arrayContaining([id, email]));
   });
 
-  test.each(["question_bank", "dtp_bank", "recommendations_bank"])("%s scopes admins, not superadmins", async (bank) => {
+  test.each(["question_bank", "dtp_bank", "recommendations_bank"])("%s reads match bank writes for members and super admins", async (bank) => {
     const route = `GET /instructor/${bank}`;
     const options = { query: { organization_id: ids.org } };
-    const inside = setup("instructor", [admin, one, []]);
+    const inside = setup("instructor", [[{ roles: ["instructor"] }], one, []]);
     expect((await inside.call(route, options)).status).toBe(200);
     expect(inside.queries[1]).toMatchObject({
-      text: expect.stringContaining("WHERE u.user_email = $1 AND u.organization_id = $2"), params: [email, ids.org, true],
+      text: expect.stringContaining("WHERE u.user_email = $1 AND u.organization_id = $2"), params: [email, ids.org],
     });
+    expect(inside.queries[1].text).not.toContain("enrollments");
+    expect((await setup("instructor", [admin, one, []]).call(route, options)).status).toBe(200);
     expect((await setup("instructor", [admin, denied]).call(route, options)).status).toBe(403);
     expect((await setup("instructor", [[], []]).call(route, { ...options, groups: ["superadmin"] })).status).toBe(200);
   });

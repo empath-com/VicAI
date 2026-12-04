@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import psycopg2
 from aws_lambda_powertools import Logger
 from cors_helper import get_cors_headers
+from authz_policy import authorize_for_route, caller_from_event
 
 logger = Logger()
 
@@ -131,7 +132,7 @@ def generate_presigned_url(bucket, key):
 
 @logger.inject_lambda_context
 def lambda_handler(event, context):
-    query_params = event.get("queryStringParameters", {})
+    query_params = event.get("queryStringParameters") or {}
     simulation_group_id = query_params.get("simulation_group_id")
 
     if not simulation_group_id:
@@ -139,6 +140,18 @@ def lambda_handler(event, context):
             'statusCode': 400,
             "headers": get_cors_headers(event),
             'body': json.dumps("Missing required parameter: simulation_group_id"),
+        }
+
+    caller = caller_from_event(event)
+    if not authorize_for_route(connect_to_db(), caller, simulation_group_id):
+        logger.warning("Unauthorized access attempt to getProfilePictures", extra={
+            "user_email": caller.email,
+            "simulation_group_id": simulation_group_id,
+        })
+        return {
+            'statusCode': 403,
+            "headers": get_cors_headers(event),
+            'body': json.dumps('Forbidden: You do not have access to this simulation group'),
         }
 
     # Get persona_ids from database
