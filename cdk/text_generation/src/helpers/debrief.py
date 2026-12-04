@@ -282,6 +282,7 @@ def compute_section_scores(
 def generate_batch_rewrites(
     rewrite_candidates: list[dict],
     llm: ChatBedrock,
+    tracker: DegradedTracker = None,
 ) -> list[dict]:
     """
     Generate all suggested rewrites in a single LLM call (batched).
@@ -375,6 +376,8 @@ Return a JSON object:
 
     except Exception as e:
         logger.error(f"Batch rewrite generation failed: {e}")
+        if tracker:
+            tracker.record("generate_batch_rewrites", f"llm_error: {type(e).__name__}", "data_incomplete")
         return []
 
 
@@ -1376,6 +1379,9 @@ def generate_debrief(
     """
     logger.info(f"📋 DEBRIEF GENERATION STARTED for session={session_id}")
 
+    if patient_mode == "full_assessment" and embeddings_model and ddb_table_name and matching_llm is None:
+        raise ValueError("matching_llm is required for full_assessment rationale evaluation")
+
     # Initialize degradation tracker — accumulates any errors that may affect score accuracy
     tracker = tracker if tracker is not None else DegradedTracker()
 
@@ -1647,7 +1653,7 @@ def generate_debrief(
         with ThreadPoolExecutor(max_workers=8) as executor:
             # Independent tasks — all start immediately
             summary_future = executor.submit(_invoke_llm_json, summary_prompt)
-            rewrites_future = executor.submit(generate_batch_rewrites, rewrite_candidates_with_question_info, llm)
+            rewrites_future = executor.submit(generate_batch_rewrites, rewrite_candidates_with_question_info, llm, tracker=tracker)
 
             # DTP/Rec matching (only for full_assessment with valid submissions)
             dtp_future = None
@@ -2118,12 +2124,12 @@ def generate_test_debrief(
 
     # Wait for any in-flight matching threads so that all
     # matched_question_ids are persisted before we query for them.
-    flush_matching_threads(session_id)
+    flush_matching_threads(session_id, tracker=tracker)
 
     # 1. Gather all context (same as generate_debrief)
-    transcript = fetch_chat_transcript(session_id)
-    recommendation = fetch_recommendation(session_id)
-    key_questions = fetch_key_questions(simulation_group_id, persona_id)
+    transcript = fetch_chat_transcript(session_id, tracker=tracker)
+    recommendation = fetch_recommendation(session_id, tracker=tracker)
+    key_questions = fetch_key_questions(simulation_group_id, persona_id, tracker=tracker)
 
     if not transcript:
         logger.error("No transcript found — cannot generate test debrief")
@@ -2135,7 +2141,7 @@ def generate_test_debrief(
     # NOTE: debrief_prompt is passed as a parameter — not fetched from DB
 
     # 2. Check for tagged messages and decide which prompt path to use
-    tagged_messages = fetch_tagged_messages(session_id)
+    tagged_messages = fetch_tagged_messages(session_id, tracker=tracker)
 
     # --- Shared helpers for LLM JSON parsing ---
     from langchain_core.messages import SystemMessage, HumanMessage

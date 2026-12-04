@@ -118,6 +118,9 @@ def get_response(
     Generates a response to a query using the LLM and a history-aware retriever for context.
     """
     logger.info(f"🔍 GET_RESPONSE CALLED - Stream: {stream}, Query: '{query[:50]}...'")
+
+    if matching_llm is None and embeddings_model is not None and not is_initial_prompt and not raw_prompt_mode:
+        raise ValueError("matching_llm is required when student-message matching is enabled")
     
     # Screen student input through guardrails (skip the initial system-generated prompt
     # which is trusted instructor content, not student input)
@@ -319,7 +322,10 @@ def generate_streaming_response(
     # TODO(refactor): Extract fallback-to-invoke logic into a helper function
     # TODO(refactor): Extract student message saving + matching into a helper function (duplicated with get_response)
     import time
-    
+
+    if matching_llm is None and embeddings_model is not None and not is_initial_prompt:
+        raise ValueError("matching_llm is required when student-message matching is enabled")
+
     logger.info(f"🚀 STREAMING FUNCTION STARTED with query: '{query}' - DEPLOYMENT TEST v2")
 
     # Empathy evaluation disabled

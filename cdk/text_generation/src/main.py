@@ -458,7 +458,7 @@ def handler(event, context):
             model = _text_deployment(_selected_key("debrief", session_id))
             matching_llm = _matching_model() if patient_mode == "full_assessment" else None
             prompt = fetch_debrief_prompt(simulation_group_id)
-            with record_debrief_run(connect_to_db(), session_id, model, prompt) as (tracker, finish):
+            with record_debrief_run(connect_to_db, session_id, model, prompt) as (tracker, finish):
                 debrief_result = generate_debrief(
                     session_id=session_id,
                     simulation_group_id=simulation_group_id,
@@ -600,7 +600,7 @@ def handler(event, context):
                 }
 
             model = _text_deployment(preview_key or _selected_key("debrief", session_id))
-            with record_debrief_run(connect_to_db(), session_id, model, debrief_prompt) as (tracker, finish):
+            with record_debrief_run(connect_to_db, session_id, model, debrief_prompt) as (tracker, finish):
                 result = generate_test_debrief(
                     session_id=session_id,
                     simulation_group_id=simulation_group_id,

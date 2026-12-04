@@ -10,10 +10,14 @@ from unittest.mock import Mock, call
 import langchain_aws
 import pytest
 
-from helpers import conversation, debrief, matching, vectorstore
+from helpers import conversation, debrief, debrief_runs, matching, vectorstore
 from shared.models import catalogue
 from shared.models.resolver import chat_configuration
-from test_empathy_endpoint import Database
+from test_empathy_endpoint import Database, DroppableConnection
+
+ORIGINAL_GET_RESPONSE = conversation.get_response
+ORIGINAL_STREAMING_RESPONSE = conversation.generate_streaming_response
+ORIGINAL_GENERATE_DEBRIEF = debrief.generate_debrief
 
 
 SONNET = "claude-sonnet-4-6"
@@ -219,3 +223,98 @@ def test_debrief_and_preview_record_prompt_deployment_and_status(routing, monkey
     ]
     assert len({row[-1] for row in rows}) == 4
     assert db.sql.execute("SELECT * FROM chats").fetchall() == before
+
+
+MODEL = {"key": SONNET, "id": US, "region": "us-east-1"}
+
+
+def run_status(db):
+    return db.sql.execute("SELECT status, error FROM model_runs").fetchall()
+
+
+def test_debrief_run_reacquires_dropped_connection_without_stranding_running(routing):
+    db, _, _, _ = routing
+    connections = []
+
+    def connect():
+        connections.append(DroppableConnection(db))
+        return connections[-1]
+
+    with debrief_runs.record_debrief_run(connect, "chat", MODEL, "prompt") as (tracker, finish):
+        for connection in connections:
+            connection.dead = True
+        finish({"summary": "ok"})
+    assert run_status(db) == [("succeeded", None)]
+
+
+def test_debrief_provenance_failure_is_logged_and_does_not_raise(routing, caplog):
+    db, _, _, _ = routing
+    connections = []
+
+    def connect():
+        connections.append(DroppableConnection(db, dead=len(connections) == 1))
+        return connections[-1]
+
+    with debrief_runs.record_debrief_run(connect, "chat", MODEL, "private prompt") as (_, finish):
+        finish({"summary": "ok"})
+    assert "Could not record debrief run status (Error)" in caplog.text
+    assert "private prompt" not in caplog.text and "UPDATE" not in caplog.text
+    assert run_status(db) == [("running", None)]
+
+
+def test_debrief_exception_marks_run_failed_via_fresh_connection(routing):
+    db, _, _, _ = routing
+    connections = []
+
+    def connect():
+        connections.append(DroppableConnection(db))
+        return connections[-1]
+
+    with pytest.raises(RuntimeError):
+        with debrief_runs.record_debrief_run(connect, "chat", MODEL, "prompt"):
+            for connection in connections:
+                connection.dead = True
+            raise RuntimeError("boom")
+    assert run_status(db) == [("failed", "Debrief generation failed")]
+
+
+@pytest.mark.parametrize("component,result,status", [
+    ("match_submissions", {"summary": "ok"}, "succeeded"),
+    ("evaluate_rationales_parallel", {"summary": "ok"}, "succeeded"),
+    ("generate_batch_rewrites", {"summary": "ok"}, "failed"),
+    ("generate_debrief_llm", {"summary": "ok"}, "failed"),
+    (None, {"error": "No chat transcript found"}, "failed"),
+])
+def test_debrief_run_status_reflects_only_the_debrief_model(routing, component, result, status):
+    db, _, _, _ = routing
+    with debrief_runs.record_debrief_run(lambda: db, "chat", MODEL, "prompt") as (tracker, finish):
+        if component:
+            tracker.record(component, "failure")
+        finish(result)
+    assert run_status(db)[0][0] == status
+
+
+def test_batch_rewrite_llm_failure_is_visible_to_the_tracker():
+    tracker = debrief_runs._RunTracker()
+    llm = Mock()
+    llm.invoke.side_effect = RuntimeError("down")
+    candidate = {"message_content": "m", "question_id": "q", "question_text": "t",
+                 "evaluation_criteria": "c", "similarity_score": 0.9}
+    assert debrief.generate_batch_rewrites([candidate], llm, tracker=tracker) == []
+    assert tracker.debrief_model_failed
+
+
+@pytest.mark.parametrize("call", [
+    lambda: ORIGINAL_GET_RESPONSE(
+        query="hello", patient_name="p", llm=Mock(), history_aware_retriever=Mock(), table_name="t",
+        session_id="s", system_prompt="s", patient_age="1", patient_prompt="p", llm_completion=False,
+        embeddings_model=Mock(), ddb_table_name="t"),
+    lambda: ORIGINAL_STREAMING_RESPONSE(
+        Mock(), "hello", "s", "p", "1", "p", embeddings_model=Mock(), ddb_table_name="t"),
+    lambda: ORIGINAL_GENERATE_DEBRIEF(
+        "s", "g", "p", Mock(), "prompt", embeddings_model=Mock(), ddb_table_name="t",
+        patient_mode="full_assessment"),
+])
+def test_matching_required_without_matching_llm_raises(call):
+    with pytest.raises(ValueError, match="matching_llm is required"):
+        call()

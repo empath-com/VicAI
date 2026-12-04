@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from unittest.mock import Mock
 
 import pytest
+import psycopg
 
 from shared.evaluation_tool_specs import CARE_CRITERIA, get_schema_snapshot
 from shared.models.resolver import chat_configuration
@@ -289,3 +290,63 @@ def test_failed_force_keeps_last_completed_evaluation(api):
     assert call(force="true")[0] == 502
     assert call() == stored
     assert sample.converse.call_count == 2
+
+
+class DroppableConnection:
+    """Delegates to the database until the pooled connection is dropped."""
+
+    def __init__(self, db, dead=False):
+        self.db, self.dead = db, dead
+
+    def _check(self):
+        if self.dead:
+            raise psycopg.Error("connection is lost")
+
+    def cursor(self):
+        self._check()
+        return self.db.cursor()
+
+    def transaction(self):
+        self._check()
+        return self.db.transaction()
+
+
+def test_dropped_connection_during_bedrock_is_reacquired(api, monkeypatch):
+    db, call, judge, sample, _, _ = api
+    connections = []
+
+    def connect():
+        connections.append(DroppableConnection(db))
+        return connections[-1]
+
+    def drop_then_judge(**kwargs):
+        for connection in connections:
+            connection.dead = True
+        return judge_response(**kwargs)
+
+    monkeypatch.setattr(importlib.import_module("main"), "connect_to_db", connect)
+    judge.converse.side_effect = drop_then_judge
+    status, body = call()
+    assert status == 200, body
+    assert len(connections) > 1 and all(c.dead for c in connections[:2])
+    assert db.sql.execute("SELECT status FROM model_runs").fetchall() == [("succeeded",), ("succeeded",)]
+
+
+def test_persistence_failure_marks_runs_failed_via_fresh_connection(api, monkeypatch):
+    db, call, _, _, _, _ = api
+    connections = []
+
+    def connect():
+        # Calls: claim, context load, sample running, sample finished, final persistence, cleanup.
+        connections.append(DroppableConnection(db, dead=len(connections) == 4))
+        return connections[-1]
+
+    monkeypatch.setattr(importlib.import_module("main"), "connect_to_db", connect)
+    status, body = call()
+    assert status == 502 and body["status"] == "failed"
+    assert len(connections) == 6
+    assert db.sql.execute("SELECT status FROM model_runs").fetchall() == [("failed",), ("succeeded",)]
+    assert db.sql.execute("SELECT empathy_evaluation FROM messages").fetchone() == (None,)
+    # The pending snapshot stays so a retry can reuse the pinned configuration.
+    assert "empathy_pending" in db.sql.execute("SELECT config_snapshot FROM chats").fetchone()[0]
+    assert "connection is lost" not in json.dumps(body)

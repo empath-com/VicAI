@@ -11,7 +11,7 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | 2 | Schema union, data and Cognito user migration | Built and tested locally; no data or user migration run (owner instruction); migrations 004–006 apply on the next deploy |
 | 3 | Role Lambdas on a shared request pipeline | Complete offline: routes moved 1:1 behind a shared pipeline, EC routes added and exposed; not yet deployed to staging. Analytics generation and model selection wait for Phases 4/4A |
 | 4 | Split Python generation helpers and prompts | Complete offline: `chat.py` split, shared Python package, empathy evaluation endpoint and conversation analytics; not deployed. Model catalogue and per-group selection wait for Phase 4A |
-| 4A | Model catalogue, selection persistence and routing | Pending |
+| 4A | Model catalogue, selection persistence and routing | Complete offline: catalogue, resolver, CDK slots/IAM, selection fields, chat pinning and per-request routing; not deployed. Live model access check and model qualification still to do |
 | 5 | Two voice modules, shared contract and transport decision | Pending; retain existing Sonic path |
 | 6 | Port EC features to the TS frontend | Pending |
 | 7 | Docs, ADRs, CI guards and test union | Pending |
@@ -84,6 +84,18 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - Deferred: model catalogue, per-group model selection and `llm.py` registry (Phase 4A); socket-server Python tests and voice use of `cdk/shared` (Phase 5). CI/CD's `check_and_build.sh` compares only `HEAD~1`, so a multi-commit push can skip a needed image rebuild.
 - [ ] Deploy to VicAI staging (applies migrations 004–006) and smoke-test chat, empathy evaluation and analytics.
 
+## Phase 4A checklist
+
+- [x] Catalogue and resolver (`2e4bd5f4`): `cdk/shared/models/catalogue.json` is the single source (JS copy checked byte-for-byte); see [MODEL_CATALOGUE.md](MODEL_CATALOGUE.md). Enabled: Sonnet 4.6 (base, debrief, matching, empathy samples), Haiku 5.5 (empathy judge), Nova Lite (analytics), Nova 2 Sonic (voice). Disabled until qualified: Llama 3 70B, Nova 2 Lite, Nova 2.5 Sonic; their model IDs are unverified.
+- [x] Precedence: persona/group selection, then organization default, then catalogue default; matching and analytics use catalogue defaults only. Invalid or disabled selections fail visibly; nothing falls back silently. Judge and sample must differ, including the same model through different regional profiles.
+- [x] CDK (`f4b88afa`): existing model parameters keep their names, values and logical IDs; new enabled keys get `/<id>/Models/<key>` (context `modelIds` overrides); `MODEL_PARAMETERS` maps slots to parameters; per-model Bedrock grants from the catalogue. The unused `EmpathySampleModelId` parameter is removed. Sonnet's original wildcard grant is kept so student chat cannot lose access.
+- [x] Text generation (`f4b88afa`): no global model; each request resolves the chat's pinned keys (live selection for older chats). Debriefs record `model_runs` provenance. Prompt Playground and test debrief accept validated preview-only model overrides. Also fixed: embedding setup had been unreachable since `9f84bce1`.
+- [x] Role Lambdas (`2ae76943`, `13bf7975`): `GET /{instructor,admin}/model_catalogue` (instructors see enabled entries without model IDs), persona/group/organization selection fields, `PUT /{instructor,admin}/group_model_settings`, chat pinning at `create_session` (409 if the stored selection is unusable). Students never receive model fields. There is no patient export/import route.
+- [x] Reviews by GPT-6.1 Sol, Gemini 4 Carbon and GPT-6.2 Astra. Pre-existing GENRx2 gap closed: `create_patient` and `view_patients` did not check group access.
+- Intentional behaviour changes: Prompt Playground no longer writes preview messages to PostgreSQL; `create_patient`/`view_patients` return 403 for groups the caller cannot manage; `group_model_settings` returns 403 (not 404) for unknown groups so it does not reveal group existence.
+- [ ] Live check on VicAI staging: confirm Bedrock access for each enabled model and the deployed parameter values, then qualify (baseline CARE/PRISM/NURSE scoring and debriefs) before enabling any disabled model. Llama also needs its prompt framing wired into generation first.
+- [ ] Deploy to VicAI staging together with Phases 3-4.
+
 ## Today: VicAI deployable
 
 - [x] Record scope: ship GENRx2 as it behaves today. No EC feature port, schema migration, model switch or transport cleanup is required to deploy this fork.
@@ -136,6 +148,8 @@ Supply environment-specific answers privately; record only the decision or a non
 | Is `us-east-1` allowed for WAF? Separately, is it allowed for Bedrock/Sonic processing? | A WAF control-plane requirement is not consent for cross-region model invocation. |
 | GitHub owner/repo for CI/CD and who can authorize the source/hosting integration | Ensure builds use the intended fork and revision. |
 | AgentCore runtime availability, region, deployed voice-agent image, runtime ARN delivery and invoke permissions | CDK and the socket server need a reachable, configured runtime for native speech parity. |
+| Should instructor-created groups belong to the instructor's organization? | GENRx2 stores no `organization_id` for them, so organization model defaults and admin `group_model_settings` do not apply to those groups. Setting it would also make them visible to that organization's admins. |
+| Should GENRx2's existing admin routes (including upstream2's `instructorPreviewChats`) be limited to the admin's organization? | They currently let any admin read any organization's data; the EC routes are organization-scoped. |
 
 ## How to update
 

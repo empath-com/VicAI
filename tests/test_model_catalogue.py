@@ -227,6 +227,16 @@ def test_registry_and_alternating_warm_model_builds(monkeypatch):
     assert "temperature" not in judge.chat_model(False).options
 
 
+def test_no_enabled_model_uses_unwired_generation(catalogue_file):
+    from importlib import import_module
+
+    for key, entry in catalogue_file["models"].items():
+        module = import_module(f"shared.models.implementations.{entry['implementation']}")
+        assert not entry["enabled"] or getattr(module, "GENERATION_WIRED", True), (
+            f"{key} is enabled but {entry['implementation']} generation is not wired")
+    assert meta_llama.GENERATION_WIRED is False
+
+
 def test_payload_framing_is_provider_specific(monkeypatch):
     monkeypatch.setitem(catalogue._CATALOGUE["models"][LLAMA], "enabled", True)
     llama = get_text_model({"key": LLAMA, "id": "meta.llama", "region": "us-east-1"})

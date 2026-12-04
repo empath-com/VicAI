@@ -1,5 +1,9 @@
 from ._text import TextModel
 
+# Generation is not yet routed through frame_prompt/invoke_body (with max_gen_len);
+# a meta_llama catalogue entry must not be enabled until this is True.
+GENERATION_WIRED = False
+
 
 def frame_prompt(system_prompt, excerpts, history, user_message):
     """Frame text excerpts and (user|assistant, text) turns for Llama 3 Instruct."""

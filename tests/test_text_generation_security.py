@@ -214,10 +214,14 @@ def test_missing_identity_and_db_failure_fail_closed(app):
 
 
 def test_async_debrief_does_not_require_api_authorization(app):
+    from helpers import debrief_runs
+
     request = event("debrief")
     del request["requestContext"]
     assert app.handler(request, None)["statusCode"] == 200
-    app.connect_to_db.assert_called_once_with()  # Run provenance, not API authorization.
+    # Run provenance receives the connect callable; API authorization never connects.
+    app.connect_to_db.assert_not_called()
+    assert debrief_runs.record_debrief_run.call_args.args[0] is app.connect_to_db
     assert debrief.generate_debrief.call_args.kwargs["session_id"] == CHAT
 
 

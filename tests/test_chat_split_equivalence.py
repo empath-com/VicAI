@@ -25,6 +25,7 @@ _ROUTED_DECLARATIONS = {
     "decompose_message_intents", "match_message_to_questions", "run_matching_async",
     "get_response", "generate_streaming_response",  # Receive matching independently of chat.
     "generate_debrief", "generate_test_debrief",  # Receive the resolved models, prompt and run tracker.
+    "generate_batch_rewrites",  # Reports debrief-model failures to the run tracker.
 }
 
 

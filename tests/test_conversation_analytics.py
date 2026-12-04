@@ -27,9 +27,9 @@ def worker(monkeypatch):
     metrics = dict.fromkeys(CONVERSATION_ANALYTICS_METRICS, 1)
     payload = {"metrics": metrics, "recommendation_topics": ["empathy", "empathy", "private output"],
                "communication_score": 80, "objective_achieved": True, "extra": "private output"}
-    client.invoke_model.return_value = {"body": io.StringIO(json.dumps({
+    client.converse.return_value = {
         "output": {"message": {"content": [{"toolUse": {"name": TOOL_NAME, "input": payload}}]}},
-    }))}
+    }
     get_parameter = MagicMock(return_value="us.amazon.nova-lite-v1:0")
     region_client = MagicMock(return_value=client)
     deps = dict(connect=lambda: conn, get_parameter=get_parameter,
@@ -48,11 +48,11 @@ def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker,
     assert handle({"session_id": CHAT}, **deps) == {"chat_id": CHAT, "status": "completed"}
     deps["get_parameter"].assert_called_once_with("/configured/analytics" if configured else "/test/analytics")
     deps["client_for_region"].assert_called_once_with("ca-central-1" if configured else "us-east-1")
-    request = client.invoke_model.call_args.kwargs
+    request = client.converse.call_args.kwargs
     assert request["modelId"] == deps["get_parameter"].return_value
-    body = json.loads(request["body"])
-    assert body["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL_NAME}}
-    assert "Practitioner: private opening\nPatient: private answer" in body["messages"][0]["content"][0]["text"]
+    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL_NAME}}
+    assert request["inferenceConfig"] == {"temperature": 0, "maxTokens": 800}
+    assert "Practitioner: private opening\nPatient: private answer" in request["messages"][0]["content"][0]["text"]
     queries = [call.args for call in cur.execute.call_args_list]
     transcript_query = next(sql for sql, _ in queries if "FROM messages" in sql)
     assert "ORDER BY sent_at, CASE WHEN sender_type = 'student' THEN 0 ELSE 1 END, message_id" in transcript_query
@@ -71,6 +71,25 @@ def test_analytics_alias_records_provenance_and_replaces_only_aggregates(worker,
     assert conn.transaction.call_count == 2
 
 
+def test_anthropic_analytics_default_uses_converse_without_temperature(worker, monkeypatch):
+    from shared.models import catalogue
+
+    _, _, client, deps = worker
+    haiku = dict(catalogue._CATALOGUE["models"]["claude-haiku-5-5"], purposes=["analytics"])
+    monkeypatch.setitem(catalogue._CATALOGUE["models"], "claude-haiku-5-5", haiku)
+    monkeypatch.setitem(catalogue._CATALOGUE["defaults"], "analytics", "claude-haiku-5-5")
+    monkeypatch.setenv("MODEL_PARAMETERS", json.dumps({"empathy_judge": "/configured/haiku"}))
+    deps["get_parameter"].return_value = "us.anthropic.claude-haiku-5"
+    assert handle({"chat_id": CHAT}, **deps)["status"] == "completed"
+    deps["client_for_region"].assert_called_once_with("us-east-1")
+    request = client.converse.call_args.kwargs
+    assert request["modelId"] == "us.anthropic.claude-haiku-5"
+    assert request["inferenceConfig"] == {"maxTokens": 800}
+    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL_NAME}}
+    assert request["toolConfig"]["tools"][0]["toolSpec"]["name"] == TOOL_NAME
+    assert set(request) == {"modelId", "messages", "system", "inferenceConfig", "toolConfig"}
+
+
 def test_analytics_skips_when_no_eligible_claim(worker):
     _, cur, client, deps = worker
     cur.fetchone.return_value = None
@@ -80,7 +99,7 @@ def test_analytics_skips_when_no_eligible_claim(worker):
     assert "e.enrollment_type = 'student' AND g.analytics_enabled AND j.attempts < %s" in sql
     assert params == (CHAT, 3)
     assert "interval '6 minutes'" in sql
-    client.invoke_model.assert_not_called()
+    client.converse.assert_not_called()
     cur.fetchall.assert_not_called()
 
 
@@ -89,7 +108,7 @@ def test_invalid_tool_output_marks_job_and_run_failed_without_replacing_snapshot
     reconnected = MagicMock()
     retry_cur = reconnected.cursor.return_value.__enter__.return_value
     deps["connect"] = MagicMock(side_effect=[conn, reconnected])
-    client.invoke_model.return_value = {"body": io.StringIO('{"irrelevant":"private error"}')}
+    client.converse.return_value = {"output": {"message": {"content": [{"text": "private error"}]}}}
     with pytest.raises(RuntimeError, match="model call or tool validation failed"):
         handle({"chat_id": CHAT}, **deps)
     queries = [call.args for call in cur.execute.call_args_list]
@@ -107,7 +126,7 @@ def test_ineligible_job_is_marked_failed_without_a_model_call(worker):
     sql, params = cur.execute.call_args.args
     assert "e.enrollment_type <> 'student' OR NOT g.analytics_enabled" in sql
     assert params[0].startswith("Permanent:")
-    client.invoke_model.assert_not_called()
+    client.converse.assert_not_called()
 
 
 def test_empty_transcript_is_terminal_without_a_model_call(worker):
@@ -116,7 +135,7 @@ def test_empty_transcript_is_terminal_without_a_model_call(worker):
     assert handle({"chat_id": CHAT}, **deps)["status"] == "failed"
     assert any("Permanent: Completed chat has no conversation transcript" in call.args[1]
                for call in cur.execute.call_args_list)
-    client.invoke_model.assert_not_called()
+    client.converse.assert_not_called()
 
 
 def test_transcript_bound_preserves_recent_messages_and_marks_snapshot(worker):
@@ -126,7 +145,7 @@ def test_transcript_bound_preserves_recent_messages_and_marks_snapshot(worker):
                                  ("student", "recent question", start + timedelta(seconds=10)),
                                  ("ai", "recent answer", start + timedelta(seconds=10))]
     assert handle({"chat_id": CHAT}, **deps)["status"] == "completed"
-    prompt = json.loads(client.invoke_model.call_args.kwargs["body"])["messages"][0]["content"][0]["text"]
+    prompt = client.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
     transcript = prompt.split("TRANSCRIPT_START\n", 1)[1].split("\nTRANSCRIPT_END", 1)[0]
     assert transcript == "Practitioner: recent question\nPatient: recent answer"
     snapshot = next(params for sql, params in (call.args for call in cur.execute.call_args_list)

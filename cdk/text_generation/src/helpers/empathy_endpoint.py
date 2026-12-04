@@ -53,11 +53,12 @@ def _finish(cur, run_id, status, error=None):
         raise RuntimeError("Evaluation run is no longer active")
 
 
-def score_message(conn, message_id, email, force, *, get_parameter, client_for_region, region):
+def score_message(connect, message_id, email, force, *, get_parameter, client_for_region, region):
     # Short transactions: serialize claims, not slow Bedrock requests. Preserve a
     # private snapshot only while a job is pending/retryable. Different messages'
     # updates to the same chat merge in PostgreSQL (no read/modify/write in Python).
     slot = f"empathy_pending:{message_id}"
+    conn = connect()
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("""
             SELECT m.chat_id, m.sender_type, m.message_content, m.empathy_evaluation,
@@ -133,7 +134,8 @@ def score_message(conn, message_id, email, force, *, get_parameter, client_for_r
     sample_ids = {}
 
     def on_sample(point, count, status, error):
-        with conn.cursor() as cur:
+        # Bedrock calls can outlive a pooled connection, so re-acquire each time.
+        with connect().cursor() as cur:
             if status == "running":
                 sample_ids[point] = _insert_run(cur, chat_id, message_id, job, point=point, count=count)
             else:
@@ -142,7 +144,7 @@ def score_message(conn, message_id, email, force, *, get_parameter, client_for_r
     judge, sample = config["judge"], config["sample"]
     try:
         evaluation = evaluate_empathy(
-            conn, message_id, judge_client=client_for_region(judge["region"]), judge_model=judge["id"],
+            connect(), message_id, judge_client=client_for_region(judge["region"]), judge_model=judge["id"],
             sample_client=client_for_region(sample["region"]), sample_model=sample["id"],
             tool=config["tool"], prompt=config["prompt"], on_sample=on_sample,
             practitioner_role=config.get("practitioner_role", DEFAULT_PRACTITIONER_ROLE),
@@ -152,22 +154,24 @@ def score_message(conn, message_id, email, force, *, get_parameter, client_for_r
                           schema_identifier=config["schema"]["identifier"], schema_version=config["schema"]["version"],
                           sample_run_ids={str(i): rid for i, rid in sample_ids.items()})
         response = build_empathy_response(evaluation)
+        conn = connect()
+        with conn.transaction(), conn.cursor() as cur:
+            # Match the claim transaction's lock order (message before chat).
+            cur.execute("UPDATE messages SET empathy_evaluation = %s::jsonb WHERE message_id = %s",
+                        (json.dumps(evaluation), message_id))
+            _finish(cur, job["run_id"], "succeeded")
+            cur.execute("UPDATE chats SET config_snapshot = config_snapshot - %s::text WHERE chat_id = %s",
+                        (slot, chat_id))
     except Exception as exc:
         error = str(exc) if isinstance(exc, EmpathyEvaluationError) else "Evaluation failed"
+        conn = connect()
         with conn.transaction(), conn.cursor() as cur:
-            _finish(cur, job["run_id"], "failed", error)
+            cur.execute("UPDATE model_runs SET status = 'failed', error = %s "
+                        "WHERE run_id = %s AND status = 'running'", (error, job["run_id"]))
             for run_id in sample_ids.values():
                 cur.execute("UPDATE model_runs SET status = 'failed', error = %s "
                             "WHERE run_id = %s AND status = 'running'", (error, run_id))
         return 502, {"status": "failed", "error": error, "run_id": job["run_id"]}
-
-    with conn.transaction(), conn.cursor() as cur:
-        # Match the claim transaction's lock order (message before chat).
-        cur.execute("UPDATE messages SET empathy_evaluation = %s::jsonb WHERE message_id = %s",
-                    (json.dumps(evaluation), message_id))
-        _finish(cur, job["run_id"], "succeeded")
-        cur.execute("UPDATE chats SET config_snapshot = config_snapshot - %s::text WHERE chat_id = %s",
-                    (slot, chat_id))
     return 200, response
 
 
@@ -188,7 +192,7 @@ def handle(event, *, connect, get_parameter, client_for_region, region, origin):
             status, body = 400, {"error": "A valid message_id is required"}
         else:
             try:
-                status, body = score_message(connect(), message_id, email, force == "true",
+                status, body = score_message(connect, message_id, email, force == "true",
                                              get_parameter=get_parameter, client_for_region=client_for_region,
                                              region=region)
             except Exception as exc:
