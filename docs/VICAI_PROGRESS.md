@@ -9,9 +9,9 @@ Baseline: GENRx2 on `main`. `MERGE_PROPOSAL.md` (the owner's local file, not in 
 | 0 | Import, tooling isolation, inventory and guides | Complete, with pre-existing gaps noted below |
 | 1 | CDK restructure and CI/CD integration | Complete for the owner's scope: restructure and idle mode verified offline and by a live staging diff; CI/CD connections deferred by the owner |
 | 2 | Schema union, data and Cognito user migration | Built and tested locally; no data or user migration run (owner instruction); migrations 004–006 apply on the next deploy |
-| 3 | Role Lambdas on a shared request pipeline | Complete offline: routes moved 1:1 behind a shared pipeline, EC routes added and exposed; not yet deployed to staging. Analytics generation and model selection wait for Phases 4/4A |
-| 4 | Split Python generation helpers and prompts | Complete offline: `chat.py` split, shared Python package, empathy evaluation endpoint and conversation analytics; not deployed. Model catalogue and per-group selection wait for Phase 4A |
-| 4A | Model catalogue, selection persistence and routing | Complete offline: catalogue, resolver, CDK slots/IAM, selection fields, chat pinning and per-request routing; not deployed. Live model access check and model qualification still to do |
+| 3 | Role Lambdas on a shared request pipeline | Complete offline and deployed to VicAI staging (2026-12-03, `be3dcd7a`): routes moved 1:1 behind a shared pipeline, EC routes added and exposed; role smoke tests still to do. Analytics generation and model selection wait for Phases 4/4A |
+| 4 | Split Python generation helpers and prompts | Complete offline: `chat.py` split, shared Python package, empathy evaluation endpoint and conversation analytics; deployed to VicAI staging 2026-12-03, smoke tests still to do. Model catalogue and per-group selection wait for Phase 4A |
+| 4A | Model catalogue, selection persistence and routing | Complete offline: catalogue, resolver, CDK slots/IAM, selection fields, chat pinning and per-request routing; deployed to VicAI staging 2026-12-03 and model access checked. Qualification of disabled models still to do |
 | 5 | Two voice modules, shared contract and transport decision | Pending; retain existing Sonic path |
 | 6 | Port EC features to the TS frontend | Pending |
 | 7 | Docs, ADRs, CI guards and test union | Pending |
@@ -69,7 +69,8 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - OpenAPI drift fixed (`9f181331`): `/instructor/generate_access_code` and `get_access_code` were routed to the admin Lambda and always failed; they now reach the instructor Lambda, and `generate_access_code` gained a group ownership check (admins: same organization). Removed the four `/admin/*coverage*`/`*analytics` paths and `/student/update_session_name`, which had no handler. The parity test has no remaining drift exceptions.
 - Existing GENRx2 routes keep their global admin bypass (no organization check); the new EC routes do not. Decide whether to scope the old routes too.
 - Deferred: conversation-analytics backfill routes and the conclude-time analytics fold-in (Phase 4, needs the generator); model-selection fields (Phase 4A); EC log metric filters, alarms and dashboard (follow the pipeline's log events once deployed).
-- [ ] Deploy to VicAI staging and smoke-test each role.
+- [x] Deployed to VicAI staging with Phases 4 and 4A (2026-12-03, `be3dcd7a`, `--no-frontend`): all stacks `UPDATE_COMPLETE`.
+- [ ] Smoke-test each role on staging.
 
 ## Phase 4 checklist
 
@@ -82,7 +83,8 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - Intentional behaviour changes: `/student/text_generation` now returns 403/404 for chats the caller does not own, and the instructor test modes require group access; instructor playground history is scoped to the caller; admin empathy prompt save/restore reject prompts without `{patient_context}` and `{user_text}`; the new analytics and empathy paths count only `student` enrollments (GENRx2's existing instructor analytics still count instructor enrollments).
 - Cost note: `analytics_enabled` defaults to true, so after deploy each concluded student chat makes one Nova Lite call. A student can re-run their own empathy evaluation with `force=true`; there is no per-user limit yet.
 - Deferred: model catalogue, per-group model selection and `llm.py` registry (Phase 4A); socket-server Python tests and voice use of `cdk/shared` (Phase 5). CI/CD's `check_and_build.sh` compares only `HEAD~1`, so a multi-commit push can skip a needed image rebuild.
-- [ ] Deploy to VicAI staging (applies migrations 004–006) and smoke-test chat, empathy evaluation and analytics.
+- [x] Deployed to VicAI staging (2026-12-03, `be3dcd7a`); migrations 004–006 applied ("Database migrations completed"). node-pg-migrate's "Can't determine timestamp" lines are noise about the unprefixed file names.
+- [ ] Smoke-test chat, empathy evaluation and analytics on staging.
 
 ## Phase 4A checklist
 
@@ -93,8 +95,10 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - [x] Role Lambdas (`2ae76943`, `13bf7975`): `GET /{instructor,admin}/model_catalogue` (instructors see enabled entries without model IDs), persona/group/organization selection fields, `PUT /{instructor,admin}/group_model_settings`, chat pinning at `create_session` (409 if the stored selection is unusable). Students never receive model fields. There is no patient export/import route.
 - [x] Reviews by GPT-6.1 Sol, Gemini 4 Carbon and GPT-6.2 Astra; text-generation fixes in `3305d7a7` (reconnect after long model calls for debrief and empathy provenance, analytics through the registry's Converse request, debrief run status reflects only the debrief model). Pre-existing GENRx2 gap closed: `create_patient` and `view_patients` did not check group access.
 - Intentional behaviour changes: Prompt Playground no longer writes preview messages to PostgreSQL; `create_patient`/`view_patients` return 403 for groups the caller cannot manage; `group_model_settings` returns 403 (not 404) for unknown groups so it does not reveal group existence.
-- [ ] Live check on VicAI staging: confirm Bedrock access for each enabled model and the deployed parameter values, then qualify (baseline CARE/PRISM/NURSE scoring and debriefs) before enabling any disabled model. Llama also needs its prompt framing wired into generation first.
-- [ ] Deploy to VicAI staging together with Phases 3-4.
+- [x] Deployed to VicAI staging together with Phases 3-4 (2026-12-03, `be3dcd7a`).
+- [x] Live check, 2026-12-03 (read-only plus one 5-token Converse call per text model, with the owner's staging credentials): `MODEL_PARAMETERS` on the `live` alias maps four slots; each parameter holds the catalogue ID. Sonnet (`us.` in us-east-1), Haiku 5.5 and Nova Lite (`ca.` in ca-central-1) answered. Nova 2 Sonic exists only in us-east-1, where the voice agent already calls it; Phase 5 must route `voice_llm` to us-east-1, because the region-by-prefix rule would pick the Lambda region for an unprefixed ID. The Lambda role's own grants were not exercised.
+- Disabled-model IDs against Bedrock: `meta.llama3-70b-instruct-v1:0` is listed in both regions; `us.amazon.nova-2-lite-v1:0` is a us-east-1 inference profile; Bedrock lists Nova 2.5 Sonic as `amazon.nova-2-5-sonic` (us-east-1 only), not the catalogue's `amazon.nova-2-5-sonic-v1:0`. Correct that ID before qualifying it.
+- [ ] Qualify (baseline CARE/PRISM/NURSE scoring and debriefs) before enabling any disabled model. Llama also needs its prompt framing wired into generation first.
 
 ## Today: VicAI deployable
 
