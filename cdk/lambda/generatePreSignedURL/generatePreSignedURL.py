@@ -76,6 +76,7 @@ def lambda_handler(event, context):
     if not query_params:
         return {
             'statusCode': 400,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Missing queries to generate pre-signed URL')
         }
 
@@ -88,18 +89,21 @@ def lambda_handler(event, context):
     if not simulation_group_id:
         return {
             'statusCode': 400,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Missing required parameter: simulation_group_id')
         }
 
     if not persona_id:
         return {
             'statusCode': 400,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Missing required parameter: persona_id')
         }
 
     if not file_name:
         return {
             'statusCode': 400,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Missing required parameter: file_name')
         }
 
@@ -180,6 +184,7 @@ def lambda_handler(event, context):
     else:
         return {
             'statusCode': 400,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Unsupported file type')
         }
 
@@ -220,5 +225,6 @@ def lambda_handler(event, context):
         logger.error(f"Error generating presigned POST: {e}")
         return {
             'statusCode': 500,
+            "headers": get_cors_headers(event),
             'body': json.dumps('Internal server error')
         }

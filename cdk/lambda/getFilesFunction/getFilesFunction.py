@@ -205,7 +205,8 @@ def lambda_handler(event, context):
 
         document_files = list_files_in_s3_prefix(BUCKET, document_prefix)
         info_files = list_files_in_s3_prefix(BUCKET, info_prefix)
-        answer_key_files = list_files_in_s3_prefix(BUCKET, answer_key_prefix)
+        # Answer keys are staff-only: never list, sign or look them up on the student path.
+        answer_key_files = [] if is_student else list_files_in_s3_prefix(BUCKET, answer_key_prefix)
         profile_picture_files = list_files_in_s3_prefix(BUCKET, profile_picture_prefix)
 
         # Retrieve metadata and generate presigned URLs for files
@@ -252,11 +253,12 @@ def lambda_handler(event, context):
             profile_picture_key = f"{profile_picture_prefix}{profile_picture_files[0]}"
             profile_picture_url = generate_presigned_url(BUCKET, profile_picture_key)
 
+        # Log counts only: signed URLs are bearer links and must not reach the logs.
         logger.info("Presigned URLs and metadata generated successfully", extra={
-            "document_files": document_files_urls,
-            "info_files": info_files_urls,
-            "answer_key_files": answer_key_files_urls,
-            "profile_picture": profile_picture_url,
+            "document_files": len(document_files_urls),
+            "info_files": len(info_files_urls),
+            "answer_key_files": len(answer_key_files_urls),
+            "profile_picture": profile_picture_url is not None,
         })
 
         # Exclude answer_key_files from student responses
