@@ -1,4 +1,5 @@
 const organization_id = "0b4d7b26-a9de-4a76-82b3-e7118144b037";
+const { insertNullColumns, groupColumns, organizationColumns } = require("./modelRewrites");
 const simulation_group_id = "00000000-0000-4000-8000-000000000101";
 const question_id = "00000000-0000-4000-8000-000000000201";
 const dtp_id = "00000000-0000-4000-8000-000000000202";
@@ -161,6 +162,8 @@ const happyPaths = [
     route: "POST /admin/create_simulation_group",
     body: groupBody,
     sql: [[group]],
+    // New groups store NULL model selections unless the request supplies them.
+    intentionalChange: { sql: [[group]], rewriteSql: insertNullColumns("simulation_groups", groupColumns) },
   },
   {
     route: "GET /admin/groupInstructors",
@@ -362,6 +365,11 @@ const happyPaths = [
       dtp_threshold: null,
     }]],
     status: 201,
+    // New organizations store NULL defaults unless the request supplies them.
+    intentionalChange: {
+      sql: [[{ ...organization, key_question_threshold: null, dtp_threshold: null }]],
+      rewriteSql: insertNullColumns("organizations", organizationColumns),
+    },
   },
   {
     route: "PUT /admin/update_organization",
@@ -615,6 +623,10 @@ const secondaryPaths = [
   secondary("POST /admin/create_simulation_group", "default prompt and organization with access disabled", 200, {
     body: { ...groupFields, group_student_access: false },
     sql: [[{ ...groupFields, simulation_group_id, organization_id: null, group_student_access: false }]],
+    intentionalChange: {
+      sql: [[{ ...groupFields, simulation_group_id, organization_id: null, group_student_access: false }]],
+      rewriteSql: insertNullColumns("simulation_groups", groupColumns),
+    },
   }),
   noRows("GET /admin/groupInstructors", "group has no instructors"),
   secondary("GET /admin/instructorPreviewChats", "preview chat query fails", 500, {

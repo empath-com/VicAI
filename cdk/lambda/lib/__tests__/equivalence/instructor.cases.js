@@ -1,5 +1,7 @@
 "use strict";
 
+const { insertNullColumns, addViewColumns, personaColumns, groupColumns } = require("./modelRewrites");
+
 const groupId = "10000000-0000-4000-8000-000000000001";
 const personaId = "10000000-0000-4000-8000-000000000002";
 const instructorId = "10000000-0000-4000-8000-000000000003";
@@ -190,6 +192,11 @@ const happyPaths = [
     },
     sql: [[], [{ ...patient, ...groupQuery, persona_number: 1 }], [], [{ enrollment_id: enrollmentId }], []],
     status: 201,
+    // New personas store NULL model and voice selections unless the request supplies them.
+    intentionalChange: {
+      sql: [[], [{ ...patient, ...groupQuery, persona_number: 1 }], [], [{ enrollment_id: enrollmentId }], []],
+      rewriteSql: insertNullColumns("personas", personaColumns),
+    },
   },
   {
     route: "PUT /instructor/reorder_patient",
@@ -248,6 +255,11 @@ const happyPaths = [
     route: "GET /instructor/view_patients",
     query: groupQuery,
     sql: [[{ ...patient, has_dtps: true, has_recommendations: true, has_questions: true }]],
+    // Instructors read each persona's model and voice selection.
+    intentionalChange: {
+      sql: [[{ ...patient, has_dtps: true, has_recommendations: true, has_questions: true }]],
+      rewriteSql: addViewColumns,
+    },
   },
   {
     route: "DELETE /instructor/delete_patient",
@@ -367,6 +379,8 @@ const happyPaths = [
     body: groupBody,
     sql: [instructorLookup, [group], []],
     status: 201,
+    // New groups store NULL model selections unless the request supplies them.
+    intentionalChange: { sql: [instructorLookup, [group], []], rewriteSql: insertNullColumns("simulation_groups", groupColumns) },
   },
   {
     route: "GET /instructor/question_bank",
@@ -747,7 +761,7 @@ const secondaryPaths = [
     query: { ...groupQuery, user_email: student.user_email }, body: undefined,
     sql: [studentLookup, [{ enrollment_id: enrollmentId, user_id: studentId, ...groupQuery, enrollment_type: "student" }], []],
   }],
-  ["GET view_patients", "no patients in group", 200, { sql: [[]] }],
+  ["GET view_patients", "no patients in group", 200, { sql: [[]], intentionalChange: { sql: [[]], rewriteSql: addViewColumns } }],
   ["DELETE delete_patient", "database admin bypasses ownership check", 200, { roles: ["admin"], sql: [[]] }],
   ["GET get_prompt", "group not found", 404, { sql: [[]] }],
   ["GET get_debrief_prompt", "group not found", 404, { sql: [[]] }],

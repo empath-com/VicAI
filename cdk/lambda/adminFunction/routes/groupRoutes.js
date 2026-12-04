@@ -3,6 +3,7 @@ const { DATA_INGESTION_BUCKET, EMBEDDING_STORAGE_BUCKET } = process.env;
 const s3Client = new S3Client();
 const { DEFAULT_SYSTEM_PROMPT, DEFAULT_DEBRIEF_PROMPT } = require("../../lib/shared/defaultPrompts");
 const { seedPrompt } = require("../../lib/shared/seedPrompt.js");
+const { groupColumns, pickProvided, rejectInvalidSelection, assignments } = require("../../lib/shared/modelFields");
 
 module.exports = {
   async "GET /admin/simulation_groups"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
@@ -151,12 +152,14 @@ module.exports = {
           // admin_voice_enabled,      // uncomment after migration 005 runs
           // instructor_voice_enabled,  // uncomment after migration 005 runs
         } = body;
+        const selection = pickProvided(body, groupColumns);
 
         if (!group_name || !group_description || group_student_access === undefined) {
           response.statusCode = 400;
           response.body = JSON.stringify({ error: "group_name, group_description, and group_student_access are required" });
           return;
         }
+        if (rejectInvalidSelection(response, selection)) return;
 
         logger.info("Simulation group creation start", { group_name, group_description });
 
@@ -178,7 +181,10 @@ module.exports = {
                       group_access_code,
                       group_student_access,
                       system_prompt,
-                      debrief_prompt
+                      debrief_prompt,
+                      empathy_model_key,
+                      empathy_sample_model_key,
+                      debrief_model_key
                   )
                   VALUES (
                       uuid_generate_v4(),
@@ -188,7 +194,10 @@ module.exports = {
                       ${group_access_code},
                       ${typeof group_student_access === "string" ? group_student_access.toLowerCase() === "true" : !!group_student_access},
                       ${seedPrompt(system_prompt, DEFAULT_SYSTEM_PROMPT)},
-                      ${DEFAULT_DEBRIEF_PROMPT}
+                      ${DEFAULT_DEBRIEF_PROMPT},
+                      ${selection.empathy_model_key ?? null},
+                      ${selection.empathy_sample_model_key ?? null},
+                      ${selection.debrief_model_key ?? null}
                   )
                   RETURNING *;
               `;

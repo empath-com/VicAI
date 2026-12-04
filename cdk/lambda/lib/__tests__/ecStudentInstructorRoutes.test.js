@@ -352,6 +352,8 @@ describe("instructor duplicate_patient", () => {
     persona_id: ids.persona, simulation_group_id: ids.group, organization_id: ids.org, persona_name: "Morgan",
     persona_age: 60, persona_gender: "female", persona_prompt: "text", voice_id: "tiffany", voice_enabled: true,
     voice_persona_prompt: "voice", interaction_mode: "text", llm_completion: false,
+    base_model_key: "claude-sonnet-4-6", voice_module_key: "voice_llm", voice_model_key: "nova-2-sonic",
+    voice_settings: { speed: 1 },
   };
   const file = {
     filetype: "pdf", filename: "history.pdf", filepath: `${ids.group}/${ids.persona}/documents/history.pdf`,
@@ -383,6 +385,7 @@ describe("instructor duplicate_patient", () => {
 
     const insert = replay.queries[8];
     expect(insert.params).toEqual(expect.arrayContaining([ids.destination, "Copy 2 of Morgan", 3, "tiffany", "voice"]));
+    expect(insert.params).toEqual(expect.arrayContaining(["claude-sonnet-4-6", "voice_llm", "nova-2-sonic", { __sqlJson: { speed: 1 } }]));
     const dataInsert = replay.queries.find(({ text }) => text.includes('INTO "persona_data"'));
     expect(dataInsert.params).toEqual(expect.arrayContaining([`${destinationPrefix}documents/history.pdf`, "ingestion-bucket"]));
     expect(dataInsert.params).not.toContain("wrong-bucket");

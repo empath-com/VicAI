@@ -1,3 +1,5 @@
+const { organizationColumns, pickProvided, rejectInvalidSelection, assignments } = require("../../lib/shared/modelFields");
+
 module.exports = {
   // ── Organization CRUD ──────────────────────────────────────────────
   async "GET /admin/organizations"({ sqlConnection: sqlConnectionTableCreator, response, logger }) {
@@ -44,14 +46,20 @@ module.exports = {
   async "POST /admin/create_organization"({ event, sqlConnection: sqlConnectionTableCreator, response, logger }) {
     if (event.body) {
       try {
-        const { name, description, type, ai_persona, user_role, icon_color, system_prompt } = JSON.parse(event.body);
+        const body = JSON.parse(event.body);
+        const { name, description, type, ai_persona, user_role, icon_color, system_prompt } = body;
+        const defaults = pickProvided(body, organizationColumns);
         if (!name || !name.trim()) {
           response.statusCode = 400;
           response.body = JSON.stringify({ error: "name is required" });
           return;
         }
+        if (rejectInvalidSelection(response, defaults)) return;
         const newOrg = await sqlConnectionTableCreator`
-              INSERT INTO "organizations" (name, description, type, ai_persona, user_role, icon_color, system_prompt)
+              INSERT INTO "organizations" (
+                name, description, type, ai_persona, user_role, icon_color, system_prompt,
+                default_base_model_key, default_empathy_model_key, default_empathy_sample_model_key, default_debrief_model_key
+              )
               VALUES (
                 ${name},
                 ${description || null},
@@ -59,7 +67,11 @@ module.exports = {
                 ${ai_persona || 'Patient'},
                 ${user_role || 'Student'},
                 ${icon_color || '#03045E'},
-                ${system_prompt || null}
+                ${system_prompt || null},
+                ${defaults.default_base_model_key ?? null},
+                ${defaults.default_empathy_model_key ?? null},
+                ${defaults.default_empathy_sample_model_key ?? null},
+                ${defaults.default_debrief_model_key ?? null}
               )
               RETURNING *;
             `;
@@ -84,7 +96,24 @@ module.exports = {
     ) {
       try {
         const { organization_id } = event.queryStringParameters;
-        const { name, description, type, ai_persona, user_role, icon_color, system_prompt } = JSON.parse(event.body);
+        const body = JSON.parse(event.body);
+        const { name, description, type, ai_persona, user_role, icon_color, system_prompt } = body;
+        // Omitted defaults stay unchanged; an explicit null clears the default.
+        const defaults = pickProvided(body, organizationColumns);
+        if (rejectInvalidSelection(response, defaults)) return;
+        if ("default_empathy_model_key" in defaults || "default_empathy_sample_model_key" in defaults) {
+          const [stored] = await sqlConnectionTableCreator`
+                SELECT default_empathy_model_key, default_empathy_sample_model_key FROM "organizations"
+                WHERE organization_id = ${organization_id};
+              `;
+          if (!stored) {
+            response.statusCode = 404;
+            response.body = JSON.stringify({ error: "Organization not found" });
+            return;
+          }
+          // The judge and sample defaults must differ after merging with the stored values.
+          if (rejectInvalidSelection(response, { ...stored, ...defaults })) return;
+        }
 
         const updated = await sqlConnectionTableCreator`
               UPDATE "organizations"
@@ -95,7 +124,7 @@ module.exports = {
                 ai_persona = COALESCE(${ai_persona || null}, ai_persona),
                 user_role = COALESCE(${user_role || null}, user_role),
                 icon_color = COALESCE(${icon_color || null}, icon_color),
-                system_prompt = COALESCE(${system_prompt || null}, system_prompt)
+                system_prompt = COALESCE(${system_prompt || null}, system_prompt)${assignments(sqlConnectionTableCreator, defaults)}
               WHERE organization_id = ${organization_id}
               RETURNING *;
             `;

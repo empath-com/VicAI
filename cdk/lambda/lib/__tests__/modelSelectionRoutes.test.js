@@ -1,0 +1,234 @@
+jest.mock("postgres", () => jest.fn(), { virtual: true });
+jest.mock("@aws-sdk/client-secrets-manager", () => ({ SecretsManagerClient: jest.fn() }), { virtual: true });
+jest.mock("@aws-sdk/client-cognito-identity-provider", () => ({
+  CognitoIdentityProviderClient: jest.fn(),
+}), { virtual: true });
+jest.mock("@aws-sdk/client-lambda", () => ({ LambdaClient: jest.fn(), InvokeCommand: jest.fn() }), { virtual: true });
+jest.mock("@aws-sdk/client-s3", () => ({ S3Client: jest.fn(), ListObjectsV2Command: jest.fn() }), { virtual: true });
+
+const { createReplay } = require("./equivalence/replay");
+const { createRoleRequestHandler } = require("../shared/requestPipeline");
+const { routeDomains: studentDomains } = require("../student/domains");
+const { routeDomains: instructorDomains } = require("../instructor/domains");
+const organizationRoutes = require("../../adminFunction/routes/organizationRoutes");
+const modelRoutes = require("../../adminFunction/routes/modelRoutes");
+const { listForRole } = require("../shared/modelCatalogue");
+const { withoutModelFields } = require("../shared/modelFields");
+
+const ids = {
+  group: "00000000-0000-4000-8000-000000000001",
+  persona: "00000000-0000-4000-8000-000000000002",
+  org: "00000000-0000-4000-8000-000000000004",
+};
+const one = [{ "?column?": 1 }];
+const sample = "claude-sonnet-4-6";
+const judge = "claude-haiku-5-5";
+
+function setup(role, script) {
+  const replay = createReplay(script, []);
+  const handler = createRoleRequestHandler({
+    role, routeDomains: role === "student" ? studentDomains : instructorDomains,
+    getDbConnection: async () => replay.sql,
+  });
+  return {
+    ...replay,
+    async call(route, { query = null, body = null } = {}) {
+      const [httpMethod, resource] = route.split(" ");
+      const res = await handler({
+        httpMethod, resource, queryStringParameters: query, body: body === null ? null : JSON.stringify(body),
+        headers: { Origin: "https://learner.example.test" },
+        requestContext: { authorizer: { email: "learner@example.test", cognitoGroups: "[]" } },
+      }, {});
+      return { status: res.statusCode, body: JSON.parse(res.body) };
+    },
+  };
+}
+const instructor = (...script) => setup("instructor", [[{ roles: ["instructor"] }], ...script]);
+
+// Admin routes run without the role pipeline, so call them with the context they receive.
+async function callAdmin(routes, route, sql, { query = null, body = null } = {}) {
+  const response = { statusCode: 200, body: "" };
+  await routes[route]({
+    event: { queryStringParameters: query, body: body === null ? null : JSON.stringify(body) },
+    sqlConnection: sql, response, userEmailAttribute: "admin@example.test", userRoles: ["admin"],
+    logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  });
+  return { status: response.statusCode, body: JSON.parse(response.body) };
+}
+
+beforeEach(() => {
+  jest.spyOn(console, "log").mockImplementation(() => {});
+  jest.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe("model catalogue routes", () => {
+  test("instructors receive the instructor view and admins the admin view", async () => {
+    const replay = instructor();
+    const result = await replay.call("GET /instructor/model_catalogue");
+    expect(result).toEqual({ status: 200, body: listForRole("instructor") });
+    expect(result.body.defaults).toBeUndefined();
+
+    const admin = await callAdmin(modelRoutes, "GET /admin/model_catalogue", null);
+    expect(admin).toEqual({ status: 200, body: listForRole("admin") });
+    expect(admin.body.defaults).toBeDefined();
+  });
+});
+
+describe("persona model and voice fields", () => {
+  const groupQuery = { simulation_group_id: ids.group, persona_name: "Morgan", persona_number: "1", persona_age: "40", persona_gender: "f" };
+
+  test("create_patient rejects an unknown model before any write", async () => {
+    const replay = instructor();
+    const result = await replay.call("POST /instructor/create_patient", {
+      query: groupQuery, body: { persona_prompt: "p", base_model_key: "no-such-model" },
+    });
+    expect(result.status).toBe(400);
+    expect(result.body.error).toEqual(expect.any(String));
+    expect(replay.queries).toHaveLength(1);
+  });
+
+  test("create_patient rejects non-object voice_settings", async () => {
+    const replay = instructor();
+    const result = await replay.call("POST /instructor/create_patient", {
+      query: groupQuery, body: { persona_prompt: "p", voice_settings: ["x"] },
+    });
+    expect(result).toEqual({ status: 400, body: { error: "voice_settings must be a JSON object or null." } });
+  });
+
+  test("edit_patient validates selections after the ownership check and before the update", async () => {
+    const replay = instructor(one, one);
+    const result = await replay.call("PUT /instructor/edit_patient", {
+      query: { simulation_group_id: ids.group, patient_id: ids.persona },
+      body: {
+        persona_name: "Morgan", persona_age: 40, persona_gender: "f", persona_prompt: "p", voice_model_key: "no-such-model",
+      },
+    });
+    expect(result.status).toBe(400);
+    expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+  });
+});
+
+describe("group model fields", () => {
+  test("create_simulation_group rejects an identical judge and sample", async () => {
+    const replay = instructor([{ user_id: "u" }]);
+    const result = await replay.call("POST /instructor/create_simulation_group", {
+      body: {
+        group_name: "G", group_description: "d", group_student_access: true,
+        empathy_model_key: sample, empathy_sample_model_key: sample,
+      },
+    });
+    expect(result.status).toBe(400);
+    expect(replay.queries.some(({ text }) => text.includes("INSERT"))).toBe(false);
+  });
+
+  describe("group_model_settings routes", () => {
+    const query = { simulation_group_id: ids.group };
+    const updated = [{ simulation_group_id: ids.group, empathy_model_key: judge, empathy_sample_model_key: sample, debrief_model_key: null }];
+
+    test("instructor update merges with stored values, writes only supplied fields and returns the selection", async () => {
+      const replay = instructor(one, [{ empathy_model_key: judge, empathy_sample_model_key: null }], updated);
+      const result = await replay.call("PUT /instructor/group_model_settings", { query, body: { empathy_sample_model_key: sample } });
+      expect(result).toEqual({ status: 200, body: updated[0] });
+      const update = replay.queries.at(-1);
+      expect(update.text).toMatch(/SET simulation_group_id = simulation_group_id, "empathy_sample_model_key" = \$1 WHERE/);
+      expect(update.params).toEqual([sample, ids.group]);
+    });
+
+    test("instructor update rejects a judge equal to the stored sample and writes nothing", async () => {
+      const replay = instructor(one, [{ empathy_model_key: null, empathy_sample_model_key: sample }]);
+      const result = await replay.call("PUT /instructor/group_model_settings", { query, body: { empathy_model_key: sample } });
+      expect(result.status).toBe(400);
+      expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+    });
+
+    test("instructor update answers 400 for an unknown key or empty body, 404 for a missing group, 403 without access", async () => {
+      const unknown = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: "no-such-model" } });
+      expect(unknown.status).toBe(400);
+      const empty = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: {} });
+      expect(empty.status).toBe(400);
+      const missing = await instructor(one, []).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } });
+      expect(missing.status).toBe(404);
+      const denied = instructor([]);
+      expect((await denied.call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } })).status).toBe(403);
+      expect(denied.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+    });
+
+    test("admin update requires a group in the caller's organization", async () => {
+      const replay = createReplay([one, [{ empathy_model_key: null, empathy_sample_model_key: null }], updated], []);
+      const ok = await callAdmin(modelRoutes, "PUT /admin/group_model_settings", replay.sql, {
+        query, body: { empathy_model_key: judge, empathy_sample_model_key: sample },
+      });
+      expect(ok).toEqual({ status: 200, body: updated[0] });
+      expect(replay.queries[0].text).toContain("u.organization_id = sg.organization_id");
+
+      const outside = createReplay([[]], []);
+      const denied = await callAdmin(modelRoutes, "PUT /admin/group_model_settings", outside.sql, { query, body: { debrief_model_key: null } });
+      expect(denied.status).toBe(403);
+      expect(outside.queries).toHaveLength(1);
+    });
+  });
+});
+
+describe("organization defaults", () => {
+  test("update_organization rejects a sample default that is not an empathy sample model", async () => {
+    const replay = createReplay([], []);
+    const result = await callAdmin(organizationRoutes, "PUT /admin/update_organization", replay.sql, {
+      query: { organization_id: ids.org }, body: { default_empathy_sample_model_key: judge },
+    });
+    expect(result.status).toBe(400);
+    expect(replay.queries).toHaveLength(0);
+  });
+
+  test("update_organization leaves omitted defaults alone and clears explicit nulls", async () => {
+    const replay = createReplay([[{ organization_id: ids.org }]], []);
+    await callAdmin(organizationRoutes, "PUT /admin/update_organization", replay.sql, {
+      query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
+    });
+    const { text, params } = replay.queries[0];
+    expect(text).toContain('"default_debrief_model_key" = $8 WHERE');
+    expect(text).not.toContain("default_base_model_key");
+    expect(params[7]).toBeNull();
+  });
+
+  test("create_organization rejects an unknown default", async () => {
+    const replay = createReplay([], []);
+    const result = await callAdmin(organizationRoutes, "POST /admin/create_organization", replay.sql, {
+      body: { name: "Org", default_base_model_key: "no-such-model" },
+    });
+    expect(result.status).toBe(400);
+    expect(replay.queries).toHaveLength(0);
+  });
+});
+
+describe("session pinning and student responses", () => {
+  const student = (...script) => setup("student", script);
+  const query = { patient_id: ids.persona, simulation_group_id: ids.group, session_name: "S" };
+
+  test("create_session pins the resolved selection with the chat insert", async () => {
+    const replay = student([{ user_id: "u" }], [{ student_interaction_id: "si" }], [{}], [], [{
+      chat_id: "c", config_snapshot: { resolved: {} }, catalogue_version: "v",
+    }], [{ enrollment_id: "e" }], []);
+    const result = await replay.call("POST /student/create_session", { query });
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual([{ chat_id: "c" }]);
+    const insert = replay.queries.find(({ text }) => text.startsWith('INSERT INTO "chats"'));
+    expect(insert.text).toContain("jsonb_build_object('resolved', $3)");
+    expect(insert.params[2].__sqlJson.models).toEqual(expect.objectContaining({ base: expect.any(String) }));
+    expect(insert.params[3]).toBe(insert.params[2].__sqlJson.catalogue_version);
+  });
+
+  test("create_session answers 409 and writes nothing when the stored selection is unusable", async () => {
+    const replay = student([{ user_id: "u" }], [{ student_interaction_id: "si" }], [{ base_model_key: "retired-model" }]);
+    const result = await replay.call("POST /student/create_session", { query });
+    expect(result.status).toBe(409);
+    expect(replay.queries.some(({ text }) => /^(UPDATE|INSERT)/.test(text))).toBe(false);
+  });
+
+  test("model keys never reach students", () => {
+    expect(withoutModelFields([{
+      chat_id: "c", base_model_key: "x", voice_settings: {}, empathy_model_key: "y", default_debrief_model_key: "z",
+      config_snapshot: {}, catalogue_version: "v", group_name: "G",
+    }])).toEqual([{ chat_id: "c", group_name: "G" }]);
+  });
+});

@@ -227,11 +227,13 @@ describe.each(roles)("$role equivalence", ({ role, file, count }) => {
     if (!intentionalChange) {
       expect(actual).toStrictEqual(expected);
     } else {
-      const { body = expected.body, statusCode = expected.statusCode, queries, appendedQueries = [], appendedCalls = [] } = intentionalChange;
+      const { body = expected.body, statusCode = expected.statusCode, queries, rewriteSql, appendedQueries = [], appendedCalls = [] } = intentionalChange;
       const trace = (entries) => entries.map(([text, params]) => structuredClone({ text, params, helpers: [] }));
+      // rewriteSql edits the legacy trace for changes that only add columns, values or one lookup.
+      const expectedSql = rewriteSql ? rewriteSql(structuredClone(expected.sql)).map((query) => structuredClone(query)) : expected.sql;
       expect(actual).toStrictEqual({
         ...expected, body, statusCode,
-        sql: [...(queries ? [...expected.sql.slice(0, 1), ...trace(queries)] : expected.sql), ...trace(appendedQueries)],
+        sql: [...(queries ? [...expectedSql.slice(0, 1), ...trace(queries)] : expectedSql), ...trace(appendedQueries)],
         sdk: [...expected.sdk, ...appendedCalls.map((call) => ({ ...call, input: structuredClone(call.input) }))],
       });
     }

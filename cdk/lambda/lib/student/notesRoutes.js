@@ -1,3 +1,4 @@
+const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
   "GET /student/get_notes": async ({ event, sqlConnection, response, userEmailAttribute, logger, isAdmin, verifySessionOwnership }) => {
     if (
@@ -76,7 +77,7 @@ const routes = {
           response.statusCode = 200;
           response.body = JSON.stringify({
             message: "Notes updated successfully.",
-            session: updateResult[0],
+            session: withoutModelFields(updateResult[0]),
           });
         } else {
           response.statusCode = 404;

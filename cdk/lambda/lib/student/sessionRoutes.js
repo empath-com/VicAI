@@ -1,3 +1,6 @@
+const { ModelSelectionError, resolveSelectionSql, pinSnapshot } = require("../shared/modelCatalogue");
+const { withoutModelFields } = require("../shared/modelFields");
+
 const routes = {
   "POST /student/create_session": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
     if (
@@ -58,6 +61,20 @@ const routes = {
           return;
         }
 
+        // Resolve the persona -> group -> organization -> catalogue selection before any write,
+        // so a stored key that is no longer usable never produces an unpinnable chat.
+        let snapshot;
+        try {
+          snapshot = pinSnapshot(await resolveSelectionSql(sqlConnection, {
+            persona_id: patientId, group_id: simulationGroupId,
+          }));
+        } catch (error) {
+          if (!(error instanceof ModelSelectionError)) throw error;
+          response.statusCode = 409;
+          response.body = JSON.stringify({ error: `Cannot start this session: ${error.message}` });
+          return;
+        }
+
         // Step 3: Update the last_accessed timestamp for the student_interaction entry
         await sqlConnection`
                 UPDATE "student_interactions"
@@ -65,9 +82,12 @@ const routes = {
                 WHERE student_interaction_id = ${studentPatientId};
             `;
 
-        // Step 4: Insert a new session with the session_name
+        // Step 4: Insert a new session with the session_name, pinned to the resolved configuration
         const sessionData = await sqlConnection`
-                INSERT INTO "chats" (chat_id, student_interaction_id, chat_name, chat_context_embeddings, started_at, last_accessed, status, notes)
+                INSERT INTO "chats" (
+                    chat_id, student_interaction_id, chat_name, chat_context_embeddings, started_at, last_accessed, status, notes,
+                    config_snapshot, catalogue_version
+                )
                 VALUES (
                     uuid_generate_v4(),
                     ${studentPatientId},
@@ -76,7 +96,9 @@ const routes = {
                     CURRENT_TIMESTAMP,
                     CURRENT_TIMESTAMP,
                     'active',
-                    NULL
+                    NULL,
+                    jsonb_build_object('resolved', ${sqlConnection.json(snapshot)}),
+                    ${snapshot.catalogue_version}
                 )
                 RETURNING *;
             `;
@@ -106,7 +128,7 @@ const routes = {
                 `;
         }
 
-        response.body = JSON.stringify(sessionData);
+        response.body = JSON.stringify(withoutModelFields(sessionData));
       } catch (err) {
         response.statusCode = 500;
         logger.error("Operation failed", { error: err.message, stack: err.stack });

@@ -10,6 +10,7 @@ const domains = {
   bank: require("./bankRoutes"),
   threshold: require("./thresholdRoutes"),
   issue: require("./issueRoutes"),
+  model: require("./modelRoutes"),
 };
 
 const routeDomains = Object.entries(domains).map(([domain, handlers]) => ({

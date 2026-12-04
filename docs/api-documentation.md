@@ -1528,7 +1528,11 @@ Create a new simulation group.
 - `group_description` (string, optional): Description of the group
 - `group_student_access` (boolean, optional): Whether students can access the group (default: true)
 - `instructor_voice_enabled` (boolean, optional): Whether voice is enabled (default: true)
+- `empathy_model_key` (string or null, optional): Empathy judge model key from the model catalogue. `null` or omitted inherits the organization default
+- `empathy_sample_model_key` (string or null, optional): Empathy sampling model key; must differ from the judge
+- `debrief_model_key` (string or null, optional): Debrief model key
 
+An unknown, disabled or wrong-purpose key returns `400` with the reason before anything is written. Read the allowed keys from `GET /instructor/model_catalogue`. Group reads return these fields.
 **Response:**
 
 ```json
@@ -1630,6 +1634,10 @@ Get all patients in a given simulation group.
     "llm_completion": true,
     "has_dtps": true,
     "has_recommendations": true,
+    "base_model_key": null,
+    "voice_module_key": null,
+    "voice_model_key": null,
+    "voice_settings": null,
     "mode": "chat"
   }
 ]
@@ -1673,7 +1681,12 @@ Create a new patient persona within a simulation group.
 
 - `persona_prompt` (string, required): System prompt for the patient persona
 - `voice_persona_prompt` (string, optional): Voice-specific prompt for the persona
+- `base_model_key` (string or null, optional): Text model key from the model catalogue. `null` or omitted inherits the group, organization and catalogue default
+- `voice_module_key` (string or null, optional): Voice module key from the model catalogue
+- `voice_model_key` (string or null, optional): Speech model key when the voice module uses one
+- `voice_settings` (object or null, optional): Voice settings as a JSON object; the content is not validated yet
 
+An invalid key or a `voice_settings` value that is not an object returns `400` before anything is written.
 **Response:**
 
 ```json
@@ -1732,7 +1745,12 @@ Update details of an existing patient.
 - `voice_id` (string, optional): Voice ID for TTS (e.g., tiffany, matthew, amy, olivia, kiara, arjun)
 - `voice_enabled` (boolean, optional): Whether voice mode is enabled
 - `voice_persona_prompt` (string, optional): Voice-specific prompt
+- `base_model_key` (string or null, optional): Text model key from the model catalogue. `null` or omitted inherits the group, organization and catalogue default
+- `voice_module_key` (string or null, optional): Voice module key from the model catalogue
+- `voice_model_key` (string or null, optional): Speech model key when the voice module uses one
+- `voice_settings` (object or null, optional): Voice settings as a JSON object; omit to leave unchanged
 
+An invalid key or a `voice_settings` value that is not an object returns `400` before anything is written.
 **Response:** `200 OK`
 
 **Example (cURL):**
@@ -1934,6 +1952,28 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/
 
 ## Prompt Management
 
+### Get Model Catalogue
+
+List the models an instructor may select. Only enabled models are returned, with public fields only.
+
+**Endpoint:** `GET /instructor/model_catalogue`
+
+**Response:** `200 OK` with `catalogue_version` and the model entries.
+
+---
+
+### Update Group Model Settings
+
+Set a group's empathy judge, empathy sample and debrief models. Instructors need access to the group; admins only within their organization.
+
+**Endpoint:** `PUT /instructor/group_model_settings?simulation_group_id=<id>`
+
+**Request Body:** at least one of `empathy_model_key`, `empathy_sample_model_key`, `debrief_model_key` (string or null). Omitted fields stay unchanged; `null` returns the field to inheritance. The judge and sample must differ after merging with the stored values.
+
+**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body, `403` without access, `404` for an unknown group.
+
+---
+
 ### Get System Prompt
 
 Get the system prompt for a simulation group.
@@ -1983,7 +2023,6 @@ Update the system prompt for a simulation group.
 **Parameters:**
 
 - `prompt` (string, required): New system prompt text
-
 **Response:** `200 OK`
 
 **Example (cURL):**
@@ -3870,7 +3909,7 @@ curl -X GET "https://api-id.execute-api.us-east-1.amazonaws.com/prod/instructor/
 
 ### Duplicate Patient
 
-Copy a patient, including its stored files, into a simulation group.
+Copy a patient, including its stored files and its model and voice selections (`base_model_key`, `voice_module_key`, `voice_model_key`, `voice_settings`), into a simulation group.
 
 **Endpoint:** `POST /instructor/duplicate_patient`
 
@@ -4310,6 +4349,8 @@ Create a new simulation group.
 - `admin_voice_enabled` (boolean, optional): Admin voice toggle (default: true)
 - `instructor_voice_enabled` (boolean, optional): Instructor voice toggle (default: true)
 
+- `empathy_model_key`, `empathy_sample_model_key`, `debrief_model_key` (string or null, optional): Group model selections from the model catalogue (see `GET /admin/model_catalogue`). Invalid keys return `400`; reads return the fields.
+
 **Response:**
 
 ```json
@@ -4614,6 +4655,28 @@ curl -X POST "https://api-id.execute-api.us-east-1.amazonaws.com/prod/admin/rest
 
 ## Organization Management
 
+### Get Model Catalogue
+
+Return the full model catalogue, including disabled entries and the catalogue defaults.
+
+**Endpoint:** `GET /admin/model_catalogue`
+
+**Response:** `200 OK` with `catalogue_version`, `defaults` and every model entry.
+
+---
+
+### Update Group Model Settings
+
+Set a group's empathy judge, empathy sample and debrief models. The group must belong to the caller's organization.
+
+**Endpoint:** `PUT /admin/group_model_settings?simulation_group_id=<id>`
+
+**Request Body:** same as `PUT /instructor/group_model_settings`.
+
+**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body, `403` outside the caller's organization, `404` for an unknown group.
+
+---
+
 ### Get All Organizations
 
 List all organizations.
@@ -4709,6 +4772,8 @@ Create a new organization.
 - `icon_color` (string, optional): Brand color hex (default: "#03045E")
 - `system_prompt` (string, optional): Default system prompt
 
+- `default_base_model_key`, `default_empathy_model_key`, `default_empathy_sample_model_key`, `default_debrief_model_key` (string or null, optional): Organization model defaults from the model catalogue. The empathy judge and sample defaults must differ. An invalid key returns `400` before anything is written.
+
 **Response:** `201 Created`
 
 **Example (cURL):**
@@ -4745,6 +4810,8 @@ Update an existing organization.
   "system_prompt": "Updated prompt..."
 }
 ```
+
+- `default_base_model_key`, `default_empathy_model_key`, `default_empathy_sample_model_key`, `default_debrief_model_key` (string or null, optional): Omit to leave unchanged; `null` clears the default. Organization model defaults from the model catalogue. The empathy judge and sample defaults must differ. An invalid key returns `400` before anything is written.
 
 **Response:** `200 OK`
 

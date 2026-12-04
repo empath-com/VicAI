@@ -22,6 +22,32 @@ const scoreQuery = { ...patientQuery, student_email: email, llm_verdict: "true" 
 const completionQuery = { ...groupQuery, student_email: email };
 const missingEmail = { email: undefined };
 
+const resolveSelectionText = "WITH requested AS (SELECT $1::uuid AS persona_id, $2::uuid AS group_id) SELECT p.base_model_key, o.default_base_model_key, g.debrief_model_key, o.default_debrief_model_key, g.empathy_model_key, o.default_empathy_model_key, g.empathy_sample_model_key, o.default_empathy_sample_model_key, p.voice_module_key, p.voice_model_key FROM requested r LEFT JOIN personas p ON p.persona_id = r.persona_id LEFT JOIN simulation_groups g ON g.simulation_group_id = COALESCE(r.group_id, p.simulation_group_id) LEFT JOIN organizations o ON o.organization_id = g.organization_id WHERE (r.persona_id IS NULL OR p.persona_id IS NOT NULL) AND (r.group_id IS NULL OR g.simulation_group_id IS NOT NULL) AND (p.persona_id IS NULL OR p.simulation_group_id = g.simulation_group_id)";
+
+const pinnedSnapshot = {
+  catalogue_version: "2026-12-03.1",
+  models: { base: "claude-sonnet-4-6", debrief: "claude-sonnet-4-6", empathy_judge: "claude-haiku-5-5", empathy_sample: "claude-sonnet-4-6" },
+  voice: { module: "voice_llm", model: "nova-2-sonic" },
+};
+
+// Inserts the selection lookup before the first write and pins its result on the new chat.
+const pinSession = (queries) => {
+  const touch = queries.findIndex(({ text }) => text.startsWith('UPDATE "student_interactions"'));
+  const lookup = { text: resolveSelectionText, params: [personaId, groupId], helpers: [] };
+  const rewritten = [...queries.slice(0, touch), lookup, ...queries.slice(touch)];
+  return rewritten.map((query) => {
+    if (!query.text.startsWith('INSERT INTO "chats"')) return query;
+    return {
+      ...query,
+      text: query.text
+        .replace('"chats" (chat_id', '"chats" ( chat_id')
+        .replace("status, notes)", "status, notes, config_snapshot, catalogue_version )")
+        .replace("NULL ) RETURNING *;", "NULL, jsonb_build_object('resolved', $3), $4 ) RETURNING *;"),
+      params: [...query.params, { __sqlJson: pinnedSnapshot }, pinnedSnapshot.catalogue_version],
+    };
+  });
+};
+
 const rolesRows = [{ roles: ["student"] }];
 const userIdRows = [{ user_id: userId }];
 const enrollmentRows = [{ enrollment_id: enrollmentId }];
@@ -159,6 +185,19 @@ module.exports = [
       enrollmentRows,
       [], // Log session creation.
     ],
+    // The session pins its resolved model selection; the lookup runs before any write.
+    intentionalChange: {
+      sql: [
+        userIdRows,
+        interactionRows,
+        [{}], // Resolve the selection: all inherited, so the catalogue defaults apply.
+        [], // Touch the student interaction.
+        [chat],
+        enrollmentRows,
+        [], // Log session creation.
+      ],
+      rewriteSql: pinSession,
+    },
   },
   {
     route: "DELETE /student/delete_session",

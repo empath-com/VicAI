@@ -1,6 +1,6 @@
 # Model catalogue
 
-`cdk/shared/models/catalogue.json` defines model keys, supported purposes, capabilities, and defaults. The role Lambda library uses a byte-identical copy at `cdk/lambda/lib/shared/modelCatalogue.json`. Instructors see only enabled models and public selector metadata; admins can also see disabled entries, reasons, defaults, and deployment metadata. Phase 4A step 1 adds these libraries without wiring them into existing callers.
+`cdk/shared/models/catalogue.json` defines model keys, supported purposes, capabilities, and defaults. The role Lambda library uses a byte-identical copy at `cdk/lambda/lib/shared/modelCatalogue.json`. Instructors see only enabled models and public selector metadata; admins can also see disabled entries, reasons, defaults, and deployment metadata. Phase 4A step 3 wires them into the role Lambdas: `GET /instructor/model_catalogue` and `GET /admin/model_catalogue` list entries by role, persona, group and organization routes validate and store selections, `PUT /instructor/group_model_settings` and `PUT /admin/group_model_settings` update a group's empathy and debrief selections, and `POST /student/create_session` pins the resolved selection on the chat (`config_snapshot`, `catalogue_version`). Students never receive model keys or the snapshot. Callers that read the pinned snapshot are not wired yet.
 
 | Purpose | Selection order (NULL inherits) |
 |---|---|

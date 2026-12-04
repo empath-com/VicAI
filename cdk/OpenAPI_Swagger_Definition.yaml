@@ -2144,6 +2144,30 @@ paths:
         passthroughBehavior: "when_no_match"
         httpMethod: "POST"
         type: "aws_proxy"
+  /instructor/model_catalogue:
+    <<: *commonOptions
+    get:
+      tags:
+        - Instructor
+      summary: Get the enabled model catalogue entries an instructor may select
+      operationId: instructor_model_catalogue_GET
+      responses:
+        "200":
+          description: Model catalogue retrieved successfully
+        "401":
+          description: Unauthorized
+        "429":
+          description: Too Many Requests
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
   /instructor/delete_file:
     <<: *commonOptions
     delete:
@@ -2517,6 +2541,18 @@ paths:
                   type: boolean
                   default: true
                   description: Whether voice is enabled for the group
+                empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy judge model key from the model catalogue; null inherits the organization default
+                empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy sampling model key from the model catalogue; must differ from the judge; null inherits
+                debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Debrief model key from the model catalogue; null inherits
       responses:
         "201":
           description: Simulation group created successfully
@@ -2602,6 +2638,22 @@ paths:
                   nullable: true
                   type: string
                   description: Optional voice-specific prompt for the persona
+                base_model_key:
+                  nullable: true
+                  type: string
+                  description: Text model key from the model catalogue; null inherits the group, organization and catalogue default
+                voice_module_key:
+                  nullable: true
+                  type: string
+                  description: Voice module key from the model catalogue; null inherits
+                voice_model_key:
+                  nullable: true
+                  type: string
+                  description: Speech model key when the voice module uses one; null inherits
+                voice_settings:
+                  nullable: true
+                  type: object
+                  description: Voice settings as a JSON object; not validated beyond its type
               required:
                 - persona_prompt
       responses:
@@ -2670,6 +2722,22 @@ paths:
                   nullable: true
                   type: string
                   description: Optional voice-specific prompt for the persona
+                base_model_key:
+                  nullable: true
+                  type: string
+                  description: Text model key from the model catalogue; omit to leave unchanged, null to inherit
+                voice_module_key:
+                  nullable: true
+                  type: string
+                  description: Voice module key from the model catalogue; omit to leave unchanged, null to inherit
+                voice_model_key:
+                  nullable: true
+                  type: string
+                  description: Speech model key; omit to leave unchanged, null to inherit
+                voice_settings:
+                  nullable: true
+                  type: object
+                  description: Voice settings as a JSON object; omit to leave unchanged
               required:
                 - persona_name
                 - persona_age
@@ -3089,6 +3157,63 @@ paths:
           description: Bad Request
         "401":
           description: Unauthorized
+        "429":
+          description: Too Many Requests
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /instructor/group_model_settings:
+    <<: *commonOptions
+    put:
+      tags:
+        - Instructor
+      summary: Update the model selections for a group
+      operationId: instructor_group_model_settings_PUT
+      parameters:
+        - in: query
+          name: simulation_group_id
+          required: true
+          description: ID of the group to update
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Send at least one selection. Omitted fields stay unchanged; null returns a field to inheritance.
+              properties:
+                empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy judge model key from the model catalogue
+                empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy sampling model key; must differ from the judge
+                debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Debrief model key from the model catalogue
+      responses:
+        "200":
+          description: Model selections updated; returns the group's selection
+        "400":
+          description: Bad Request
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+        "404":
+          description: Simulation group not found
         "429":
           description: Too Many Requests
         "500":
@@ -5088,6 +5213,18 @@ paths:
                   type: boolean
                   default: true
                   description: Whether instructor voice is enabled for this simulation group
+                empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy judge model key from the model catalogue; null inherits the organization default
+                empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy sampling model key from the model catalogue; must differ from the judge; null inherits
+                debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Debrief model key from the model catalogue; null inherits
       responses:
         "200":
           description: Simulation group created successfully
@@ -5865,6 +6002,83 @@ paths:
         passthroughBehavior: "when_no_match"
         httpMethod: "POST"
         type: "aws_proxy"
+  /admin/group_model_settings:
+    <<: *commonOptions
+    put:
+      tags:
+        - Admin
+      summary: Update the model selections for a group in the caller's organization
+      operationId: admin_group_model_settings_PUT
+      parameters:
+        - in: query
+          name: simulation_group_id
+          required: true
+          description: ID of the group to update
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Send at least one selection. Omitted fields stay unchanged; null returns a field to inheritance.
+              properties:
+                empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy judge model key from the model catalogue
+                empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Empathy sampling model key; must differ from the judge
+                debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Debrief model key from the model catalogue
+      responses:
+        "200":
+          description: Model selections updated; returns the group's selection
+        "400":
+          description: Bad Request
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+        "404":
+          description: Simulation group not found
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
+  /admin/model_catalogue:
+    <<: *commonOptions
+    get:
+      tags:
+        - Admin
+      summary: Get the full model catalogue with defaults
+      operationId: admin_model_catalogue_GET
+      responses:
+        "200":
+          description: Model catalogue retrieved successfully
+        "401":
+          description: Unauthorized
+        "500":
+          description: Internal Server Error
+      security:
+        - adminAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${adminFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
   /admin/organization:
     <<: *commonOptions
     get:
@@ -5926,6 +6140,22 @@ paths:
                   type: string
                 system_prompt:
                   type: string
+                default_base_model_key:
+                  nullable: true
+                  type: string
+                  description: Default text model key for groups and personas in this organization
+                default_empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Default empathy judge model key
+                default_empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Default empathy sampling model key; must differ from the judge default
+                default_debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Default debrief model key
       responses:
         "201":
           description: Organization created
@@ -5976,6 +6206,22 @@ paths:
                   type: string
                 system_prompt:
                   type: string
+                default_base_model_key:
+                  nullable: true
+                  type: string
+                  description: Default text model key; omit to leave unchanged, null to clear
+                default_empathy_model_key:
+                  nullable: true
+                  type: string
+                  description: Default empathy judge model key
+                default_empathy_sample_model_key:
+                  nullable: true
+                  type: string
+                  description: Default empathy sampling model key; must differ from the judge default
+                default_debrief_model_key:
+                  nullable: true
+                  type: string
+                  description: Default debrief model key
       responses:
         "200":
           description: Organization updated

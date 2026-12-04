@@ -16,6 +16,7 @@ const routesByDomain = {
   personaTools: require("./personaRoutes"),
   empathy: require("./empathyRoutes"),
   conversationAnalytics: require("./conversationAnalyticsRoutes"),
+  model: require("./modelRoutes"),
 };
 
 const routeDomains = Object.entries(routesByDomain).map(([domain, routes]) => ({

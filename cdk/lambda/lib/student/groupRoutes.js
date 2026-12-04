@@ -1,3 +1,4 @@
+const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
   "GET /student/simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
     const user_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.email);
@@ -25,7 +26,7 @@ const routes = {
           AND "simulation_groups".group_student_access = TRUE
           ORDER BY "simulation_groups".group_name, "simulation_groups".simulation_group_id;
         `;
-        response.body = JSON.stringify(data);
+        response.body = JSON.stringify(withoutModelFields(data));
       } catch (err) {
         response.statusCode = 500;
         logger.error("Operation failed", { error: err.message, stack: err.stack });

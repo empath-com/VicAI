@@ -1,5 +1,8 @@
 const { seedPrompt } = require("../shared/seedPrompt");
 const { DEFAULT_PERSONA_PROMPT } = require("./defaultPersonaPrompt");
+const {
+  personaColumns, pickProvided, rejectInvalidSelection, assignments, jsonOrNull,
+} = require("../shared/modelFields");
 
 module.exports = {
   "POST /instructor/create_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
@@ -22,7 +25,11 @@ module.exports = {
       } = event.queryStringParameters;
       const instructor_email = userEmailAttribute || event.queryStringParameters.instructor_email;
 
-      const { persona_prompt, voice_persona_prompt } = JSON.parse(event.body);
+      const body = JSON.parse(event.body);
+      const { persona_prompt, voice_persona_prompt } = body;
+      // Omitted or null keeps the persona inheriting from its group, organization and the catalogue.
+      const selection = pickProvided(body, personaColumns);
+      if (rejectInvalidSelection(response, selection)) return;
 
       try {
         // Check if a patient with the same name already exists in the simulation group
@@ -77,7 +84,11 @@ module.exports = {
                         persona_gender,
                         persona_prompt,
                         voice_id,
-                        voice_persona_prompt
+                        voice_persona_prompt,
+                        base_model_key,
+                        voice_module_key,
+                        voice_model_key,
+                        voice_settings
                     )
                     VALUES (
                         uuid_generate_v4(), 
@@ -88,7 +99,11 @@ module.exports = {
                         ${persona_gender}, 
                         ${seedPrompt(persona_prompt, DEFAULT_PERSONA_PROMPT)},
                         ${voice_id},
-                        ${voice_persona_prompt || null}
+                        ${voice_persona_prompt || null},
+                        ${selection.base_model_key ?? null},
+                        ${selection.voice_module_key ?? null},
+                        ${selection.voice_model_key ?? null},
+                        ${jsonOrNull(sqlConnection, selection.voice_settings)}
                     )
                     RETURNING *;
                 `;
@@ -221,8 +236,10 @@ module.exports = {
       const { persona_id, simulation_group_id } =
         event.queryStringParameters;
       const instructor_email = userEmailAttribute || event.queryStringParameters.instructor_email;
-      const { persona_name, persona_age, persona_gender, persona_prompt, voice_enabled, voice_id, voice_persona_prompt } =
-        JSON.parse(event.body || "{}");
+      const body = JSON.parse(event.body || "{}");
+      const { persona_name, persona_age, persona_gender, persona_prompt, voice_enabled, voice_id, voice_persona_prompt } = body;
+      // Omitted fields stay unchanged; an explicit null returns the persona to inheritance.
+      const selection = pickProvided(body, personaColumns);
 
       if (
         persona_name != null &&
@@ -239,6 +256,7 @@ module.exports = {
           if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
             return deny();
           }
+          if (rejectInvalidSelection(response, selection)) return;
 
           // Verify membership and capture the stored prompts before making changes.
           const [previous] = await sqlConnection`
@@ -274,7 +292,7 @@ module.exports = {
                             persona_prompt = ${persona_prompt},
                             voice_enabled = ${voice_enabled !== undefined ? voice_enabled : true},
                             voice_id = ${voice_id || 'tiffany'},
-                            voice_persona_prompt = ${voice_persona_prompt !== undefined ? voice_persona_prompt : null}
+                            voice_persona_prompt = ${voice_persona_prompt !== undefined ? voice_persona_prompt : null}${assignments(sqlConnection, selection)}
                         WHERE persona_id = ${persona_id}
                         AND simulation_group_id = ${simulation_group_id}
                         RETURNING persona_id;
@@ -357,6 +375,7 @@ module.exports = {
         // Query to get all patients for the given simulation group, including mode info
         const simulationPatients = await sqlConnection`
                     SELECT p.persona_id, p.persona_name, p.persona_age, p.persona_gender, p.persona_prompt, p.voice_persona_prompt, p.llm_completion, p.voice_enabled, p.voice_id,
+                      p.base_model_key, p.voice_module_key, p.voice_model_key, p.voice_settings,
                       (SELECT COUNT(*) > 0 FROM simulation_group_dtps sgd
                         WHERE sgd.simulation_group_id = ${simulation_group_id}
                         AND (sgd.persona_id = p.persona_id OR sgd.persona_id IS NULL)) AS has_dtps,

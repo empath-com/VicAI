@@ -1,5 +1,6 @@
 const { generateAccessCode } = require("../shared/utils");
 const { DEFAULT_DEBRIEF_PROMPT } = require("../shared/defaultPrompts");
+const { groupColumns, pickProvided, rejectInvalidSelection } = require("../shared/modelFields");
 
 module.exports = {
   "GET /instructor/student_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
@@ -173,7 +174,9 @@ module.exports = {
   "POST /instructor/create_simulation_group": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
     if (event.body) {
       const instructor_email = userEmailAttribute || (event.queryStringParameters && event.queryStringParameters.instructor_email);
-      const { group_name, group_description, group_student_access } = JSON.parse(event.body);
+      const body = JSON.parse(event.body);
+      const { group_name, group_description, group_student_access } = body;
+      const selection = pickProvided(body, groupColumns);
 
       if (!instructor_email) {
         response.statusCode = 400;
@@ -186,6 +189,8 @@ module.exports = {
         response.body = JSON.stringify({ error: "group_name is required" });
         return;
       }
+
+      if (rejectInvalidSelection(response, selection)) return;
 
       try {
         // Get the instructor's user_id
@@ -211,7 +216,10 @@ module.exports = {
                 group_access_code,
                 group_student_access,
                 created_by,
-                debrief_prompt
+                debrief_prompt,
+                empathy_model_key,
+                empathy_sample_model_key,
+                debrief_model_key
               )
               VALUES (
                 uuid_generate_v4(),
@@ -220,7 +228,10 @@ module.exports = {
                 ${accessCode},
                 ${group_student_access !== undefined ? group_student_access : true},
                 ${userId},
-                ${DEFAULT_DEBRIEF_PROMPT}
+                ${DEFAULT_DEBRIEF_PROMPT},
+                ${selection.empathy_model_key ?? null},
+                ${selection.empathy_sample_model_key ?? null},
+                ${selection.debrief_model_key ?? null}
               )
               RETURNING *;
             `;

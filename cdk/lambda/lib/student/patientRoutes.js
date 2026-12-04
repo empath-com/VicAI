@@ -1,3 +1,4 @@
+const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
   "GET /student/patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
     if (
@@ -100,7 +101,7 @@ const routes = {
                 );
             `;
 
-        response.body = JSON.stringify(data);
+        response.body = JSON.stringify(withoutModelFields(data));
       } catch (err) {
         logger.error("Operation failed", { error: err.message, stack: err.stack });
         response.statusCode = 500;

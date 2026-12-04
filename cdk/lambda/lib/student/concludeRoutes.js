@@ -1,3 +1,4 @@
+const { withoutModelFields } = require("../shared/modelFields");
 const routes = {
   "POST /student/conclude_interaction": async ({ event, sqlConnection, response, logger, userEmailAttribute }) => {
     if (
@@ -205,7 +206,7 @@ const routes = {
         response.statusCode = 200;
         response.body = JSON.stringify({
           message: "Interaction concluded successfully.",
-          chat: updatedChat[0],
+          chat: withoutModelFields(updatedChat[0]),
           debrief_triggered: !!textGenFunctionName,
           patient_mode: patientMode,
         });

@@ -1,4 +1,5 @@
 const BUCKET_MISSING = "Persona asset bucket is not configured";
+const { jsonOrNull } = require("../shared/modelFields");
 
 function copySource(bucket, key) {
   return `${bucket}/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
@@ -221,11 +222,13 @@ module.exports = {
           INSERT INTO "personas" (
             persona_id, simulation_group_id, persona_name, persona_number, persona_age,
             persona_gender, persona_prompt, voice_id, voice_enabled, voice_persona_prompt,
-            interaction_mode, llm_completion
+            interaction_mode, llm_completion, base_model_key, voice_module_key, voice_model_key, voice_settings
           ) VALUES (
             uuid_generate_v4(), ${destinationGroupId}, ${personaName}, ${personaNumber}, ${source.persona_age},
             ${source.persona_gender}, ${source.persona_prompt}, ${source.voice_id}, ${source.voice_enabled},
-            ${source.voice_persona_prompt}, ${source.interaction_mode}, ${source.llm_completion}
+            ${source.voice_persona_prompt}, ${source.interaction_mode}, ${source.llm_completion},
+            ${source.base_model_key}, ${source.voice_module_key}, ${source.voice_model_key},
+            ${jsonOrNull(sql, source.voice_settings)}
           )
           RETURNING *;
         `;
