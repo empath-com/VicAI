@@ -105,7 +105,8 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - [x] Super admins and organization-scoped admins (`3942cec7`), admin UI gating and Members control (`9f5d947e`), authorization sweep of all 107 instructor and student routes (`38ce3e5f`), standalone file/media/message Lambdas and staff text-generation modes (`972cdb23`). See [ADMIN_ROLES.md](ADMIN_ROLES.md).
 - [x] Reviews: Gemini 4 Carbon (twice) and GPT-6.1 Sol; 31 findings fixed. Pre-existing GENRx2 gaps closed: global admin bypasses on student and instructor routes; instructors could read any group's transcripts by ID; any user could conclude another user's chat; patient media, voice IDs, profile pictures and patient files (including answer keys) were readable without enrollment; admins could delete other organizations' files and messages.
 - Behaviour changes: admins without an organization get 403 on admin routes; organization create/update/delete, global system prompt and all-user token limits are super-admin only; `PUT /admin/user_organization` assigns staff (moves remove the instructor's enrollments in other organizations); demoting a user to student clears their organization; session activity is recorded only by the session owner.
-- [ ] Owner: add super admins to the Cognito `superadmin` group in VicAI staging, then assign existing admins and instructors to organizations.
+- [x] Two super admins added to the Cognito `superadmin` group in VicAI staging (2026-12-04).
+- [ ] Owner: assign existing admins and instructors to organizations.
 
 ## Today: VicAI deployable
 
