@@ -3211,9 +3211,9 @@ paths:
         "401":
           description: Unauthorized
         "403":
-          description: Forbidden
+          description: No access or unknown group; does not disclose whether the group exists
         "404":
-          description: Simulation group not found
+          description: Simulation group disappeared after authorization
         "429":
           description: Too Many Requests
         "500":
@@ -6044,9 +6044,9 @@ paths:
         "401":
           description: Unauthorized
         "403":
-          description: Forbidden
+          description: No access or unknown group; does not disclose whether the group exists
         "404":
-          description: Simulation group not found
+          description: Simulation group disappeared after authorization
         "500":
           description: Internal Server Error
       security:

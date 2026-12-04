@@ -4,8 +4,16 @@ const {
   personaColumns, pickProvided, rejectInvalidSelection, assignments, jsonOrNull,
 } = require("../shared/modelFields");
 
+function forbidden(response) {
+  response.statusCode = 403;
+  response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
+}
+
 module.exports = {
-  "POST /instructor/create_patient": async ({ event, sqlConnection, response, userEmailAttribute, logger }) => {
+  "POST /instructor/create_patient": async ({
+    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
+    verifyGroupOwnership, verifyGroupInCallerOrganization,
+  }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id &&
@@ -29,9 +37,13 @@ module.exports = {
       const { persona_prompt, voice_persona_prompt } = body;
       // Omitted or null keeps the persona inheriting from its group, organization and the catalogue.
       const selection = pickProvided(body, personaColumns);
-      if (rejectInvalidSelection(response, selection)) return;
-
       try {
+        const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
+        if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+          return forbidden(response);
+        }
+        if (rejectInvalidSelection(response, selection)) return;
+
         // Check if a patient with the same name already exists in the simulation group
         const existingPatient = await sqlConnection`
                     SELECT * FROM "personas"
@@ -248,23 +260,23 @@ module.exports = {
         persona_prompt != null
       ) {
         try {
-          const deny = () => {
-            response.statusCode = 403;
-            response.body = JSON.stringify({ error: "Forbidden: you do not own this resource" });
-          };
           const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
           if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
-            return deny();
+            return forbidden(response);
           }
-          if (rejectInvalidSelection(response, selection)) return;
 
-          // Verify membership and capture the stored prompts before making changes.
+          // Verify membership and read the prompts and voice pair before making changes.
           const [previous] = await sqlConnection`
-                        SELECT persona_prompt, voice_persona_prompt FROM "personas"
+                        SELECT persona_prompt, voice_persona_prompt, voice_module_key, voice_model_key FROM "personas"
                         WHERE persona_id = ${persona_id}
                         AND simulation_group_id = ${simulation_group_id};
                     `;
-          if (!previous) return deny();
+          if (!previous) return forbidden(response);
+          if (rejectInvalidSelection(response, {
+            voice_module_key: previous.voice_module_key,
+            voice_model_key: previous.voice_model_key,
+            ...selection,
+          })) return;
 
           // Check if another patient with the same name exists under the same simulation group
           const existingPatient = await sqlConnection`
@@ -297,7 +309,7 @@ module.exports = {
                         AND simulation_group_id = ${simulation_group_id}
                         RETURNING persona_id;
                     `;
-          if (!updated.length) return deny();
+          if (!updated.length) return forbidden(response);
 
           const nextVoicePrompt = voice_persona_prompt !== undefined ? voice_persona_prompt : null;
           const replaced = [
@@ -364,7 +376,10 @@ module.exports = {
     }
   },
 
-  "GET /instructor/view_patients": async ({ event, sqlConnection, response, logger }) => {
+  "GET /instructor/view_patients": async ({
+    event, sqlConnection, response, userEmailAttribute, userRoles, logger,
+    verifyGroupOwnership, verifyGroupInCallerOrganization,
+  }) => {
     if (
       event.queryStringParameters != null &&
       event.queryStringParameters.simulation_group_id
@@ -372,6 +387,11 @@ module.exports = {
       const { simulation_group_id } = event.queryStringParameters;
 
       try {
+        const verifyAccess = userRoles.includes("admin") ? verifyGroupInCallerOrganization : verifyGroupOwnership;
+        if (!(await verifyAccess(sqlConnection, simulation_group_id, userEmailAttribute)).authorized) {
+          return forbidden(response);
+        }
+
         // Query to get all patients for the given simulation group, including mode info
         const simulationPatients = await sqlConnection`
                     SELECT p.persona_id, p.persona_name, p.persona_age, p.persona_gender, p.persona_prompt, p.voice_persona_prompt, p.llm_completion, p.voice_enabled, p.voice_id,

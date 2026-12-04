@@ -1,5 +1,6 @@
 const BUCKET_MISSING = "Persona asset bucket is not configured";
 const { jsonOrNull } = require("../shared/modelFields");
+const { validateSelection } = require("../shared/modelCatalogue");
 
 function copySource(bucket, key) {
   return `${bucket}/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
@@ -185,6 +186,19 @@ module.exports = {
       // Question, DTP and recommendation assignments reference organization banks.
       if (destinations[0].organization_id !== source.organization_id) {
         forbidden(response);
+        return;
+      }
+
+      const selection = validateSelection({
+        base_model_key: source.base_model_key,
+        voice_module_key: source.voice_module_key,
+        voice_model_key: source.voice_model_key,
+      });
+      if (!selection.ok) {
+        response.statusCode = 409;
+        response.body = JSON.stringify({
+          error: `Cannot duplicate this persona. Update the source persona's model and voice selections before retrying. ${selection.error}`,
+        });
         return;
       }
 

@@ -63,7 +63,12 @@ function validateSelection(fields) {
       }
     }
     if (fields.voice_module_key != null) requireVoiceModule(fields.voice_module_key);
-    if (fields.voice_model_key != null) requireModel(fields.voice_model_key, 'voice_llm');
+    if (fields.voice_model_key != null) {
+      if (fields.voice_module_key === 'voice_tts') {
+        throw new ModelSelectionError('voice_tts does not use a speech model; send voice_model_key: null.');
+      }
+      requireModel(fields.voice_model_key, 'voice_llm');
+    }
     return {ok: true};
   } catch (error) {
     if (!(error instanceof ModelSelectionError)) throw error;

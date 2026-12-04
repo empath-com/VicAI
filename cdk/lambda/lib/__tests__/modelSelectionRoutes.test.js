@@ -77,35 +77,72 @@ describe("model catalogue routes", () => {
 
 describe("persona model and voice fields", () => {
   const groupQuery = { simulation_group_id: ids.group, persona_name: "Morgan", persona_number: "1", persona_age: "40", persona_gender: "f" };
+  const editQuery = { simulation_group_id: ids.group, persona_id: ids.persona };
+  const editBody = { persona_name: "Morgan", persona_age: 40, persona_gender: "f", persona_prompt: "p" };
+  const sonicPair = { voice_module_key: "voice_llm", voice_model_key: "nova-2-sonic" };
+  const ttsError = { status: 400, body: { error: "voice_tts does not use a speech model; send voice_model_key: null." } };
+
+  test.each([
+    ["instructor", "FROM group_instructors"],
+    ["admin", "JOIN users u ON u.organization_id = sg.organization_id"],
+  ])("create_patient and view_patients deny an unrelated group for an %s", async (role, authSql) => {
+    for (const route of ["POST /instructor/create_patient", "GET /instructor/view_patients"]) {
+      const replay = setup("instructor", [[{ roles: [role] }], []]);
+      const result = await replay.call(route, { query: groupQuery, body: { persona_prompt: "p" } });
+      expect(result).toEqual({ status: 403, body: { error: "Forbidden: you do not own this resource" } });
+      expect(replay.queries).toHaveLength(2);
+      expect(replay.queries[1].text).toContain(authSql);
+      expect(replay.queries[1].params).toContain(ids.group);
+    }
+  });
 
   test("create_patient rejects an unknown model before any write", async () => {
-    const replay = instructor();
+    const replay = instructor(one);
     const result = await replay.call("POST /instructor/create_patient", {
       query: groupQuery, body: { persona_prompt: "p", base_model_key: "no-such-model" },
     });
     expect(result.status).toBe(400);
     expect(result.body.error).toEqual(expect.any(String));
-    expect(replay.queries).toHaveLength(1);
+    expect(replay.queries).toHaveLength(2);
   });
 
   test("create_patient rejects non-object voice_settings", async () => {
-    const replay = instructor();
+    const replay = instructor(one);
     const result = await replay.call("POST /instructor/create_patient", {
       query: groupQuery, body: { persona_prompt: "p", voice_settings: ["x"] },
     });
     expect(result).toEqual({ status: 400, body: { error: "voice_settings must be a JSON object or null." } });
   });
 
+  test("create_patient rejects TTS with a speech model before writing", async () => {
+    const replay = instructor(one);
+    expect(await replay.call("POST /instructor/create_patient", {
+      query: groupQuery, body: { persona_prompt: "p", ...sonicPair, voice_module_key: "voice_tts" },
+    })).toEqual(ttsError);
+    expect(replay.queries).toHaveLength(2);
+  });
+
   test("edit_patient validates selections after the ownership check and before the update", async () => {
-    const replay = instructor(one, one);
+    const replay = instructor(one, [sonicPair]);
     const result = await replay.call("PUT /instructor/edit_patient", {
-      query: { simulation_group_id: ids.group, patient_id: ids.persona },
-      body: {
-        persona_name: "Morgan", persona_age: 40, persona_gender: "f", persona_prompt: "p", voice_model_key: "no-such-model",
-      },
+      query: editQuery, body: { ...editBody, voice_model_key: "no-such-model" },
     });
-    expect(result.status).toBe(400);
-    expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+    expect(result).toEqual({ status: 400, body: { error: "Selected model is not recognized." } });
+    expect(replay.queries.map(({ text }) => text.split(" ")[0])).toEqual(["SELECT", "SELECT", "SELECT"]);
+  });
+
+  test("edit_patient requires clearing the stored speech model when switching to TTS", async () => {
+    const replay = instructor(one, [sonicPair]);
+    const body = { ...editBody, voice_module_key: "voice_tts" };
+    expect(await replay.call("PUT /instructor/edit_patient", { query: editQuery, body })).toEqual(ttsError);
+    expect(replay.queries.map(({ text }) => text.split(" ")[0])).toEqual(["SELECT", "SELECT", "SELECT"]);
+
+    const cleared = instructor(one, [sonicPair], [], [{ persona_id: ids.persona }], []);
+    expect((await cleared.call("PUT /instructor/edit_patient", {
+      query: editQuery, body: { ...body, voice_model_key: null },
+    })).status).toBe(200);
+    expect(cleared.queries[4].text).toContain('"voice_module_key" = $8, "voice_model_key" = $9');
+    expect(cleared.queries[4].params.slice(7, 9)).toEqual(["voice_tts", null]);
   });
 });
 
@@ -142,16 +179,27 @@ describe("group model fields", () => {
       expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
     });
 
-    test("instructor update answers 400 for an unknown key or empty body, 404 for a missing group, 403 without access", async () => {
+    test("instructor update answers 400 for an unknown key or empty body", async () => {
       const unknown = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: "no-such-model" } });
       expect(unknown.status).toBe(400);
       const empty = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: {} });
       expect(empty.status).toBe(400);
-      const missing = await instructor(one, []).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } });
-      expect(missing.status).toBe(404);
+    });
+
+    test.each(["unknown", "inaccessible"])("instructor update conceals an %s group with 403", async () => {
       const denied = instructor([]);
       expect((await denied.call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } })).status).toBe(403);
-      expect(denied.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+      expect(denied.queries).toHaveLength(2);
+    });
+
+    test.each([
+      ["before the selection read", [[]], false],
+      ["between the selection read and the update", [[{ empathy_model_key: null, empathy_sample_model_key: null }], []], true],
+    ])("instructor update answers 404 if an authorized group disappears %s", async (_when, script, writes) => {
+      const replay = instructor(one, ...script);
+      expect(await replay.call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } }))
+        .toEqual({ status: 404, body: { error: "Simulation group not found" } });
+      expect(replay.queries.some(({ text }) => text.startsWith("UPDATE"))).toBe(writes);
     });
 
     test("admin update requires a group in the caller's organization", async () => {
@@ -161,7 +209,9 @@ describe("group model fields", () => {
       });
       expect(ok).toEqual({ status: 200, body: updated[0] });
       expect(replay.queries[0].text).toContain("u.organization_id = sg.organization_id");
+    });
 
+    test.each(["unknown", "out-of-organization"])("admin update conceals an %s group with 403", async () => {
       const outside = createReplay([[]], []);
       const denied = await callAdmin(modelRoutes, "PUT /admin/group_model_settings", outside.sql, { query, body: { debrief_model_key: null } });
       expect(denied.status).toBe(403);

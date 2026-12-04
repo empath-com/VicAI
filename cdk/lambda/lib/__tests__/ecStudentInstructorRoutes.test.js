@@ -365,8 +365,9 @@ describe("instructor duplicate_patient", () => {
   const created = { ...source, persona_id: ids.newPersona, simulation_group_id: ids.destination, persona_name: "Copy 2 of Morgan" };
 
   // Lookups, then the transaction: persona, one row per file, media, 3 assignments, interactions, log.
-  const script = (files, names = [{ persona_name: "Copy of Morgan" }]) => [
-    one, one, [source], [{ simulation_group_id: ids.destination, organization_id: ids.org }], names, files,
+  const destination = [{ simulation_group_id: ids.destination, organization_id: ids.org }];
+  const script = (files, names = [{ persona_name: "Copy of Morgan" }], original = source) => [
+    one, one, [original], destination, names, files,
     [{ next_persona_number: 3 }],
     [created], ...files.map(() => []), [], [], [], [], [], [],
   ];
@@ -410,6 +411,30 @@ describe("instructor duplicate_patient", () => {
     expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(403);
     expect(replay.sql.begin).not.toHaveBeenCalled();
     expect(mockS3).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ base_model_key: "nova-2-lite" }, "Selected model is disabled."],
+    [{ voice_module_key: "voice_tts" }, "send voice_model_key: null."],
+  ])("rejects an invalid source selection (%j) without writes or S3 calls", async (selection, message) => {
+    const replay = instructor(one, one, [{ ...source, ...selection }], destination);
+    const result = await replay.call("POST /instructor/duplicate_patient", { query });
+    expect(result).toEqual({
+      status: 409,
+      body: { error: expect.stringContaining("Update the source persona's model and voice selections before retrying.") },
+    });
+    expect(result.body.error).toContain(message);
+    expect(replay.queries.every(({ text }) => text.startsWith("SELECT"))).toBe(true);
+    expect(replay.sql.begin).not.toHaveBeenCalled();
+    expect(mockS3).not.toHaveBeenCalled();
+  });
+
+  test("preserves inherited selections as NULL when duplicating", async () => {
+    mockS3.mockResolvedValue({});
+    const inherited = { base_model_key: null, voice_module_key: null, voice_model_key: null, voice_settings: null };
+    const replay = instructor(...script([], [], { ...source, ...inherited }));
+    expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(201);
+    expect(replay.queries[8].params.slice(-4)).toEqual([null, null, null, null]);
   });
 
   test("denies a destination in another organization", async () => {

@@ -45,7 +45,7 @@ const ACCESS_CODE_UPDATE = [
   ["SSSS-SSSS-SSSS-SSSS", groupId],
 ];
 const editPersonaMembershipQuery = [
-  'SELECT persona_prompt, voice_persona_prompt FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
+  'SELECT persona_prompt, voice_persona_prompt, voice_module_key, voice_model_key FROM "personas" WHERE persona_id = $1 AND simulation_group_id = $2;',
   [personaId, groupId],
 ];
 
@@ -192,9 +192,10 @@ const happyPaths = [
     },
     sql: [[], [{ ...patient, ...groupQuery, persona_number: 1 }], [], [{ enrollment_id: enrollmentId }], []],
     status: 201,
-    // New personas store NULL model and voice selections unless the request supplies them.
+    // Authorize the group first; omitted model and voice selections are stored as NULL.
     intentionalChange: {
-      sql: [[], [{ ...patient, ...groupQuery, persona_number: 1 }], [], [{ enrollment_id: enrollmentId }], []],
+      sql: [authorized, [], [{ ...patient, ...groupQuery, persona_number: 1 }], [], [{ enrollment_id: enrollmentId }], []],
+      prependedQueries: [editGroupOwnershipQuery],
       rewriteSql: insertNullColumns("personas", personaColumns),
     },
   },
@@ -255,9 +256,10 @@ const happyPaths = [
     route: "GET /instructor/view_patients",
     query: groupQuery,
     sql: [[{ ...patient, has_dtps: true, has_recommendations: true, has_questions: true }]],
-    // Instructors read each persona's model and voice selection.
+    // Instructors read each persona's model and voice selection only after group authorization.
     intentionalChange: {
-      sql: [[{ ...patient, has_dtps: true, has_recommendations: true, has_questions: true }]],
+      sql: [authorized, [{ ...patient, has_dtps: true, has_recommendations: true, has_questions: true }]],
+      prependedQueries: [editGroupOwnershipQuery],
       rewriteSql: addViewColumns,
     },
   },
@@ -743,7 +745,9 @@ const secondaryPaths = [
   ["GET groups", "instructor not found", 404, { sql: [[]] }],
   ["GET analytics", "only start date supplied", 200, { query: { ...groupQuery, ...dateStart }, sql: [[], [], [], []] }],
   ["PUT update_metadata", "inserts metadata when no record exists", 200, { sql: [[], [], [file]] }],
-  ["POST create_patient", "duplicate patient name", 400, { sql: [[patient]] }],
+  ["POST create_patient", "duplicate patient name", 400, {
+    sql: [[patient]], intentionalChange: { sql: [authorized, [patient]], prependedQueries: [editGroupOwnershipQuery] },
+  }],
   ["PUT reorder_patient", "empty persona name", 400, { body: { persona_name: "" } }],
   ["PUT edit_patient", "duplicate patient name", 400, {
     sql: [[patient]],
@@ -761,7 +765,9 @@ const secondaryPaths = [
     query: { ...groupQuery, user_email: student.user_email }, body: undefined,
     sql: [studentLookup, [{ enrollment_id: enrollmentId, user_id: studentId, ...groupQuery, enrollment_type: "student" }], []],
   }],
-  ["GET view_patients", "no patients in group", 200, { sql: [[]], intentionalChange: { sql: [[]], rewriteSql: addViewColumns } }],
+  ["GET view_patients", "no patients in group", 200, {
+    sql: [[]], intentionalChange: { sql: [authorized, []], prependedQueries: [editGroupOwnershipQuery], rewriteSql: addViewColumns },
+  }],
   ["DELETE delete_patient", "database admin bypasses ownership check", 200, { roles: ["admin"], sql: [[]] }],
   ["GET get_prompt", "group not found", 404, { sql: [[]] }],
   ["GET get_debrief_prompt", "group not found", 404, { sql: [[]] }],

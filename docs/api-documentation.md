@@ -1970,7 +1970,7 @@ Set a group's empathy judge, empathy sample and debrief models. Instructors need
 
 **Request Body:** at least one of `empathy_model_key`, `empathy_sample_model_key`, `debrief_model_key` (string or null). Omitted fields stay unchanged; `null` returns the field to inheritance. The judge and sample must differ after merging with the stored values.
 
-**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body, `403` without access, `404` for an unknown group.
+**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body. Both inaccessible and unknown groups return `403` to avoid disclosing whether a group exists. `404` means the group disappeared after authorization.
 
 ---
 
@@ -4673,7 +4673,7 @@ Set a group's empathy judge, empathy sample and debrief models. The group must b
 
 **Request Body:** same as `PUT /instructor/group_model_settings`.
 
-**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body, `403` outside the caller's organization, `404` for an unknown group.
+**Response:** `200 OK` with `simulation_group_id` and the three selections. `400` for an invalid selection or empty body. Both groups outside the caller's organization and unknown groups return `403` to avoid disclosing whether a group exists. `404` means the group disappeared after authorization.
 
 ---
 

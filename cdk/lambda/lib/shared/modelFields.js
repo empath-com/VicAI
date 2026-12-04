@@ -77,6 +77,7 @@ async function updateGroupSelection(sql, response, groupId, rawBody) {
     WHERE simulation_group_id = ${groupId}
     RETURNING simulation_group_id, empathy_model_key, empathy_sample_model_key, debrief_model_key;
   `;
+  if (!updated) return fail(response, 404, "Simulation group not found");
   response.statusCode = 200;
   response.body = JSON.stringify(updated);
 }
