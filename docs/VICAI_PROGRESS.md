@@ -67,7 +67,7 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - Intentional behaviour change: `PUT /instructor/edit_patient` now requires group ownership (admins: same organization) and that the persona belongs to the group. Before, any instructor could edit any persona by ID. It also records prompt history.
 - Not exposed, deliberately (listed in the parity test): router routes that GENRx2 never put in OpenAPI (`/student/patient_context`, `/session/messages`, `/instructor/update_voice_settings`, `/admin/update_user_token_limit`, `/admin/update_all_token_limits`). The socket server calls `/student/patient_context` through the text-generation endpoint; check that path in Phase 5.
 - OpenAPI drift fixed (`9f181331`): `/instructor/generate_access_code` and `get_access_code` were routed to the admin Lambda and always failed; they now reach the instructor Lambda, and `generate_access_code` gained a group ownership check (admins: same organization). Removed the four `/admin/*coverage*`/`*analytics` paths and `/student/update_session_name`, which had no handler. The parity test has no remaining drift exceptions.
-- Existing GENRx2 routes keep their global admin bypass (no organization check); the new EC routes do not. Decide whether to scope the old routes too.
+- Superseded 2026-12-03: all admin routes are now organization-scoped (see [Organization scoping](#organization-scoping-and-super-admins)).
 - Deferred: conversation-analytics backfill routes and the conclude-time analytics fold-in (Phase 4, needs the generator); model-selection fields (Phase 4A); EC log metric filters, alarms and dashboard (follow the pipeline's log events once deployed).
 - [x] Deployed to VicAI staging with Phases 4 and 4A (2026-12-03, `be3dcd7a`, `--no-frontend`): all stacks `UPDATE_COMPLETE`.
 - [ ] Smoke-test each role on staging.
@@ -100,6 +100,13 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 - Disabled-model IDs against Bedrock: `meta.llama3-70b-instruct-v1:0` is listed in both regions; `us.amazon.nova-2-lite-v1:0` is a us-east-1 inference profile; Bedrock lists Nova 2.5 Sonic as `amazon.nova-2-5-sonic` (us-east-1 only), not the catalogue's `amazon.nova-2-5-sonic-v1:0`. Correct that ID before qualifying it.
 - [ ] Qualify (baseline CARE/PRISM/NURSE scoring and debriefs) before enabling any disabled model. Llama also needs its prompt framing wired into generation first.
 
+## Organization scoping and super admins
+
+- [x] Super admins and organization-scoped admins (`3942cec7`), admin UI gating and Members control (`9f5d947e`), authorization sweep of all 107 instructor and student routes (`38ce3e5f`), standalone file/media/message Lambdas and staff text-generation modes (`972cdb23`). See [ADMIN_ROLES.md](ADMIN_ROLES.md).
+- [x] Reviews: Gemini 4 Carbon (twice) and GPT-6.1 Sol; 31 findings fixed. Pre-existing GENRx2 gaps closed: global admin bypasses on student and instructor routes; instructors could read any group's transcripts by ID; any user could conclude another user's chat; patient media, voice IDs, profile pictures and patient files (including answer keys) were readable without enrollment; admins could delete other organizations' files and messages.
+- Behaviour changes: admins without an organization get 403 on admin routes; organization create/update/delete, global system prompt and all-user token limits are super-admin only; `PUT /admin/user_organization` assigns staff (moves remove the instructor's enrollments in other organizations); demoting a user to student clears their organization; session activity is recorded only by the session owner.
+- [ ] Owner: add super admins to the Cognito `superadmin` group in VicAI staging, then assign existing admins and instructors to organizations.
+
 ## Today: VicAI deployable
 
 - [x] Record scope: ship GENRx2 as it behaves today. No EC feature port, schema migration, model switch or transport cleanup is required to deploy this fork.
@@ -129,6 +136,7 @@ Owner scope, 2026-12-02: set up the user migration scripts but do not migrate an
 | 2026-11-30 | Owner permits agent deploys to VicAI staging "for now", without the frontend. Target repository is `empath-com/VicAI`. | Exception recorded in AGENTS.md; production, Empath and GENRx remain off limits. |
 | 2026-11-30 | Preserve the imported source and working voice configuration. | `legacy/ec/` is reference-only until Phase 8. Removal of TURN/WebRTC needs a Phase 5 decision; removal of AgentCore additionally needs a replacement that passes parity. |
 | 2026-11-30 | Owner approved deleting the one failed VPC stack (protection disabled for it only) and retaining flow logs. | One-time exception; no standing permission to destroy stacks. |
+| 2026-12-03 | Organization model: Cognito `superadmin` group (assigned in the console, several people allowed) manages all organizations; other admins are limited to their own; instructors belong to at most one organization and their groups take it; students need none and may be enrolled across organizations. | See [ADMIN_ROLES.md](ADMIN_ROLES.md). Admins without an organization lose the admin screens until a super admin assigns one. |
 | 2026-11-30 | Prefer opt-in CDK management of the VicAI AgentCore voice runtime; keep the manual fallback. | `ENABLE_VOICE_AGENT=true` uses asset images and Empath backend subnets without an SSM ARN. The Canada Central AZ ID list still needs owner confirmation. |
 
 ## Known issues left in place (no feature changes)
@@ -152,8 +160,7 @@ Supply environment-specific answers privately; record only the decision or a non
 | Is `us-east-1` allowed for WAF? Separately, is it allowed for Bedrock/Sonic processing? | A WAF control-plane requirement is not consent for cross-region model invocation. |
 | GitHub owner/repo for CI/CD and who can authorize the source/hosting integration | Ensure builds use the intended fork and revision. |
 | AgentCore runtime availability, region, deployed voice-agent image, runtime ARN delivery and invoke permissions | CDK and the socket server need a reachable, configured runtime for native speech parity. |
-| Should instructor-created groups belong to the instructor's organization? | GENRx2 stores no `organization_id` for them, so organization model defaults and admin `group_model_settings` do not apply to those groups. Setting it would also make them visible to that organization's admins. |
-| Should GENRx2's existing admin routes (including upstream2's `instructorPreviewChats`) be limited to the admin's organization? | They currently let any admin read any organization's data; the EC routes are organization-scoped. |
+| Backfill organizations for existing groups that have none? | Not done; a super admin can assign groups through the routes, or the owner approves a one-off backfill. |
 
 ## How to update
 
