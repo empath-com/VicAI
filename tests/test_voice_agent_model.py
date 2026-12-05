@@ -37,10 +37,12 @@ ACCEPTED = [
     (None, None, (SONIC_ID, "us-east-1")),
     ("", "", (SONIC_ID, "us-east-1")),
     (SONIC_ID, "eu-north-1", (SONIC_ID, "eu-north-1")),
-    ("us.amazon.nova-2-sonic-v1:0", None, ("us.amazon.nova-2-sonic-v1:0", "us-east-1")),
 ]
-# Only the explicitly enabled Sonic ID is allowed: not the original Sonic, the disabled 2.5 entry, or lookalikes.
+# Only the explicitly enabled Sonic ID is allowed: not the original Sonic, the disabled 2.5 entry, a us. profile
+# (none exists for Sonic), or lookalikes.
 REJECTED = [
+    ("us.amazon.nova-2-sonic-v1:0", None),
+    ("amazon.nova-2-5-sonic", None),
     ("amazon.nova-sonic-v1:0", None),
     ("amazon.nova-2-5-sonic-v1:0", None),
     ("us.amazon.nova-2-5-sonic-v1:0", None),
@@ -69,9 +71,9 @@ def test_select_model_rejects_everything_else(sonic, model_id, region):
 
 
 def test_client_uses_requested_model_and_region_and_accepts_token_refresh(sonic):
-    client = sonic.NovaSonic(websocket=Mock(), model_id="us.amazon.nova-2-sonic-v1:0", model_region="us-east-1",
+    client = sonic.NovaSonic(websocket=Mock(), model_id=SONIC_ID, model_region="us-east-1",
                              cognito_token="old")
-    assert client.model_id == "us.amazon.nova-2-sonic-v1:0"
+    assert client.model_id == SONIC_ID
     assert client.region == "us-east-1"
     assert sonic.NovaSonic(websocket=Mock()).model_id == SONIC_ID
 

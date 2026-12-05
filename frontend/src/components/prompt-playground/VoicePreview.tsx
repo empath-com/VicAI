@@ -60,9 +60,15 @@ interface VoicePreviewProps {
   value?: string;
   /** Called when the user selects a different voice. Receives the voice id (e.g. "tiffany"). */
   onChange?: (voiceId: string) => void;
+  /** When given, only these voice IDs are offered (those the selected voice module and model support). */
+  allowedVoiceIds?: string[];
 }
 
-export default function VoicePreview({ value, onChange }: VoicePreviewProps = {}) {
+export default function VoicePreview({ value, onChange, allowedVoiceIds }: VoicePreviewProps = {}) {
+  const visibleGroups = allowedVoiceIds
+    ? VOICE_GROUPS.map((g) => ({ ...g, voices: g.voices.filter((v) => allowedVoiceIds.includes(v.id)) }))
+        .filter((g) => g.voices.length > 0)
+    : VOICE_GROUPS;
   // Derive initial key from controlled value prop, or fall back to default
   const getKeyFromId = (id: string | undefined) => {
     if (!id) return 'tiffany-en-US';
@@ -392,7 +398,7 @@ export default function VoicePreview({ value, onChange }: VoicePreviewProps = {}
 
       {/* Voice Selection — grouped by accent */}
       <div className="space-y-4">
-        {VOICE_GROUPS.map((group) => (
+        {visibleGroups.map((group) => (
           <div key={group.language}>
             <label className="text-sm font-medium mb-2 block" style={{ color: UI_COLORS.text.heading }}>
               {group.language}

@@ -1,8 +1,8 @@
 {
   "version": "2026-12-03.1",
   "voice_modules": {
-    "voice_llm": {"model_purpose": "voice_llm"},
-    "voice_tts": {"model_purpose": null}
+    "voice_llm": {"label": "Speech-to-speech (Nova Sonic)", "model_purpose": "voice_llm"},
+    "voice_tts": {"label": "Transcribe + text model + Polly", "model_purpose": null}
   },
   "default_voice_module": "voice_llm",
   "purposes": ["base", "debrief", "matching", "empathy_judge", "empathy_sample", "analytics", "voice_llm"],
@@ -81,7 +81,7 @@
       "purposes": ["voice_llm"],
       "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
       "default_model_id": "amazon.nova-2-sonic-v1:0",
-      "allowed_model_ids": ["amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0"],
+      "allowed_model_ids": ["amazon.nova-2-sonic-v1:0"],
       "parameter": "nova-2-sonic",
       "voice_ids": ["tiffany", "matthew", "amy", "olivia", "kiara", "arjun", "lupe", "carlos"],
       "enabled": true
@@ -93,10 +93,12 @@
       "modality": "speech",
       "purposes": ["voice_llm"],
       "capabilities": {"tool_use": true, "streaming": true, "temperature": true, "system_prompt": true},
-      "default_model_id": "amazon.nova-2-5-sonic-v1:0",
+      "default_model_id": "amazon.nova-2-5-sonic",
+      "allowed_model_ids": ["amazon.nova-2-5-sonic"],
       "parameter": "nova-2-5-sonic",
+      "voice_ids": ["tiffany", "matthew", "amy", "olivia", "kiara", "arjun", "lupe", "carlos"],
       "enabled": false,
-      "disabled_reason": "Not yet qualified for VicAI; enable after the Phase 4A baseline/bake-off and deployment access check."
+      "disabled_reason": "Statically compatible (same bidirectional API, events and voices as Nova 2 Sonic); enable after a staging test."
     }
   }
 }

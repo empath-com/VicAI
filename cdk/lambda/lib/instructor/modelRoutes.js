@@ -1,10 +1,15 @@
-const { listForRole } = require("../shared/modelCatalogue");
+const { listForRole, voiceOptions } = require("../shared/modelCatalogue");
 const { updateGroupSelection } = require("../shared/modelFields");
 
 module.exports = {
   "GET /instructor/model_catalogue": async ({ response }) => {
     response.statusCode = 200;
     response.body = JSON.stringify(listForRole("instructor"));
+  },
+
+  "GET /instructor/voice_options": async ({ response }) => {
+    response.statusCode = 200;
+    response.body = JSON.stringify(voiceOptions());
   },
 
   "PUT /instructor/group_model_settings": async ({

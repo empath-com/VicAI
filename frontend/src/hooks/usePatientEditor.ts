@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  getVoiceOptions,
   instructorService,
   type CaseMaterial,
   type GlobalRubricQuestion,
@@ -8,6 +9,7 @@ import {
   type UploadedFileInfo,
 } from '@/services/instructorService';
 import { useNotification } from '@/components/notifications';
+import { INHERIT, selectionPayload, type VoiceOptions } from '@/lib/voice-options';
 
 export interface UsePatientEditorParams {
   groupId: string | undefined;
@@ -28,6 +30,11 @@ export interface UsePatientEditorReturn {
   editPatientGender: string;
   editPatientPrompt: string;
   editPatientVoiceId: string;
+  editVoiceModuleKey: string;
+  editVoiceModelKey: string;
+  /** Null until loaded; voice fields are not written while it is null. */
+  voiceOptions: VoiceOptions | null;
+  voiceOptionsFailed: boolean;
   editVoicePersonaPrompt: string;
   uploadStatus: Record<string, 'idle' | 'uploading' | 'success' | 'error'>;
   filesLoading: boolean;
@@ -47,6 +54,8 @@ export interface UsePatientEditorReturn {
   setEditPatientGender: (gender: string) => void;
   setEditPatientPrompt: (prompt: string) => void;
   setEditPatientVoiceId: (voiceId: string) => void;
+  setEditVoiceModuleKey: (moduleKey: string) => void;
+  setEditVoiceModelKey: (modelKey: string) => void;
   setEditVoicePersonaPrompt: (prompt: string) => void;
   setSelectedMaterialId: (id: string) => void;
   setCaseMaterials: React.Dispatch<React.SetStateAction<CaseMaterial[]>>;
@@ -95,6 +104,10 @@ export function usePatientEditor({
   const [editPatientGender, setEditPatientGender] = useState('');
   const [editPatientPrompt, setEditPatientPrompt] = useState('');
   const [editPatientVoiceId, setEditPatientVoiceId] = useState('');
+  const [editVoiceModuleKey, setEditVoiceModuleKey] = useState(INHERIT);
+  const [editVoiceModelKey, setEditVoiceModelKey] = useState(INHERIT);
+  const [voiceOptions, setVoiceOptions] = useState<VoiceOptions | null>(null);
+  const [voiceOptionsFailed, setVoiceOptionsFailed] = useState(false);
   const [editVoicePersonaPrompt, setEditVoicePersonaPrompt] = useState('');
   const [uploadStatus, setUploadStatus] = useState<Record<string, 'idle' | 'uploading' | 'success' | 'error'>>({});
   const [filesLoading, setFilesLoading] = useState(false);
@@ -115,6 +128,19 @@ export function usePatientEditor({
   // Keep a ref of the latest uploaded files so the poller can mark files that
   // exist in S3 but don't yet have a persona_data row as 'queued'.
   useEffect(() => { uploadedFilesRef.current = uploadedFiles; }, [uploadedFiles]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getVoiceOptions()
+      .then((loaded) => { if (!cancelled) setVoiceOptions(loaded); })
+      .catch(() => { if (!cancelled) setVoiceOptionsFailed(true); });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Without options the voice fields are left out, so a failed load never overwrites a stored choice.
+  const voiceSelection = () => (voiceOptions
+    ? selectionPayload(voiceOptions, editVoiceModuleKey, editVoiceModelKey)
+    : {});
 
   const INGESTION_POLL_INTERVAL_MS = 3000;
   const INGESTION_POLL_MAX_MS = 5 * 60 * 1000;
@@ -299,6 +325,8 @@ export function usePatientEditor({
     setEditPatientGender((patient as any).patient_gender || (patient as any).gender || '');
     setEditPatientPrompt((patient as any).patient_prompt || instructorService.getDefaultPatientPrompt());
     setEditPatientVoiceId((patient as any).voice_id || 'tiffany');
+    setEditVoiceModuleKey(patient.voice_module_key ?? INHERIT);
+    setEditVoiceModelKey(patient.voice_model_key ?? INHERIT);
     setEditVoicePersonaPrompt((patient as any).voice_persona_prompt ?? '');
     setEditPatientTab('info');
 
@@ -358,6 +386,8 @@ export function usePatientEditor({
     setEditPatientGender('');
     setEditPatientPrompt(instructorService.getDefaultPatientPrompt());
     setEditPatientVoiceId('tiffany');
+    setEditVoiceModuleKey(INHERIT);
+    setEditVoiceModelKey(INHERIT);
     setEditVoicePersonaPrompt('');
     setEditPatientTab('info');
     setCaseMaterials([]);
@@ -413,6 +443,7 @@ export function usePatientEditor({
         patient_prompt: editPatientPrompt,
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
+        ...voiceSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
       setManageablePatients(await instructorService.getManageablePatients(groupId));
@@ -470,6 +501,7 @@ export function usePatientEditor({
         patient_prompt: editPatientPrompt,
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
+        ...voiceSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
     } else {
@@ -481,6 +513,7 @@ export function usePatientEditor({
         patient_prompt: editPatientPrompt,
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
+        ...voiceSelection(),
       });
     }
 
@@ -676,6 +709,10 @@ export function usePatientEditor({
     editPatientGender,
     editPatientPrompt,
     editPatientVoiceId,
+    editVoiceModuleKey,
+    editVoiceModelKey,
+    voiceOptions,
+    voiceOptionsFailed,
     editVoicePersonaPrompt,
     uploadStatus,
     filesLoading,
@@ -693,6 +730,8 @@ export function usePatientEditor({
     setEditPatientGender,
     setEditPatientPrompt,
     setEditPatientVoiceId,
+    setEditVoiceModuleKey,
+    setEditVoiceModelKey,
     setEditVoicePersonaPrompt,
     setSelectedMaterialId,
     setCaseMaterials,

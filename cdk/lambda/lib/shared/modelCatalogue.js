@@ -1,5 +1,5 @@
 const catalogue = require('./modelCatalogue.json');
-const {version: CATALOGUE_VERSION, defaults, models} = catalogue;
+const {version: CATALOGUE_VERSION, defaults, models, voice_modules: voiceModules, default_voice_module: defaultVoiceModule} = catalogue;
 
 const pinnedFields = {
   base: 'base_model_key',
@@ -22,10 +22,37 @@ function requireModel(key, purpose) {
   }
 }
 
-function requireVoiceModule(module) {
-  if (module !== 'voice_llm' && module !== 'voice_tts') {
+// The model purpose a module's model is chosen for, or null when the module takes no model.
+function voiceModelPurpose(module) {
+  if (typeof module !== 'string' || !Object.hasOwn(voiceModules, module)) {
     throw new ModelSelectionError('Selected voice module is not recognized.');
   }
+  return voiceModules[module].model_purpose;
+}
+
+function requireVoiceModel(module, key) {
+  const purpose = voiceModelPurpose(module);
+  if (purpose === null) {
+    if (key != null) throw new ModelSelectionError('This voice module does not use a speech model; send voice_model_key: null.');
+    return;
+  }
+  requireModel(key, purpose);
+}
+
+// Voice modules and, per module, the enabled models for its purpose; everything comes from the catalogue.
+function voiceOptions() {
+  return {
+    default_voice_module: defaultVoiceModule,
+    modules: Object.entries(voiceModules).map(([key, {label, model_purpose: purpose}]) => ({
+      key,
+      label,
+      needs_model: purpose !== null,
+      default_model: purpose === null ? null : defaults[purpose],
+      models: purpose === null ? [] : Object.entries(models)
+        .filter(([, entry]) => entry.enabled && entry.purposes.includes(purpose))
+        .map(([modelKey, entry]) => ({key: modelKey, label: entry.label, voice_ids: [...(entry.voice_ids ?? [])]})),
+    })),
+  };
 }
 
 function listForRole(role) {
@@ -62,12 +89,9 @@ function validateSelection(fields) {
         if (key != null) requireModel(key, purpose);
       }
     }
-    if (fields.voice_module_key != null) requireVoiceModule(fields.voice_module_key);
+    if (fields.voice_module_key != null) voiceModelPurpose(fields.voice_module_key);
     if (fields.voice_model_key != null) {
-      if (fields.voice_module_key === 'voice_tts') {
-        throw new ModelSelectionError('voice_tts does not use a speech model; send voice_model_key: null.');
-      }
-      requireModel(fields.voice_model_key, 'voice_llm');
+      requireVoiceModel(fields.voice_module_key ?? defaultVoiceModule, fields.voice_model_key);
     }
     return {ok: true};
   } catch (error) {
@@ -97,8 +121,9 @@ async function resolveSelectionSql(sql, {persona_id = null, group_id = null} = {
   const selected = Object.fromEntries(Object.entries(pinnedFields).map(([purpose, field]) => [
     purpose, fields[field] ?? fields[`default_${field}`] ?? defaults[purpose],
   ]));
-  const module = fields.voice_module_key ?? 'voice_llm';
-  const voice = {module, model: module === 'voice_llm' ? fields.voice_model_key ?? defaults.voice_llm : null};
+  const module = fields.voice_module_key ?? defaultVoiceModule;
+  const purpose = voiceModelPurpose(module);
+  const voice = {module, model: purpose === null ? null : fields.voice_model_key ?? defaults[purpose]};
   pinSnapshot({models: selected, voice});
   return {models: {...selected, matching: defaults.matching, analytics: defaults.analytics}, voice};
 }
@@ -108,12 +133,24 @@ function pinSnapshot(selection) {
   checkDistinctKeys(models.empathy_judge, models.empathy_sample);
   for (const [purpose, key] of Object.entries(models)) requireModel(key, purpose);
   const {module, model} = selection.voice;
-  requireVoiceModule(module);
-  if (module === 'voice_llm') requireModel(model, 'voice_llm');
-  else if (model !== null) throw new ModelSelectionError('Text-to-speech does not use a speech model.');
+  if (voiceModelPurpose(module) === null && model !== null) {
+    throw new ModelSelectionError('This voice module does not use a speech model.');
+  }
+  requireVoiceModel(module, model);
   return {catalogue_version: CATALOGUE_VERSION, models, voice: {module, model}};
 }
 
+/** Voice IDs a persona may use: every voice offered by an enabled speech model, in catalogue order. */
+function personaVoiceIds() {
+  const ids = [];
+  for (const model of Object.values(models)) {
+    if (!model.enabled) continue;
+    for (const id of model.voice_ids || []) if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 module.exports = {
-  CATALOGUE_VERSION, ModelSelectionError, listForRole, validateSelection, resolveSelectionSql, pinSnapshot,
+  CATALOGUE_VERSION, ModelSelectionError, listForRole, voiceOptions, validateSelection, resolveSelectionSql, pinSnapshot,
+  personaVoiceIds,
 };

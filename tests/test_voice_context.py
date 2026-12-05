@@ -161,7 +161,7 @@ def test_null_toggles_mean_allowed(ctx):
     assert build()["voice_id"] == "amy"
 
 
-@pytest.mark.parametrize("deployed", ["amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0"])
+@pytest.mark.parametrize("deployed", ["amazon.nova-2-sonic-v1:0"])
 def test_deployed_id_matching_the_catalogue_is_accepted(ctx, deployed):
     _, build, get_parameter = ctx
     get_parameter.return_value = deployed
@@ -170,7 +170,7 @@ def test_deployed_id_matching_the_catalogue_is_accepted(ctx, deployed):
 
 def test_deployed_id_that_differs_from_the_catalogue_is_a_422(ctx):
     _, build, get_parameter = ctx
-    get_parameter.return_value = "amazon.nova-2-5-sonic-v1:0"
+    get_parameter.return_value = "amazon.nova-2-5-sonic"
     with pytest.raises(VoiceContextError) as err:
         build()
     assert err.value.status == 422
@@ -178,6 +178,7 @@ def test_deployed_id_that_differs_from_the_catalogue_is_a_422(ctx):
 
 
 @pytest.mark.parametrize("deployed", [
+    "us.amazon.nova-2-sonic-v1:0",  # no inference profile exists for Sonic
     "xx.amazon.nova-2-sonic-v1:0",  # a prefix that is not an inference profile for this model
     "eu.amazon.nova-2-sonic-v1:0",
     "amazon.nova-2-sonic-v2:0",  # wrong version

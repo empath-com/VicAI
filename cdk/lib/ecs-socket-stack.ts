@@ -17,6 +17,7 @@ import { DatabaseStack } from "./database-stack";
 import { TurnServerStack } from "./turn-server-stack";
 import { getBooleanContext, getEmpathSocketUrl } from "./context-helpers";
 import { getSocketCallbackUrlParameterName } from "./socket-callback-parameter";
+import { loadModelCatalogue } from "./model-catalogue";
 
 /** SSM parameter name where the socket URL is published for other stacks to read. */
 export const getSocketUrlSsmParam = (stackPrefix: string) => `/${stackPrefix}/socket-url`;
@@ -457,7 +458,10 @@ export class EcsSocketStack extends Stack {
       },
       {
         actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithBidirectionalStream"],
-        resources: [`${bedrock}::foundation-model/amazon.nova-2-sonic-v1:0`],
+        // Every enabled speech model in the catalogue, so enabling one there is enough to grant it.
+        resources: loadModelCatalogue()
+          .filter(model => model.enabled && model.purposes.includes("voice_llm"))
+          .map(model => `${bedrock}::foundation-model/${model.modelId}`),
       },
     ]) {
       role.addToPolicy(new iam.PolicyStatement(statement));

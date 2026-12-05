@@ -2193,6 +2193,64 @@ paths:
         passthroughBehavior: "when_no_match"
         httpMethod: "POST"
         type: "aws_proxy"
+  /instructor/voice_options:
+    <<: *commonOptions
+    get:
+      tags:
+        - Instructor
+      summary: Get the voice modules and enabled voice models an instructor may select
+      operationId: instructor_voice_options_GET
+      responses:
+        "200":
+          description: Voice modules and models from the model catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  default_voice_module:
+                    type: string
+                  modules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        label:
+                          type: string
+                        needs_model:
+                          type: boolean
+                        default_model:
+                          type: string
+                          nullable: true
+                        models:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key:
+                                type: string
+                              label:
+                                type: string
+                              voice_ids:
+                                type: array
+                                items:
+                                  type: string
+        "401":
+          description: Unauthorized
+        "429":
+          description: Too Many Requests
+        "500":
+          description: Internal Server Error
+      security:
+        - instructorAuthorizer: []
+      x-amazon-apigateway-integration:
+        uri:
+          Fn::Sub: "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${instructorFunction.Arn}/invocations"
+        passthroughBehavior: "when_no_match"
+        httpMethod: "POST"
+        type: "aws_proxy"
   /instructor/delete_file:
     <<: *commonOptions
     delete:

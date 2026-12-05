@@ -7,6 +7,8 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import UserAvatar from '@/components/UserAvatar';
 import VoicePreview from '@/components/prompt-playground/VoicePreview';
+import { VoiceModeSelects } from '@/components/simulation-group/VoiceModeSelects';
+import { pickerVoiceIds } from '@/lib/voice-options';
 import { UI_COLORS, SIMULATION_GROUP_COLOR_PALETTE } from '@/lib/colors';
 import type { UsePatientEditorReturn } from '@/hooks/usePatientEditor';
 import { instructorService, type OrganizationLabels, type GlobalRubricQuestion, type CaseMaterial, type UploadedFileInfo } from '@/services/instructorService';
@@ -342,10 +344,21 @@ function InfoTab({
       </div>
 
       {/* Voice */}
-      <div>
+      <div className="space-y-4">
+        <VoiceModeSelects
+          options={patientEditor.voiceOptions}
+          failed={patientEditor.voiceOptionsFailed}
+          moduleKey={patientEditor.editVoiceModuleKey}
+          modelKey={patientEditor.editVoiceModelKey}
+          voiceId={patientEditor.editPatientVoiceId}
+          onModuleChange={patientEditor.setEditVoiceModuleKey}
+          onModelChange={patientEditor.setEditVoiceModelKey}
+          onVoiceChange={patientEditor.setEditPatientVoiceId}
+        />
         <VoicePreview
           value={patientEditor.editPatientVoiceId}
           onChange={(voiceId) => patientEditor.setEditPatientVoiceId(voiceId)}
+          allowedVoiceIds={pickerVoiceIds(patientEditor.voiceOptions, patientEditor.editVoiceModuleKey, patientEditor.editVoiceModelKey)}
         />
       </div>
 

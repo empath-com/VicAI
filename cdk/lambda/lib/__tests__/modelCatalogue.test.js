@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  CATALOGUE_VERSION, ModelSelectionError, listForRole, validateSelection, resolveSelectionSql, pinSnapshot,
+  CATALOGUE_VERSION, ModelSelectionError, listForRole, voiceOptions, validateSelection, resolveSelectionSql, pinSnapshot,
+  personaVoiceIds,
 } = require('../shared/modelCatalogue');
 
 const SONNET = 'claude-sonnet-4-6';
@@ -46,10 +47,36 @@ test.each([
   [{base_model_key: HAIKU}, /not available for this purpose/],
   [{voice_model_key: SONNET}, /not available for this purpose/],
   [{voice_module_key: 'other'}, /voice module/],
+  [{voice_module_key: '__proto__'}, /voice module/],
+  [{voice_model_key: 'nova-2-5-sonic'}, /disabled/],
+  [{voice_module_key: 'voice_llm', voice_model_key: 'no-such-model'}, /not recognized/],
+  [{voice_module_key: 'voice_tts', voice_model_key: SONIC}, /does not use a speech model/],
   [{empathy_model_key: HAIKU, empathy_sample_model_key: HAIKU}, /must differ/],
   [{default_empathy_model_key: HAIKU, default_empathy_sample_model_key: HAIKU}, /must differ/],
 ])('rejects invalid settings: %j', (fields, error) => {
   expect(validateSelection(fields)).toEqual({ok: false, status: 400, error: expect.stringMatching(error)});
+});
+
+test('voice options come only from the catalogue: labelled modules and their enabled models', () => {
+  const catalogue = JSON.parse(fs.readFileSync(path.join(__dirname, '../shared/modelCatalogue.json'), 'utf8'));
+  const options = voiceOptions();
+  expect(options.default_voice_module).toBe(catalogue.default_voice_module);
+  expect(options.modules.map(({key}) => key)).toEqual(Object.keys(catalogue.voice_modules));
+  for (const module of options.modules) {
+    const spec = catalogue.voice_modules[module.key];
+    expect(module.label).toBe(spec.label);
+    expect(module.needs_model).toBe(spec.model_purpose !== null);
+    const expected = spec.model_purpose === null ? [] : Object.entries(catalogue.models)
+      .filter(([, entry]) => entry.enabled && entry.purposes.includes(spec.model_purpose));
+    expect(module.models.map(({key}) => key)).toEqual(expected.map(([key]) => key));
+    expect(module.default_model).toBe(spec.model_purpose === null ? null : catalogue.defaults[spec.model_purpose]);
+    for (const model of module.models) {
+      expect(Object.keys(model).sort()).toEqual(['key', 'label', 'voice_ids']);
+    }
+  }
+  const sonic = options.modules.flatMap(({models}) => models).find(({key}) => key === SONIC);
+  expect(sonic.voice_ids).toEqual(catalogue.models[SONIC].voice_ids);
+  expect(JSON.stringify(options)).not.toContain('nova-2-5-sonic');
 });
 
 test('resolves parameterized context and pins the same shape as Python', async () => {
@@ -81,4 +108,13 @@ test('uses native voice by default and rejects selected invalid keys without fal
   await expect(resolveSelectionSql(sql)).rejects.toThrow(/must differ/);
   await expect(resolveSelectionSql(sql)).rejects.toThrow(/disabled/);
   await expect(resolveSelectionSql(sql)).rejects.toThrow(/context/);
+});
+
+test('persona voices are the voices of the enabled speech models, without duplicates', () => {
+  const catalogue = JSON.parse(fs.readFileSync(path.join(__dirname, '../shared/modelCatalogue.json'), 'utf8'));
+  const expected = new Set(Object.values(catalogue.models).filter(m => m.enabled).flatMap(m => m.voice_ids || []));
+  const ids = personaVoiceIds();
+  expect(new Set(ids)).toEqual(expected);
+  expect(ids.length).toBe(expected.size);
+  for (const id of ['tiffany', 'matthew', 'amy', 'olivia', 'kiara', 'arjun', 'lupe', 'carlos']) expect(ids).toContain(id);
 });

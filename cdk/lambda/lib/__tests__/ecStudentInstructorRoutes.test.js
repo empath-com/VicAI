@@ -354,7 +354,7 @@ describe("instructor route organization boundaries", () => {
   const nonTenantRoutes = new Set([
     "GET /instructor/student_group", "GET /instructor/groups",
     "GET /instructor/get_default_debrief_prompt", "GET /instructor/get_default_system_prompt",
-    "GET /instructor/get_default_persona_prompt", "GET /instructor/model_catalogue", "GET /instructor/polly_voices",
+    "GET /instructor/get_default_persona_prompt", "GET /instructor/model_catalogue", "GET /instructor/voice_options", "GET /instructor/polly_voices",
     "POST /instructor/voice_sample",
   ]);
   const defaults = require("./equivalence/instructor.cases");

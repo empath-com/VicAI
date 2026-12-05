@@ -16,7 +16,7 @@ jest.mock("../../adminFunction/routes/router", () => {
   return { adminConfig: { ...adminConfig, getDbConnection: async () => mockAdminSql } };
 });
 const { handler: adminHandler } = require("../../adminFunction/adminFunction");
-const { listForRole } = require("../shared/modelCatalogue");
+const { listForRole, voiceOptions } = require("../shared/modelCatalogue");
 const { withoutModelFields } = require("../shared/modelFields");
 
 const ids = {
@@ -86,6 +86,15 @@ describe("model catalogue routes", () => {
     expect(admin).toMatchObject({ status: 200, body: listForRole("admin") });
     expect(admin.body.defaults).toBeDefined();
   });
+
+  test("voice_options serves the catalogue's voice modules to instructors and nothing else", async () => {
+    const replay = instructor();
+    const result = await replay.call("GET /instructor/voice_options");
+    expect(result).toEqual({ status: 200, body: voiceOptions() });
+    expect(replay.queries).toHaveLength(1);
+    expect(result.body.modules.length).toBeGreaterThan(0);
+    expect(JSON.stringify(result.body)).not.toMatch(/default_model_id|parameter|disabled_reason/);
+  });
 });
 
 describe("persona model and voice fields", () => {
@@ -93,7 +102,7 @@ describe("persona model and voice fields", () => {
   const editQuery = { simulation_group_id: ids.group, persona_id: ids.persona };
   const editBody = { persona_name: "Morgan", persona_age: 40, persona_gender: "f", persona_prompt: "p" };
   const sonicPair = { voice_module_key: "voice_llm", voice_model_key: "nova-2-sonic" };
-  const ttsError = { status: 400, body: { error: "voice_tts does not use a speech model; send voice_model_key: null." } };
+  const ttsError = { status: 400, body: { error: "This voice module does not use a speech model; send voice_model_key: null." } };
 
   test.each([
     ["instructor", "FROM group_instructors"],
@@ -142,6 +151,18 @@ describe("persona model and voice fields", () => {
     });
     expect(result).toEqual({ status: 400, body: { error: "Selected model is not recognized." } });
     expect(replay.queries.map(({ text }) => text.split(" ")[0])).toEqual(["SELECT", "SELECT", "SELECT"]);
+  });
+
+  test("edit_patient rejects a disabled voice model or an uncatalogued voice module before the update", async () => {
+    for (const [fields, error] of [
+      [{ voice_model_key: "nova-2-5-sonic" }, "Selected model is disabled."],
+      [{ voice_module_key: "voice_removed" }, "Selected voice module is not recognized."],
+    ]) {
+      const replay = instructor(one, [sonicPair]);
+      expect(await replay.call("PUT /instructor/edit_patient", { query: editQuery, body: { ...editBody, ...fields } }))
+        .toEqual({ status: 400, body: { error } });
+      expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+    }
   });
 
   test("edit_patient requires clearing the stored speech model when switching to TTS", async () => {

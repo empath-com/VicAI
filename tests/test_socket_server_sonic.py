@@ -55,26 +55,30 @@ def test_agent_allowlists_equal_the_catalogue(sonic, monkeypatch):
     with open(catalogue_path, encoding="utf-8") as handle:
         models = _json.load(handle)["models"]
     speech = [m for m in models.values() if m["modality"] == "speech" and m["enabled"]]
-    assert len(speech) == 1
-    expected = tuple(speech[0]["allowed_model_ids"])
-    assert expected and speech[0]["default_model_id"] in expected
+    assert speech
+    for entry in speech:
+        assert entry["default_model_id"] in entry["allowed_model_ids"]
+    # Enabling a speech model in the catalogue means adding its IDs to both agents' allowlists.
+    expected = tuple(model_id for entry in speech for model_id in entry["allowed_model_ids"])
     assert sonic.ALLOWED_MODEL_IDS == expected
     assert load(monkeypatch, "nova_sonic.py", "voice_agent_nova_sonic_allowlist").ALLOWED_MODEL_IDS == expected
 
 
 def test_child_reads_the_model_the_server_resolved_from_its_env(sonic, monkeypatch):
     assert sonic.NovaSonic().model_id == SONIC_ID
-    monkeypatch.setenv("VOICE_MODEL_ID", "us.amazon.nova-2-sonic-v1:0")
+    monkeypatch.setenv("VOICE_MODEL_ID", SONIC_ID)
     monkeypatch.setenv("VOICE_MODEL_REGION", "us-east-1")
     client = sonic.NovaSonic(voice_id="amy", session_id="s1")
-    assert (client.model_id, client.region) == ("us.amazon.nova-2-sonic-v1:0", "us-east-1")
-    monkeypatch.setenv("VOICE_MODEL_ID", "amazon.nova-2-5-sonic-v1:0")
-    with pytest.raises(ValueError):
-        sonic.NovaSonic()
+    assert (client.model_id, client.region) == (SONIC_ID, "us-east-1")
+    # No us. inference profile exists for Sonic, and Nova 2.5 Sonic is not enabled yet.
+    for unsupported in ("us.amazon.nova-2-sonic-v1:0", "amazon.nova-2-5-sonic"):
+        monkeypatch.setenv("VOICE_MODEL_ID", unsupported)
+        with pytest.raises(ValueError):
+            sonic.NovaSonic()
 
 
 def test_an_unsupported_model_is_reported_to_the_server_and_exits(sonic, monkeypatch, capsys):
-    monkeypatch.setenv("VOICE_MODEL_ID", "amazon.nova-2-5-sonic-v1:0")
+    monkeypatch.setenv("VOICE_MODEL_ID", "amazon.nova-2-5-sonic")
     with pytest.raises(SystemExit) as exit_info:
         asyncio.run(sonic.main())
     assert exit_info.value.code == 1

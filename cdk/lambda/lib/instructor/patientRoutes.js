@@ -1,4 +1,5 @@
 const { seedPrompt } = require("../shared/seedPrompt");
+const { personaVoiceIds } = require("../shared/modelCatalogue");
 const { DEFAULT_PERSONA_PROMPT } = require("./defaultPersonaPrompt");
 const {
   personaColumns, pickProvided, rejectInvalidSelection, assignments, jsonOrNull,
@@ -58,19 +59,8 @@ module.exports = {
           return;
         }
 
-        const feminine_voices = [
-          "tiffany",
-          "amy",
-          "olivia",
-          "kiara",
-        ];
-        const masculine_voices = [
-          "matthew",
-          "arjun",
-        ];
-
-        // Voice ID must be explicitly provided by the frontend
-        const allVoices = [...feminine_voices, ...masculine_voices];
+        // Voice ID must be explicitly provided by the frontend, from the catalogue's enabled speech voices.
+        const allVoices = personaVoiceIds();
         let voice_id;
         if (provided_voice_id && allVoices.includes(provided_voice_id)) {
           voice_id = provided_voice_id;
@@ -252,6 +242,11 @@ module.exports = {
       const { persona_name, persona_age, persona_gender, persona_prompt, voice_enabled, voice_id, voice_persona_prompt } = body;
       // Omitted fields stay unchanged; an explicit null returns the persona to inheritance.
       const selection = pickProvided(body, personaColumns);
+      if (voice_id != null && !personaVoiceIds().includes(voice_id)) {
+        response.statusCode = 400;
+        response.body = JSON.stringify({ error: "A valid voice_id is required. Choose from: " + personaVoiceIds().join(", ") });
+        return;
+      }
 
       if (
         persona_name != null &&

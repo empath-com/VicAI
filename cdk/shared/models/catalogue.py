@@ -65,7 +65,8 @@ def _validate_catalogue(data):
     check(isinstance(modules, dict) and modules, "missing voice modules")
     for name, spec in modules.items():
         check(isinstance(name, str) and _KEY_UNDERSCORE.fullmatch(name), "bad voice module name")
-        check(isinstance(spec, dict) and spec.keys() == {"model_purpose"}, f"invalid voice module {name}")
+        check(isinstance(spec, dict) and spec.keys() == {"label", "model_purpose"}
+              and nonempty(spec["label"]), f"invalid voice module {name}")
         check(spec["model_purpose"] is None or spec["model_purpose"] in PURPOSES, f"invalid voice module {name}")
     check(data.get("default_voice_module") in modules, "invalid default voice module")
     for purpose, key in defaults.items():

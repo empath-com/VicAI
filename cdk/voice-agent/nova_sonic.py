@@ -99,7 +99,7 @@ MODEL_ID = "amazon.nova-2-sonic-v1:0"
 MODEL_REGION = "us-east-1"
 # Exact copy of `allowed_model_ids` for the enabled speech entries in
 # shared/models/catalogue.json (the image cannot read it; a test keeps them equal).
-ALLOWED_MODEL_IDS = ("amazon.nova-2-sonic-v1:0", "us.amazon.nova-2-sonic-v1:0")
+ALLOWED_MODEL_IDS = ("amazon.nova-2-sonic-v1:0",)
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d+")
 
 
