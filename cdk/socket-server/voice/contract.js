@@ -1,12 +1,8 @@
 "use strict";
 
-// Unified voice socket contract. Legacy `*-nova-sonic` names stay as aliases
-// until the frontend moves to the `*-voice-session` names (see docs/VOICE_CONTRACT.md).
-const START_EVENTS = ["start-voice-session", "start-nova-sonic"];
-const STOP_EVENTS = ["stop-voice-session", "stop-nova-sonic"];
-
-// The agent announces readiness by emitting this text; the frontend also filters it.
-const READY_SENTINEL = "Nova Sonic ready";
+// Constants shared by every voice mode. Mode-specific values (audio formats, readiness
+// markers, transport limits) live in the mode's own folder under voice/modules/.
+// The event contract is described in docs/VOICE_CONTRACT.md.
 
 const SESSION_RESTART_DEBOUNCE_MS = 2000;
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -14,25 +10,24 @@ const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_DISCONNECT_GRACE_MS = 60 * 1000;
 // Bounds the context fetch and the WebSocket upgrade while a voice run starts.
 const DEFAULT_START_TIMEOUT_MS = 15 * 1000;
-// Largest unterminated line accepted from the local child before the run is ended.
-const MAX_PARTIAL_LINE_BYTES = 1024 * 1024;
+// After a client stop, how long a module may take to flush its final saves before it is terminated.
+const DEFAULT_STOP_GRACE_MS = 5 * 1000;
 
 const DEFAULT_ENDED_MESSAGE = "Voice had an issue. Please reconnect to continue where you left off.";
 
-// Nova 2 Sonic: 16 kHz mono PCM16 in, 24 kHz mono PCM16 out.
-const INPUT_FORMAT = Object.freeze({ encoding: "pcm16", sample_rate: 16000, channels: 1 });
-const OUTPUT_FORMAT = Object.freeze({ encoding: "pcm16", sample_rate: 24000, channels: 1 });
+// Features a mode may list in `voice-started.features`.
+const FEATURES = Object.freeze({
+  BARGE_IN: "barge_in",
+  LIVE_TRANSCRIPT: "live_transcript",
+  TYPED_INPUT: "typed_input",
+});
 
 module.exports = {
-  START_EVENTS,
-  STOP_EVENTS,
-  READY_SENTINEL,
   SESSION_RESTART_DEBOUNCE_MS,
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_DISCONNECT_GRACE_MS,
   DEFAULT_START_TIMEOUT_MS,
-  MAX_PARTIAL_LINE_BYTES,
+  DEFAULT_STOP_GRACE_MS,
   DEFAULT_ENDED_MESSAGE,
-  INPUT_FORMAT,
-  OUTPUT_FORMAT,
+  FEATURES,
 };

@@ -1,12 +1,9 @@
 "use strict";
 
-const { postTextGeneration } = require("../../text-generation-client");
-const { newRequestId } = require("../stream-routes");
-const { SentenceAccumulator, stripVocalCues, formatVocalCuesForDisplay } = require("../speech-text");
-const { loadAwsSpeech, startTranscribeStream, synthesizeSpeech, TRANSCRIBE_LANGUAGES } = require("../speech-io");
-
-const OUTPUT_FORMAT = Object.freeze({ encoding: "pcm16", sample_rate: 16000, channels: 1 });
-const INPUT_FORMAT = Object.freeze({ encoding: "pcm16", sample_rate: 16000, channels: 1 });
+const { postTextGeneration } = require("../../../text-generation-client");
+const { newRequestId } = require("../../stream-routes");
+const { SentenceAccumulator, stripVocalCues, formatVocalCuesForDisplay } = require("./speech-text");
+const { loadAwsSpeech, startTranscribeStream, synthesizeSpeech, TRANSCRIBE_LANGUAGES } = require("./speech-io");
 
 const DEFAULTS = Object.freeze({
   silenceMs: 1500,
@@ -68,14 +65,14 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
   let completed = false;
   let diagnosed = false;
   let generation = 1;
-
+  let turnSeq = 0;
   // Student side. A turn is what the student said between two boundaries; it may span several
   // Transcribe streams (renewal). Only the head turn's earliest unfinished stream is applied; results from
   // later streams or turns wait, bounded, so text always joins in speaking order.
   let active = null; // Transcribe stream receiving audio
-  const turns = []; // { text, closed, heard, streams: [] }, oldest first
+  const turns = []; // { id, text, closed, heard, streams: [] }, oldest first
   let silenceTimer = null;
-  const queue = []; // finished turns waiting for their request
+  const queue = []; // finished turns waiting for their request: { text, turnId }
 
   // Reply side.
   let current = null; // the request the next turn must wait for
@@ -151,6 +148,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     r.items = [];
     r.pendingChars = 0;
     r.accumulator = new SentenceAccumulator();
+    endReply(r);
     checkIdle(r);
   }
 
@@ -172,7 +170,24 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
   function beginReply(r) {
     if (r.started) return;
     r.started = true;
-    sink.turnStart("assistant");
+    r.ending = false;
+    r.shown = "";
+    sink.replyStart({ generation_id: r.gen, turn_id: r.turnId });
+    if (r.savedMessageId) sink.replySaved({ generation_id: r.gen, message_id: r.savedMessageId });
+  }
+
+  // Appends text to what the student sees of this reply; later pieces carry their separating space.
+  function showText(r, text, blocked) {
+    const piece = r.shown ? ` ${text}` : text;
+    r.shown += piece;
+    sink.replyText({ generation_id: r.gen, text: piece, blocked });
+  }
+
+  // Closes a started reply once, with its authoritative text.
+  function endReply(r, text) {
+    if (!r.started || r.ending) return;
+    r.ending = true;
+    sink.replyEnd({ generation_id: r.gen, text: text === undefined ? r.shown : text, turn_id: r.turnId });
   }
 
   function startSynth(r, item) {
@@ -218,11 +233,12 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
       r.items.shift();
       r.pendingChars -= head.size;
       beginReply(r);
-      sink.text({ text: head.display, role: "assistant" });
+      showText(r, head.display);
       if (head.buffer) emitAudio(r, head.buffer);
     }
     if (r.ended && !r.items.length && !r.replyDrained) {
       r.replyDrained = true;
+      endReply(r, r.finalText || undefined);
       checkIdle(r);
     }
   }
@@ -253,8 +269,9 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     r.replyDrained = true;
     if (!message) return checkIdle(r);
     beginReply(r);
-    sink.text({ text: message, role: "assistant", blocked: true });
-    sink.turnBlocked(message);
+    showText(r, message, true);
+    sink.turnBlocked({ turn_id: r.turnId, message });
+    endReply(r, message);
     checkIdle(r);
   }
 
@@ -263,7 +280,15 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     if (data.type === "user_message") {
       if (!r.userMessaged && typeof data.message_id === "string") {
         r.userMessaged = true;
-        sink.userMessage({ text: r.text, message_id: data.message_id });
+        sink.userMessage({ turn_id: r.turnId, text: r.text, message_id: data.message_id });
+      }
+      return;
+    }
+    if (data.type === "ai_message") {
+      // The saved id can arrive before the reply is shown; it is announced when the reply starts.
+      if (typeof data.message_id === "string") {
+        r.savedMessageId = data.message_id;
+        if (r.started) sink.replySaved({ generation_id: r.gen, message_id: data.message_id });
       }
       return;
     }
@@ -312,19 +337,33 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
       const rest = r.accumulator.flush();
       if (rest) addSentences(r, [rest]);
       if (r.fenced) return;
+      if (content) r.finalText = formatVocalCuesForDisplay(content);
       r.ended = true;
       pumpReply(r);
     }
   }
 
+  // The streamed text cannot be trusted: whatever was shown or played is superseded by the final reply.
   function showAuthoritative(r, content) {
     abortSynths(r);
     r.items = [];
     r.pendingChars = 0;
     r.accumulator = new SentenceAccumulator();
-    beginReply(r);
     const text = formatVocalCuesForDisplay(content);
-    if (text) sink.text({ text, role: "assistant" });
+    if (r.started) {
+      endReply(r);
+      const superseded = r.gen;
+      generation += 1;
+      playEnd = 0;
+      r.gen = generation;
+      r.started = false;
+      sink.interrupted({ reason: "rewrite", generation_id: generation, superseded_generation_id: superseded });
+    }
+    if (text) {
+      beginReply(r);
+      showText(r, text);
+    }
+    r.finalText = text;
     r.ended = true;
     pumpReply(r);
   }
@@ -392,10 +431,12 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     }
   }
 
-  function startRequest(text) {
+  function startRequest({ text, turnId }) {
+    generation += 1;
     const r = {
       id: newRequestId(),
       text,
+      turnId,
       gen: generation,
       controller: new AbortController(),
       accumulator: new SentenceAccumulator(),
@@ -424,17 +465,18 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
   function pump() {
     // An open turn with nothing heard yet (a mic that is on but quiet) does not hold the next request back.
     if (stopped || completed || current || turns.some((turn) => turn.heard || turn.closed)) return;
-    const text = queue.shift();
-    if (text !== undefined) startRequest(text);
+    const next = queue.shift();
+    if (next !== undefined) startRequest(next);
   }
 
-  function enqueue(text) {
+  function enqueue(text, turnId) {
     if (completed) return;
     if (queue.length >= MAX_QUEUED_TURNS) {
       error("Too many messages are waiting; that one was dropped.");
+      sink.turnDropped({ turn_id: turnId, reason: "queue_full" });
       return;
     }
-    queue.push(text);
+    queue.push({ text, turnId });
   }
 
   // The patient ended the chat: nothing more is accepted, though a reply in progress still finishes.
@@ -475,6 +517,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     for (const stream of turn.streams) if (!stream.done) abortStream(stream);
     if (turn.streams.includes(active)) active = null;
     turns.splice(at, 1);
+    if (turn.heard) sink.turnDropped({ turn_id: turn.id, reason: "discarded" });
     if (!turns.some((t) => !t.closed)) cancel(silenceTimer);
     advance();
   }
@@ -490,7 +533,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     turn.heard = true;
     if (item.partial) {
       stream.partial = item.text;
-      sink.transcriptPartial(join(turn.text, item.text));
+      sink.turnPartial({ turn_id: turn.id, text: join(turn.text, item.text) });
     } else {
       stream.partial = "";
       turn.text = join(turn.text, item.text);
@@ -499,7 +542,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
         discardTurn(turn);
         return false;
       }
-      sink.transcriptFinal(turn.text);
+      sink.turnFinal({ turn_id: turn.id, text: turn.text });
     }
     if (!turn.closed) armSilence();
     return true;
@@ -521,7 +564,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
         if (stream.partial) {
           turn.text = join(turn.text, stream.partial);
           stream.partial = "";
-          sink.transcriptFinal(turn.text);
+          sink.turnFinal({ turn_id: turn.id, text: turn.text });
         }
       }
       if (!turn.closed || !turn.streams.every((stream) => stream.done)) break;
@@ -534,12 +577,8 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
 
   function finishTurn(turn) {
     const text = turn.text.trim();
-    if (text) {
-      sink.text({ text, role: "user" });
-      enqueue(text);
-    } else {
-      sink.turnDropped("no_speech");
-    }
+    if (text) enqueue(text, turn.id);
+    else sink.turnDropped({ turn_id: turn.id, reason: "no_speech" });
   }
 
   function onResult(stream, raw, partial) {
@@ -634,9 +673,6 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
   // ---- adapter interface ---------------------------------------------------------------
 
   return {
-    inputFormat: INPUT_FORMAT,
-    outputFormat: OUTPUT_FORMAT,
-
     async start(newSink) {
       sink = newSink;
       aws = deps.aws || (deps.loadAws || loadAwsSpeech)(polly.region);
@@ -658,7 +694,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
             notify("Too many messages are waiting; that audio was dropped.");
             return;
           }
-          turn = { text: "", closed: false, heard: false, streams: [] };
+          turn = { id: `t${++turnSeq}`, text: "", closed: false, heard: false, streams: [] };
           turns.push(turn);
         }
         stream = openStream(turn);
@@ -682,7 +718,9 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
         return;
       }
       if (replyBusy()) interrupt("typed");
-      enqueue(message);
+      const turnId = `t${++turnSeq}`;
+      sink.turnFinal({ turn_id: turnId, text: message });
+      enqueue(message, turnId);
       pump();
     },
 

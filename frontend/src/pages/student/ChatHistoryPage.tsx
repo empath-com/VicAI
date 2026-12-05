@@ -113,7 +113,7 @@ function ChatHistoryPage() {
     let cancelled = false;
     studentService.fetchMessages(chatId).then((msgs) => {
       if (!cancelled) setMessages(msgs);
-    });
+    }).catch((err) => console.error('Failed to load chat messages:', err));
     studentService.fetchDebrief(chatId).then((data) => {
       if (!cancelled) setDebriefData(data);
     });

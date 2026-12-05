@@ -94,6 +94,64 @@ def test_client_uses_requested_model_and_region_and_accepts_token_refresh(sonic)
     assert client.cognito_token == "new"
 
 
+def test_agent_reports_turn_end_then_saves_and_flushes_everything_on_end_session(sonic):
+    client = sonic.NovaSonic(websocket=Mock(), session_id="s1")
+    sent = []
+    client.ws.send_json = AsyncMock(side_effect=sent.append)
+    client._clean_transcript = lambda text: text
+    client._save_message_to_db = Mock(side_effect=lambda *a, **k: "ai-1" if "Hello" in str(a) + str(k) else ("m-user" if "chest" in str(a) + str(k) else "ai-2"))
+    client._call_matching_endpoint = Mock()
+    client.send_event = AsyncMock()
+    client.stream = MagicMock()
+    client.stream.input_stream.close = AsyncMock()
+
+    async def run():
+        for event in (
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "Hello"}},
+            {"contentEnd": {"stopReason": "END_TURN"}},
+            {"contentStart": {"role": "USER"}},
+            {"textOutput": {"content": "my chest hurts"}},
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "Where?"}},
+        ):
+            await client._handle_event({"event": event})
+        await client.end_session()
+
+    asyncio.run(run())
+    kinds = [m["type"] for m in sent]
+    assert kinds.count("assistant-turn-end") == 2 and "turn-start" not in kinds
+    assert kinds.index("assistant-turn-end") < kinds.index("ai-saved") < kinds.index("user-turn-start")
+    assert [m["message_id"] for m in sent if m["type"] == "ai-saved"] == ["ai-1", "ai-2"]
+    assert [(m["turn"], m["text"]) for m in sent if m["type"] == "user-saved"] == [(1, "my chest hurts")]
+    assert not client._save_tasks
+
+
+def test_consecutive_user_blocks_are_one_student_turn(sonic):
+    client = sonic.NovaSonic(websocket=Mock(), session_id="s1")
+    sent = []
+    client.ws.send_json = AsyncMock(side_effect=sent.append)
+    client._clean_transcript = lambda text: text
+    client._save_message_to_db = Mock(return_value="m1")
+    client._call_matching_endpoint = Mock()
+    client.send_event = AsyncMock()
+
+    async def run():
+        for event in (
+            {"contentStart": {"role": "USER"}},
+            {"textOutput": {"content": "my chest"}},
+            {"contentStart": {"role": "USER"}},
+            {"textOutput": {"content": "hurts"}},
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"contentStart": {"role": "USER"}},
+        ):
+            await client._handle_event({"event": event})
+
+    asyncio.run(run())
+    starts = [m for m in sent if m["type"] == "user-turn-start"]
+    assert len(starts) == 2
+
+
 def test_bot_passes_model_to_the_agent_and_rejects_bad_models(monkeypatch, sonic):
     class App:
         def entrypoint(self, fn):

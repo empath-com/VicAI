@@ -6,7 +6,15 @@ import re
 from collections.abc import Mapping
 from typing import TypedDict
 
-from .catalogue import CATALOGUE_VERSION, DISTINCT_ERROR, ModelSelectionError, default_key, require
+from .catalogue import (
+    CATALOGUE_VERSION,
+    DISTINCT_ERROR,
+    ModelSelectionError,
+    default_key,
+    default_voice_module,
+    require,
+    voice_model_purpose,
+)
 
 _PINNED = {
     "base": "base_model_key",
@@ -36,12 +44,11 @@ def _first(*values):
 
 def _check_keys(models, voice):
     module, key = voice.get("module"), voice.get("model")
-    if module not in ("voice_llm", "voice_tts"):
-        raise ModelSelectionError("Selected voice module is not recognized.")
-    if module == "voice_llm":
-        require(key, "voice_llm")
+    purpose = voice_model_purpose(module)
+    if purpose is not None:
+        require(key, purpose)
     elif key is not None:
-        raise ModelSelectionError("Text-to-speech does not use a speech model.")
+        raise ModelSelectionError("This voice module does not use a speech model.")
     if models.get("empathy_judge") == models.get("empathy_sample"):
         raise ModelSelectionError(DISTINCT_ERROR)
     for purpose in _PINNED:
@@ -74,10 +81,11 @@ def resolve_selection(cur, *, persona_id=None, group_id=None):
         for purpose, field in _PINNED.items()
     }
     models.update((purpose, default_key(purpose)) for purpose in ("matching", "analytics"))
-    module = _first(fields["voice_module_key"], "voice_llm")
+    module = _first(fields["voice_module_key"], default_voice_module())
+    purpose = voice_model_purpose(module)
     voice = {
         "module": module,
-        "model": _first(fields["voice_model_key"], default_key("voice_llm")) if module == "voice_llm" else None,
+        "model": _first(fields["voice_model_key"], default_key(purpose)) if purpose is not None else None,
     }
     _check_keys(models, voice)
     return {"models": models, "voice": voice}

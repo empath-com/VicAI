@@ -454,7 +454,8 @@ async function fetchMessages(sessionId: string): Promise<StudentChatMessage[]> {
       `student/get_messages?session_id=${encodeURIComponent(sessionId)}`
     );
 
-    if (!Array.isArray(data)) return [];
+    // A failed or malformed response is an error, never an empty history.
+    if (!Array.isArray(data)) throw new Error('Unexpected response from get_messages');
 
     const mapped = data.map((msg) => ({
       message_id: msg.message_id,
@@ -464,19 +465,18 @@ async function fetchMessages(sessionId: string): Promise<StudentChatMessage[]> {
       sent_at: msg.sent_at,
     }));
 
-    // Deduplicate by sender_type + message_content (backend may insert the same message twice with different IDs)
+    // Deduplicate by message id only: the same text said twice is two messages.
     // Also filter out the system prompt that kicks off the AI patient conversation
     const seen = new Set<string>();
     return mapped.filter((msg) => {
       if (msg.message_content.trim().startsWith('Begin the conversation as the patient:')) return false;
-      const key = `${msg.sender_type}::${msg.message_content.trim()}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
+      if (seen.has(msg.message_id)) return false;
+      seen.add(msg.message_id);
       return true;
     });
   } catch (error) {
     console.error('Failed to fetch messages:', error);
-    return [];
+    throw error;
   }
 }
 
@@ -1040,21 +1040,6 @@ async function fetchAnswerKeyUrl(simulationGroupId: string, patientId: string): 
 }
 
 /**
- * Fetch the voice_id assigned to a patient (persona) from the API.
- */
-async function fetchPatientVoiceId(patientId: string): Promise<string | null> {
-  try {
-    const data = await apiClient.request<{ voice_id?: string }>(
-      `student/patient_voice_id?patient_id=${encodeURIComponent(patientId)}`
-    );
-    return data.voice_id || null;
-  } catch (error) {
-    console.warn('[fetchPatientVoiceId] Failed to fetch voice_id:', error);
-    return null;
-  }
-}
-
-/**
  * Submit debrief helpfulness feedback for an AI debrief session.
  * Sends a POST request to the backend to persist the student's feedback.
  */
@@ -1483,7 +1468,6 @@ export const studentService = {
   fetchPersonaMedia,
   fetchNotes,
   updateNotes,
-  fetchPatientVoiceId,
   submitDebriefFeedback,
   submitIssueReport,
 };

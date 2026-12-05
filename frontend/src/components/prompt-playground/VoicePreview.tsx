@@ -187,7 +187,7 @@ export default function VoicePreview({ value, onChange }: VoicePreviewProps = {}
       });
       socketRef.current = socket;
 
-      socket.on('audio-chunk', (data: { data: string }) => {
+      socket.on('audio-chunk', (data: { generation_id: number; data: string }) => {
         stopMic();
         setPreviewState('playing');
         playAudioChunk(data.data);
@@ -205,8 +205,8 @@ export default function VoicePreview({ value, onChange }: VoicePreviewProps = {}
         cleanup();
       });
 
-      socket.on('nova-error', (data: { error: string }) => {
-        setErrorMessage(data.error);
+      socket.on('voice-error', (data: { code: string; message: string }) => {
+        setErrorMessage(data.message);
         setPreviewState('error');
         cleanup();
       });

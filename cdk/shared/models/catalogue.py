@@ -7,6 +7,7 @@ from pathlib import Path
 
 PURPOSES = ("base", "debrief", "matching", "empathy_judge", "empathy_sample", "analytics", "voice_llm")
 _KEY = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+_KEY_UNDERSCORE = re.compile(r"[a-z][a-z0-9_]*")
 _CAPABILITIES = {"tool_use", "streaming", "temperature", "system_prompt"}
 _IMPLEMENTATIONS = {
     "anthropic_claude": ("anthropic", "text"),
@@ -60,6 +61,13 @@ def _validate_catalogue(data):
         check(entry["enabled"] or nonempty(entry.get("disabled_reason")), f"missing disabled reason for {key}")
 
     check(defaults["empathy_judge"] != defaults["empathy_sample"], DISTINCT_ERROR)
+    modules = data.get("voice_modules")
+    check(isinstance(modules, dict) and modules, "missing voice modules")
+    for name, spec in modules.items():
+        check(isinstance(name, str) and _KEY_UNDERSCORE.fullmatch(name), "bad voice module name")
+        check(isinstance(spec, dict) and spec.keys() == {"model_purpose"}, f"invalid voice module {name}")
+        check(spec["model_purpose"] is None or spec["model_purpose"] in PURPOSES, f"invalid voice module {name}")
+    check(data.get("default_voice_module") in modules, "invalid default voice module")
     for purpose, key in defaults.items():
         entry = models.get(key) if isinstance(key, str) else None
         check(entry and entry["enabled"] and purpose in entry["purposes"], f"invalid default for {purpose}")
@@ -73,6 +81,23 @@ CATALOGUE_VERSION = _CATALOGUE["version"]
 
 def default_key(purpose):
     return _CATALOGUE["defaults"][purpose]
+
+
+def voice_modules():
+    """The voice module names a selection may use, in catalogue order."""
+    return tuple(_CATALOGUE["voice_modules"])
+
+
+def default_voice_module():
+    return _CATALOGUE["default_voice_module"]
+
+
+def voice_model_purpose(module):
+    """The model purpose a module's model is chosen for, or None when it takes no model."""
+    spec = _CATALOGUE["voice_modules"].get(module) if isinstance(module, str) else None
+    if spec is None:
+        raise ModelSelectionError("Selected voice module is not recognized.")
+    return spec["model_purpose"]
 
 
 def get_entry(key):

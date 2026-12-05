@@ -1,8 +1,8 @@
 "use strict";
 
 const { DEFAULT_START_TIMEOUT_MS } = require("./contract");
-
-class VoiceContextError extends Error {}
+const { VoiceContextError } = require("./context-error");
+const { validateContext: validateModuleContext } = require("./modules");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -35,22 +35,15 @@ function validateContext(body, ids) {
     typeof body.voice_id === "string" &&
     typeof body.llm_completion === "boolean";
   if (!ok) throw new VoiceContextError("Voice context response was invalid");
-  if (body.module === "voice_tts") {
-    const polly = body.polly;
-    const valid =
-      polly &&
-      typeof polly === "object" &&
-      ["voice_id", "engine", "language_code", "region"].every((field) => typeof polly[field] === "string" && polly[field]);
-    if (!valid) throw new VoiceContextError("Voice context response was invalid");
-  }
+  validateModuleContext(body);
   return body;
 }
 
 /**
  * Fetch the trusted voice context from the text-generation Lambda. The socket
  * user's token authorises the request; the shared callback secret proves the
- * caller is this server. `voiceRegion` is where Polly runs, so the Lambda can
- * resolve a voice and engine that exist there.
+ * caller is this server.  `voiceRegion` is where the voice backend runs, so the
+  * Lambda can resolve a voice that exists there.
  */
 async function fetchVoiceContext({
   ids, token, endpoint, callbackToken, voiceRegion, fetchImpl = fetch, signal, timeoutMs = DEFAULT_START_TIMEOUT_MS,
@@ -121,4 +114,11 @@ async function fetchVoiceContext({
   }
 }
 
-module.exports = { VoiceContextError, pickSessionIds, fetchVoiceContext };
+// The browser names each start with an opaque id; start, stop and the lifecycle events are matched on it.
+const ATTEMPT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+function parseAttemptId(payload) {
+  const value = payload && typeof payload === "object" ? payload.attempt_id : undefined;
+  return typeof value === "string" && ATTEMPT_ID.test(value) ? value : null;
+}
+
+module.exports = { VoiceContextError, pickSessionIds, parseAttemptId, fetchVoiceContext };

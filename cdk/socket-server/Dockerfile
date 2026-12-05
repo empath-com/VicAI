@@ -10,12 +10,12 @@ RUN apk add --no-cache python3 py3-pip
 COPY package.json package-lock.json ./
 RUN npm ci
 
-# Copy Python files and install requirements
-COPY *.py ./
+# Copy Python requirements (the module scripts under voice/ are copied with it)
 COPY requirements.txt ./
 RUN pip3 install --break-system-packages -r requirements.txt
 
 # Copy server files
+COPY voice_preview_tts.py ./
 COPY server.js ./
 COPY auth.js ./
 COPY media-bridge.js ./

@@ -56,6 +56,39 @@ def _is_off(toggle):
     return toggle is not None and not toggle
 
 
+def _resolve_voice_llm(context, voice, *, persona_voice_id, get_parameter, region, voice_region):
+    entry = require(voice["model"], "voice_llm")
+    resolved = deployment(voice["model"], get_parameter, region)
+    if not _deployed_id_matches(entry, resolved["id"]):
+        raise VoiceContextError(422, "The speech model deployment does not match the selected model.")
+    context["model"] = {
+        "key": voice["model"],
+        "label": entry["label"],
+        "implementation": entry["implementation"],
+        "enabled": True,
+        "id": resolved["id"],
+        "region": SPEECH_REGIONS.get(entry["implementation"], resolved["region"]),
+        "voice_ids": list(entry.get("voice_ids", ())),
+    }
+    context["voice_id"] = _voice_id(persona_voice_id, entry)
+
+
+def _resolve_voice_tts(context, voice, *, persona_voice_id, get_parameter, region, voice_region):
+    context["voice_id"] = (persona_voice_id or "").strip()
+    try:
+        context["polly"] = resolve_polly_voice(persona_voice_id, voice_region or region)
+    except PollyVoiceError as exc:
+        raise VoiceContextError(422, str(exc)) from exc
+
+
+# One entry per voice module key (the keys the socket server registers in voice/modules/index.js).
+# A resolver adds that module's own fields to the shared context.
+MODULE_RESOLVERS = {
+    "voice_llm": _resolve_voice_llm,
+    "voice_tts": _resolve_voice_tts,
+}
+
+
 def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter, region, voice_region=None):
     """Resolve prompts, pinned voice module/model and voice ID for an already-authorized chat.
 
@@ -94,27 +127,13 @@ def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter,
             "model": None,
             "voice_id": "",
         }
-        if voice["module"] == "voice_llm":
-            entry = require(voice["model"], "voice_llm")
-            resolved = deployment(voice["model"], get_parameter, region)
-            if not _deployed_id_matches(entry, resolved["id"]):
-                raise VoiceContextError(422, "The speech model deployment does not match the selected model.")
-            context["model"] = {
-                "key": voice["model"],
-                "label": entry["label"],
-                "implementation": entry["implementation"],
-                "enabled": True,
-                "id": resolved["id"],
-                "region": SPEECH_REGIONS.get(entry["implementation"], resolved["region"]),
-                "voice_ids": list(entry.get("voice_ids", ())),
-            }
-            context["voice_id"] = _voice_id(persona_voice_id, entry)
-        else:
-            context["voice_id"] = (persona_voice_id or "").strip()
-            try:
-                context["polly"] = resolve_polly_voice(persona_voice_id, voice_region or region)
-            except PollyVoiceError as exc:
-                raise VoiceContextError(422, str(exc)) from exc
+        resolver = MODULE_RESOLVERS.get(voice["module"])
+        if resolver is None:
+            raise VoiceContextError(422, "Selected voice module is not recognized.")
+        resolver(
+            context, voice, persona_voice_id=persona_voice_id, get_parameter=get_parameter,
+            region=region, voice_region=voice_region,
+        )
         return context
     except ModelSelectionError as exc:
         raise VoiceContextError(422, str(exc)) from exc

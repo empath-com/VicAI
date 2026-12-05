@@ -1,20 +1,33 @@
 "use strict";
 
 const {
-  START_EVENTS,
-  STOP_EVENTS,
   SESSION_RESTART_DEBOUNCE_MS,
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_DISCONNECT_GRACE_MS,
   DEFAULT_ENDED_MESSAGE,
-  INPUT_FORMAT,
-  OUTPUT_FORMAT,
 } = require("./contract");
-const { pickSessionIds, VoiceContextError } = require("./context");
-const { VoiceUnavailableError, clientRequirementError } = require("./factory");
+const { pickSessionIds, parseAttemptId, VoiceContextError } = require("./context");
+const { VoiceUnavailableError } = require("./errors");
 
 const ACCESS_DENIED = "Access denied: you do not own this session";
 const CONFLICT = "Voice is already starting for this chat in another window.";
+
+// Events that change what the student has seen saved or ended. Audio and partial text are not kept.
+// Reply records stay complete per generation: start, text (blocked refusals included), end, saved.
+const REPLAYED_EVENTS = new Set([
+  "voice-user-message",
+  "voice-turn-blocked",
+  "voice-turn-dropped",
+  "voice-reply-start",
+  "voice-reply-text",
+  "voice-reply-end",
+  "voice-reply-saved",
+  "voice-interrupted",
+  "diagnosis-complete",
+]);
+const MAX_MISSED_EVENTS = 200;
+// Adjacent deltas of one reply are merged while detached; reply-end carries the authoritative text.
+const MAX_MISSED_TEXT_CHARS = 20000;
 
 /**
  * Live voice runs, keyed by authenticated user + chat session (not by socket),
@@ -43,7 +56,7 @@ function createVoiceRegistry({
       const reaped = [];
       const t = now();
       for (const [key, run] of [...runs]) {
-        if (run.pending) continue; // a start in flight owns this reservation
+        if (run.pending || run.draining) continue; // a start in flight, or a stop still flushing, owns this key
         if (run.ended) {
           runs.delete(key);
           continue;
@@ -70,10 +83,11 @@ function createVoiceRegistry({
 }
 
 /** One voice run: the adapter plus whichever socket it is currently attached to. */
-function createRun({ key, ids, adapter, context, socket, registry, now, logger }) {
+function createRun({ key, ids, attemptId, adapter, descriptor, context, socket, registry, now, logger }) {
   const run = {
     key,
     ids,
+    attemptId,
     adapter,
     socket,
     claimedBy: null, // socket whose reattach is being authorised
@@ -84,6 +98,8 @@ function createRun({ key, ids, adapter, context, socket, registry, now, logger }
     activity: now(),
     module: context.module,
     model: context.model,
+    // State-changing events that arrive while no socket is attached, replayed in order on reattach.
+    missed: [],
 
     touch() {
       run.activity = now();
@@ -91,20 +107,25 @@ function createRun({ key, ids, adapter, context, socket, registry, now, logger }
 
     // Only the attached socket hears the run; a fenced (old) socket gets nothing.
     emit(name, payload) {
-      if (run.socket && run.socket.connected !== false) run.socket.emit(name, payload);
+      if (run.socket && run.socket.connected !== false) {
+        run.socket.emit(name, payload);
+      } else if (!run.ended && REPLAYED_EVENTS.has(name)) {
+        bufferMissed(name, payload);
+      }
+    },
+
+    // Lifecycle events belong to the start that the browser named; it ignores any other attempt's.
+    control(name, payload) {
+      run.emit(name, { ...payload, attempt_id: run.attemptId });
     },
 
     announceStarted() {
-      const model = run.model || {};
-      const resumed = run.resumed ? { resumed: true } : {};
-      run.emit("nova-started", { status: "Nova Sonic session started", ...resumed });
-      run.emit("voice-started", {
-        status: "Voice session started",
+      run.control("voice-started", {
         module: run.module,
-        model_key: model.key,
-        input_format: adapter.inputFormat || INPUT_FORMAT,
-        output_format: adapter.outputFormat || OUTPUT_FORMAT,
-        ...resumed,
+        resumed: run.resumed,
+        input_format: descriptor.input_format,
+        output_format: descriptor.output_format,
+        features: descriptor.features,
       });
     },
 
@@ -115,65 +136,124 @@ function createRun({ key, ids, adapter, context, socket, registry, now, logger }
     },
 
     // Only a detached run can be claimed, so there is never a previous socket to notify.
-    attach(newSocket) {
+    attach(newSocket, newAttemptId) {
       run.socket = newSocket;
+      run.attemptId = newAttemptId;
       run.claimedBy = null;
       run.detachedAt = null;
       run.resumed = true;
       run.touch();
       if (run.ready) run.announceStarted();
+      for (const [name, payload] of run.missed.splice(0)) run.emit(name, payload);
     },
 
-    // The single finalizer: later calls and later adapter events are no-ops.
-    finish({ reason, message }, { notify = true, error = false } = {}) {
+    // The single finalizer: later calls and later adapter events are no-ops. A graceful finish
+    // (the student stopped) keeps relaying the module's final saves, and keeps the registry key
+    // reserved so no second run starts for the chat, until its stop settles.
+    finish({ reason, message }, { notify = true, error = false, graceful = false } = {}) {
       if (run.ended) return;
       run.ended = true;
-      registry.delete(key, run);
-      if (notify) {
+      if (!graceful) registry.delete(key, run);
+      const announce = () => {
+        if (!notify) return;
         const text = message || DEFAULT_ENDED_MESSAGE;
-        if (error) run.emit("nova-error", { error: text });
-        run.emit("voice-session-ended", { reason, message: text });
+        if (error) run.control("voice-error", { code: reason, message: text });
+        run.control("voice-session-ended", { reason, message: text });
+      };
+      if (!graceful) {
+        announce();
+        try {
+          Promise.resolve(adapter.stop()).catch(logStopFailure);
+        } catch (err) {
+          logStopFailure(err);
+        }
+        return;
       }
-      try {
-        adapter.stop();
-      } catch (err) {
-        logger.warn("Voice adapter stop failed", { component: "voice", error: err.message });
-      }
+      run.draining = true;
+      Promise.resolve()
+        .then(() => adapter.stop({ graceful: true }))
+        .catch(logStopFailure)
+        .then(() => {
+          run.draining = false;
+          registry.delete(key, run);
+          announce();
+        });
     },
 
     reap(reason) {
       run.finish({ reason, message: "Voice session timed out due to inactivity." });
     },
 
+    // The canonical voice events; every module reports through these and nothing else.
     sink: {
-      audio: (data, generationId) =>
-        !run.ended &&
-        (run.touch(), run.emit("audio-chunk", generationId === undefined ? { data } : { data, generation_id: generationId })),
-      turnStart: (role) => !run.ended && (run.touch(), run.emit("turn-start", { role })),
-      text: ({ text, role, blocked }) =>
-        !run.ended && (run.touch(), run.emit("text-message", blocked ? { text, role, blocked: true } : { text, role })),
-      transcriptPartial: (text) => !run.ended && (run.touch(), run.emit("voice-transcript-partial", { text })),
-      transcriptFinal: (text) => !run.ended && (run.touch(), run.emit("voice-transcript-final", { text })),
-      userMessage: ({ text, message_id }) => !run.ended && run.emit("voice-user-message", { text, message_id }),
-      interrupted: ({ reason, generation_id }) =>
-        !run.ended && (run.touch(), run.emit("voice-interrupted", { reason, generation_id })),
-      diagnosis: (message) => !run.ended && run.emit("diagnosis-complete", { message }),
+      turnPartial: ({ turn_id, text }) => relay("voice-transcript-partial", { turn_id, text }),
+      turnFinal: ({ turn_id, text }) => relay("voice-transcript-final", { turn_id, text }),
+      userMessage: ({ turn_id, text, message_id }) => relay("voice-user-message", { turn_id, text, message_id }),
       // The guardrail refused the student's turn; the refusal is shown, never spoken.
-      turnBlocked: (message) => !run.ended && (run.touch(), run.emit("voice-turn-blocked", { message })),
+      turnBlocked: ({ turn_id, message }) => relay("voice-turn-blocked", { turn_id, message }),
       // Speech was heard but nothing usable came of it; no request was made for it.
-      turnDropped: (reason) => !run.ended && (run.touch(), run.emit("voice-turn-dropped", { reason })),
+      turnDropped: ({ turn_id, reason }) => relay("voice-turn-dropped", { turn_id, reason }),
+      // `turn_id` is the student turn the reply answers; absent for a reply with no student turn.
+      replyStart: ({ generation_id, turn_id }) => relay("voice-reply-start", withTurn({ generation_id }, turn_id)),
+      replyText: ({ generation_id, text, blocked }) =>
+        relay("voice-reply-text", blocked ? { generation_id, text, blocked: true } : { generation_id, text }),
+      replyEnd: ({ generation_id, text, turn_id }) => relay("voice-reply-end", withTurn({ generation_id, text }, turn_id)),
+      replySaved: ({ generation_id, message_id }) => relay("voice-reply-saved", { generation_id, message_id }),
+      audio: (data, generation_id) => relay("audio-chunk", { generation_id, data }),
+      // A rewrite names the one generation it replaces.
+      interrupted: ({ generation_id, reason, superseded_generation_id }) =>
+        relay(
+          "voice-interrupted",
+          superseded_generation_id === undefined
+            ? { generation_id, reason }
+            : { generation_id, reason, superseded_generation_id },
+        ),
+      diagnosis(message) {
+        if (run.ended) return;
+        run.emit("diagnosis-complete", { message });
+      },
       ready() {
         if (run.ended || run.ready) return;
         run.ready = true;
         run.announceStarted();
       },
       // Recoverable problem; the run continues.
-      error: (message) => !run.ended && run.emit("nova-error", { error: message }),
+      error: (message, code = "voice_error") => !run.ended && run.control("voice-error", { code, message }),
       ended: ({ reason, message }) => run.finish({ reason, message }),
       // Terminal problem: the specific message is shown, then the run ends once.
       failed: ({ reason, message }) => run.finish({ reason, message }, { error: true }),
     },
   };
+
+  function relay(name, payload) {
+    if (run.ended && !run.draining) return;
+    run.touch();
+    run.emit(name, payload);
+  }
+  function withTurn(payload, turnId) {
+    return turnId === undefined || turnId === null ? payload : { ...payload, turn_id: turnId };
+  }
+  // While detached: keep state-changing events in order, merging adjacent deltas of one reply.
+  function bufferMissed(name, payload) {
+    const last = run.missed[run.missed.length - 1];
+    if (
+      name === "voice-reply-text" &&
+      last &&
+      last[0] === name &&
+      last[1].generation_id === payload.generation_id &&
+      last[1].blocked === payload.blocked
+    ) {
+      if (last[1].text.length + payload.text.length <= MAX_MISSED_TEXT_CHARS) {
+        last[1] = { ...last[1], text: last[1].text + payload.text };
+      }
+      return;
+    }
+    run.missed.push([name, payload]);
+    if (run.missed.length > MAX_MISSED_EVENTS) run.missed.shift();
+  }
+  function logStopFailure(err) {
+    logger.warn("Voice adapter stop failed", { component: "voice", error: err && err.message });
+  }
   return run;
 }
 
@@ -214,16 +294,20 @@ function attachVoiceHandlers(socket, deps) {
 
   // Failure before a run exists: show the specific error, then end so the
   // current client releases the microphone without replacing the message.
-  function failStart(message, reason, extra = {}) {
-    socket.emit("nova-error", { error: message, ...extra });
-    socket.emit("voice-session-ended", { reason, message });
+  function failStart(message, reason, attemptId) {
+    const tag = attemptId ? { attempt_id: attemptId } : {};
+    socket.emit("voice-error", { code: reason, message, ...tag });
+    socket.emit("voice-session-ended", { reason, message, ...tag });
   }
 
   // A rejected attempt must not disturb a run that is already active on this
   // socket: only the error is shown, and no terminal event is sent.
-  function reject(message, reason, extra = {}) {
-    if (owns(current)) socket.emit("nova-error", { error: message, ...extra });
-    else failStart(message, reason, extra);
+  function reject(message, reason, attemptId) {
+    if (owns(current)) {
+      socket.emit("voice-error", { code: reason, message, ...(attemptId ? { attempt_id: attemptId } : {}) });
+    } else {
+      failStart(message, reason, attemptId);
+    }
   }
 
   // What a start for this key would do right now. Evaluated synchronously, so the
@@ -231,6 +315,8 @@ function attachVoiceHandlers(socket, deps) {
   function classify(key, ids, mine) {
     let existing = registry.get(key);
     if (existing && existing.pending) return existing === mine.reservation ? { kind: "fresh" } : { kind: "conflict" };
+    // A stopped run is still flushing its final saves: the chat stays reserved until it settles.
+    if (existing && existing.draining) return { kind: "conflict" };
     if (existing && existing.ended) {
       registry.delete(key, existing);
       existing = undefined;
@@ -254,51 +340,41 @@ function attachVoiceHandlers(socket, deps) {
     if (startedAt - lastStart < SESSION_RESTART_DEBOUNCE_MS) return;
     lastStart = startedAt;
 
+    const attemptId = parseAttemptId(payload);
+    if (!attemptId) {
+      reject("Voice start requires an attempt_id", "invalid_request");
+      return;
+    }
     let ids;
     try {
       ids = pickSessionIds(payload);
     } catch (err) {
-      reject(err.message, "invalid_request");
+      reject(err.message, "invalid_request", attemptId);
       return;
     }
     if (!socket.userEmail) {
-      reject(ACCESS_DENIED, "access_denied");
+      reject(ACCESS_DENIED, "access_denied", attemptId);
       return;
     }
     if (attempt) {
-      socket.emit("nova-error", { error: "Voice is already starting." });
+      socket.emit("voice-error", { code: "already_starting", message: "Voice is already starting.", attempt_id: attemptId });
       return;
     }
 
     const key = `${socket.userId}:${ids.session_id}`;
-    const mine = { cancelled: false, controller: new AbortController(), key, reservation: null, claimed: null };
+    const mine = { attemptId, cancelled: false, controller: new AbortController(), key, reservation: null, claimed: null };
     const decision = classify(key, ids, mine);
     if (decision.kind === "conflict") {
-      reject(CONFLICT, "conflict");
+      reject(CONFLICT, "conflict", attemptId);
       return;
     }
     if (decision.kind === "mismatch") {
-      reject("This chat's voice session was started for a different patient or group.", "context_mismatch");
+      reject("This chat's voice session was started for a different patient or group.", "context_mismatch", attemptId);
       return;
-    }
-
-    // What the client says it can play; an unknown or oversized list is ignored rather than trusted.
-    const capabilities = Array.isArray(payload && payload.capabilities)
-      ? payload.capabilities.filter((c) => typeof c === "string").slice(0, 16)
-      : [];
-
-    // A detached run keeps its mode, so a client that cannot play it must not take it over.
-    if (decision.kind === "claim") {
-      const unsupported = clientRequirementError(decision.run.module, capabilities);
-      if (unsupported) {
-        reject(unsupported.message, unsupported.reason, { reason: unsupported.reason });
-        return;
-      }
     }
 
     // Reserve before the first await so a second window cannot start the same chat.
     attempt = mine;
-    mine.capabilities = capabilities;
     if (decision.kind === "fresh") {
       mine.reservation = { key, pending: true, ended: false, socket };
       registry.set(key, mine.reservation);
@@ -324,7 +400,7 @@ function attachVoiceHandlers(socket, deps) {
         userEmail: socket.userEmail,
         sessionId: ids.session_id,
       });
-      reject(ACCESS_DENIED, "access_denied");
+      reject(ACCESS_DENIED, "access_denied", mine.attemptId);
       return;
     }
 
@@ -335,7 +411,7 @@ function attachVoiceHandlers(socket, deps) {
     } catch (err) {
       if (mine.cancelled) return;
       const message = err instanceof VoiceContextError ? err.message : "Voice context could not be loaded";
-      reject(message, "context_failed");
+      reject(message, "context_failed", mine.attemptId);
       return;
     }
     if (mine.cancelled) return;
@@ -343,25 +419,19 @@ function attachVoiceHandlers(socket, deps) {
     // Decide again with fresh state: the detached run may have expired or been reaped meanwhile.
     const decision = classify(key, ids, mine);
     if (decision.kind === "conflict") {
-      reject(CONFLICT, "conflict");
+      reject(CONFLICT, "conflict", mine.attemptId);
       return;
     }
     if (decision.kind === "mismatch") {
-      reject("This chat's voice session was started for a different patient or group.", "context_mismatch");
+      reject("This chat's voice session was started for a different patient or group.", "context_mismatch", mine.attemptId);
       return;
     }
 
     if (decision.kind === "claim") {
       const run = decision.run;
-      const unsupported = clientRequirementError(run.module, mine.capabilities || []);
-      if (unsupported) {
-        // mine.claimed stays set, so releaseAttempt frees the claim and the run stays detached.
-        reject(unsupported.message, unsupported.reason, { reason: unsupported.reason });
-        return;
-      }
       mine.claimed = null;
       if (owns(current) && current !== run) current.finish({ reason: "replaced" }, { notify: false });
-      run.attach(socket);
+      run.attach(socket, mine.attemptId);
       current = run;
       try {
         run.adapter.setToken(socket.token);
@@ -372,23 +442,24 @@ function attachVoiceHandlers(socket, deps) {
     }
 
     let adapter;
+    let descriptor;
     try {
-      adapter = createAdapter({
-        context, ids, userId: socket.userId, token: socket.token, capabilities: mine.capabilities || [],
-      });
+      ({ adapter, descriptor } = createAdapter({ context, ids, userId: socket.userId, token: socket.token }));
     } catch (err) {
       if (err instanceof VoiceUnavailableError) {
-        reject(err.message, err.reason || "unsupported_mode", { reason: err.reason });
+        reject(err.message, err.reason || "unsupported_mode", mine.attemptId);
       } else {
         logger.error("Voice adapter creation failed", { component: "voice", error: err.message });
-        reject("Failed to start voice system", "start_failed");
+        reject("Failed to start voice system", "start_failed", mine.attemptId);
       }
       return;
     }
 
     // The new run replaces whatever this socket was running.
     if (owns(current)) current.finish({ reason: "replaced" }, { notify: false });
-    const run = createRun({ key, ids, adapter, context, socket, registry, now, logger });
+    const run = createRun({
+      key, ids, attemptId: mine.attemptId, adapter, descriptor, context, socket, registry, now, logger,
+    });
     registry.set(key, run);
     mine.reservation = null;
     current = run;
@@ -408,9 +479,25 @@ function attachVoiceHandlers(socket, deps) {
     }
   }
 
-  function onStop() {
-    cancelAttempt();
-    if (owns(current)) current.finish({ reason: "client_stop" });
+  // A stop names the attempt it ends: it never touches a later one. A start that has no run yet is
+  // cancelled and acknowledged with `voice-session-ended {reason: "cancelled"}`; a running one is
+  // finished gracefully, so its final saves are relayed first.
+  function onStop(payload) {
+    const attemptId = parseAttemptId(payload);
+    if (!attemptId) return;
+    if (owns(current) && current.attemptId === attemptId) {
+      cancelAttempt();
+      current.finish({ reason: "client_stop" }, { graceful: true });
+      return;
+    }
+    if (attempt && attempt.attemptId === attemptId) {
+      cancelAttempt();
+      socket.emit("voice-session-ended", {
+        reason: "cancelled",
+        message: "Voice start was cancelled.",
+        attempt_id: attemptId,
+      });
+    }
   }
 
   const onRun = (fn) => (...args) => {
@@ -419,23 +506,25 @@ function attachVoiceHandlers(socket, deps) {
     fn(current.adapter, ...args);
   };
 
-  START_EVENTS.forEach((name) => socket.on(name, (payload) => onStart(payload).catch((err) => {
+  socket.on("start-voice-session", (payload) => onStart(payload).catch((err) => {
     logger.error("Voice start failed", { component: "voice", error: err.message });
-    reject("Failed to start voice system", "start_failed");
-  })));
-  STOP_EVENTS.forEach((name) => socket.on(name, onStop));
+    reject("Failed to start voice system", "start_failed", parseAttemptId(payload));
+  }));
+  socket.on("stop-voice-session", onStop);
 
   socket.on("audio-input", onRun((adapter, msg) => {
-    if (msg && typeof msg.data === "string") adapter.sendAudio(msg.data);
+    if (msg && typeof msg.data === "string" && msg.data) adapter.sendAudio(msg.data);
   }));
   socket.on("end-audio", onRun((adapter) => adapter.endAudio()));
   socket.on("text-input", onRun((adapter, msg) => {
     if (msg && typeof msg.text === "string") adapter.sendText(msg.text);
   }));
 
-  // Id tokens expire mid-session; accept a replacement for the same user only.
-  // Failures are recoverable and never end the run.
+  // Id tokens expire mid-session; accept a replacement for the same user only. The browser adopts
+  // the new token only once `token-refreshed` says it was accepted. Failures are recoverable and
+  // never end the run.
   socket.on("refresh-token", async (msg) => {
+    const tag = () => (owns(current) ? { attempt_id: current.attemptId } : {});
     try {
       const token = msg && msg.token;
       if (typeof token !== "string" || !token) throw new Error("missing token");
@@ -443,9 +532,10 @@ function attachVoiceHandlers(socket, deps) {
       if (decoded.sub !== socket.userId || decoded.email !== socket.userEmail) throw new Error("user mismatch");
       socket.token = token;
       if (owns(current)) current.adapter.setToken(token);
+      socket.emit("token-refreshed", tag());
     } catch (err) {
       logger.warn("Token refresh rejected", { component: "voice", error: err.message });
-      socket.emit("nova-error", { error: "Token refresh failed", code: "token_refresh_failed" });
+      socket.emit("voice-error", { code: "token_refresh_failed", message: "Token refresh failed", ...tag() });
     }
   });
 

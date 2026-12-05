@@ -8,12 +8,12 @@ const { verifySessionOwnership } = require("./session-auth");
 const logger = require("./logger");
 const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
 const { fetchVoiceContext } = require("./voice/context");
-const { createVoiceAdapter } = require("./voice/factory");
+const { createVoice } = require("./voice/modules");
 const { createStreamRouter } = require("./voice/stream-routes");
 const { createStreamCallbackHandler } = require("./stream-callback");
 const { createTextGenerationHandler, DEFAULT_DEADLINE_MS } = require("./text-stream");
 const { attachVoiceHandlers, createVoiceRegistry } = require("./voice/session");
-const { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_DISCONNECT_GRACE_MS, DEFAULT_START_TIMEOUT_MS } = require("./voice/contract");
+const { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_DISCONNECT_GRACE_MS, DEFAULT_START_TIMEOUT_MS, DEFAULT_STOP_GRACE_MS } = require("./voice/contract");
 
 const PORT = process.env.PORT || 80;
 
@@ -38,6 +38,8 @@ const voiceConfig = {
   requestTimeoutMs: positiveMs(process.env.TEXT_GENERATION_TIMEOUT_MS, DEFAULT_DEADLINE_MS),
   pythonCmd: process.env.PYTHON_CMD || "python3",
   startTimeoutMs: positiveMs(process.env.VOICE_START_TIMEOUT_MS, DEFAULT_START_TIMEOUT_MS),
+  // How long a module may flush its final saves after the student stops.
+  stopGraceMs: positiveMs(process.env.VOICE_STOP_GRACE_MS, DEFAULT_STOP_GRACE_MS),
   baseEnv: process.env,
 };
 
@@ -222,13 +224,12 @@ io.on("connection", (socket) => {
         voiceRegion: voiceConfig.voiceRegion,
         callbackToken: streamCallbackToken,
       }),
-    createAdapter: ({ context, ids, userId, token, capabilities }) =>
-      createVoiceAdapter({
+    createAdapter: ({ context, ids, userId, token }) =>
+      createVoice({
         context,
         ids,
         userId,
         token,
-        capabilities,
         config: voiceConfig,
         deps: { getStsCredentials, spawn },
       }),
@@ -250,14 +251,14 @@ io.on("connection", (socket) => {
   let ttsProcess = null;
   let ttsReady = false;
   let ttsTimeout = null;
-
+  let previewGeneration = 0; // one generation per preview run, as audio-chunk carries elsewhere
   socket.on("voice-preview", (config = {}) => {
     console.log("🎙️ Voice preview requested:", config.voice_id);
 
     // Rate limit check
     if (isRateLimited(socket.id)) {
       console.log("⚠️ Voice preview rate limited for:", socket.id);
-      socket.emit("nova-error", { error: "Rate limit exceeded. Please wait before starting another voice preview." });
+      socket.emit("voice-error", { code: "rate_limited", message: "Rate limit exceeded. Please wait before starting another voice preview." });
       return;
     }
 
@@ -268,6 +269,7 @@ io.on("connection", (socket) => {
       ttsProcess = null;
     }
     ttsReady = false;
+    previewGeneration += 1;
 
     // Record this voice preview request for rate limiting
     recordVoicePreview(socket.id);
@@ -283,7 +285,7 @@ io.on("connection", (socket) => {
       });
     } catch (error) {
       console.error("❌ Failed to spawn TTS process:", error.message);
-      socket.emit("nova-error", { error: "Failed to start voice preview" });
+      socket.emit("voice-error", { code: "preview_start_failed", message: "Failed to start voice preview" });
       return;
     }
 
@@ -310,14 +312,14 @@ io.on("connection", (socket) => {
         try {
           const msg = JSON.parse(line);
           if (msg.type === "audio") {
-            socket.emit("audio-chunk", { data: msg.data });
+            socket.emit("audio-chunk", { generation_id: previewGeneration, data: msg.data });
           } else if (msg.type === "ready") {
             ttsReady = true;
             socket.emit("voice-preview-ready", {});
           } else if (msg.type === "done") {
             socket.emit("voice-preview-done", {});
           } else if (msg.type === "error") {
-            socket.emit("nova-error", { error: msg.error });
+            socket.emit("voice-error", { code: "preview_failed", message: msg.error });
           }
         } catch {
           console.log("[tts]", line);
@@ -331,7 +333,7 @@ io.on("connection", (socket) => {
 
     ttsProcess.on("error", (error) => {
       console.error("❌ TTS process error:", error.message);
-      socket.emit("nova-error", { error: "Voice preview failed" });
+      socket.emit("voice-error", { code: "preview_failed", message: "Voice preview failed" });
     });
 
     ttsProcess.on("close", (code) => {

@@ -1,11 +1,11 @@
 /**
  * Browser detection utilities.
- * Used for feature compatibility hints (e.g., WebRTC voice mode).
+ * Used for feature compatibility hints (e.g., voice mode).
  */
 
 /**
  * Returns true if the browser is Chromium-based (Chrome, Edge, Brave, Opera, Arc, etc.)
- * Voice mode (WebRTC) works best on Chromium browsers.
+ * Voice mode works best on Chromium browsers.
  */
 export function isChromiumBrowser(): boolean {
   const ua = navigator.userAgent;
@@ -22,7 +22,7 @@ export function isFirefox(): boolean {
 }
 
 /**
- * Returns true if the browser supports WebRTC voice mode well.
+ * Returns true if the browser supports voice mode well.
  * Currently only Chromium-based browsers are fully supported.
  */
 export function supportsVoiceMode(): boolean {

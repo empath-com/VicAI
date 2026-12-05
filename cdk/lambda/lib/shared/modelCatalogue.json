@@ -1,5 +1,10 @@
 {
   "version": "2026-12-03.1",
+  "voice_modules": {
+    "voice_llm": {"model_purpose": "voice_llm"},
+    "voice_tts": {"model_purpose": null}
+  },
+  "default_voice_module": "voice_llm",
   "purposes": ["base", "debrief", "matching", "empathy_judge", "empathy_sample", "analytics", "voice_llm"],
   "defaults": {
     "base": "claude-sonnet-4-6",

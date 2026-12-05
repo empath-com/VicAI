@@ -3,13 +3,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createTtsPipelineAdapter } = require("../voice/adapters/tts-pipeline");
+const { createTtsPipelineAdapter } = require("../voice/modules/tts/pipeline");
 const { createStreamRouter, newRequestId } = require("../voice/stream-routes");
 const { createStreamCallbackHandler } = require("../stream-callback");
 const { createTextGenerationHandler } = require("../text-stream");
-const { createVoiceAdapter, VoiceUnavailableError, CLIENT_UPDATE } = require("../voice/factory");
-const { createAudioQueue, synthesizeSpeech } = require("../voice/speech-io");
-const { SentenceAccumulator, stripVocalCues, formatVocalCuesForDisplay } = require("../voice/speech-text");
+const { createVoice } = require("../voice/modules");
+const { VoiceUnavailableError } = require("../voice/errors");
+const { createAudioQueue, synthesizeSpeech } = require("../voice/modules/tts/speech-io");
+const { SentenceAccumulator, stripVocalCues, formatVocalCuesForDisplay } = require("../voice/modules/tts/speech-text");
 
 const IDS = { simulation_group_id: "g1", session_id: "s1", patient_id: "p1" };
 const POLLY = { voice_id: "Tiffany", engine: "generative", language_code: "en-US", region: "ca-central-1" };
@@ -34,10 +35,12 @@ function sinkRecorder() {
     sink: {
       ready: rec("ready"),
       audio: (data, generation) => events.push(["audio", { data, generation }]),
-      turnStart: rec("turnStart"),
-      text: rec("text"),
-      transcriptPartial: rec("partial"),
-      transcriptFinal: rec("final"),
+      replyStart: rec("replyStart"),
+      replyText: rec("replyText"),
+      replyEnd: rec("replyEnd"),
+      replySaved: rec("replySaved"),
+      turnPartial: rec("partial"),
+      turnFinal: rec("final"),
       userMessage: rec("userMessage"),
       interrupted: rec("interrupted"),
       diagnosis: rec("diagnosis"),
@@ -136,7 +139,7 @@ async function setup({ aws = makeAws(), fetchImpl, context = CONTEXT, streamGrac
 }
 
 const audio = (bytes = 3200) => Buffer.alloc(bytes).toString("base64");
-const assistant = (t) => t.rec.of("text").filter((x) => x.role === "assistant").map((x) => x.text);
+const assistant = (t) => t.rec.of("replyText").map((x) => x.text);
 
 test("a spoken turn is sent after silence, with its own request ID, and the reply is spoken in order", async () => {
   const t = await setup();
@@ -152,8 +155,7 @@ test("a spoken turn is sent after silence, with its own request ID, and the repl
   assert.match(t.requests[0].url, /stream=true&stream_callback_url=http%3A%2F%2Fself&request_id=[A-Za-z0-9_-]{16,64}&voice_turn=true$/);
   assert.deepEqual(JSON.parse(t.requests[0].init.body), { message_content: "I have a headache." });
   assert.equal(t.requests[0].init.headers.Authorization, "tok");
-  assert.deepEqual(t.rec.of("final"), ["I have a headache."]);
-  assert.deepEqual(t.rec.of("text")[0], { text: "I have a headache.", role: "user" });
+  assert.deepEqual(t.rec.of("final"), [{ turn_id: "t1", text: "I have a headache." }]);
 
   assert.equal(t.router.has(t.id()), true);
   t.send(0, { type: "user_message", message_id: "m1" });
@@ -162,14 +164,18 @@ test("a spoken turn is sent after silence, with its own request ID, and the repl
   t.send(0, { type: "end" });
   await tick(60);
 
-  assert.deepEqual(t.rec.of("userMessage"), [{ text: "I have a headache.", message_id: "m1" }]);
-  assert.equal(assistant(t).join(" ").includes("(sighs)"), true);
+  assert.deepEqual(t.rec.of("userMessage"), [{ turn_id: "t1", text: "I have a headache.", message_id: "m1" }]);
+  assert.equal(assistant(t).join("").includes("(sighs)"), true);
   assert.equal(t.aws.polly.calls.every((c) => !c.Text.includes("sighs") && c.OutputFormat === "pcm" && c.SampleRate === "16000"), true);
   assert.equal(t.aws.polly.calls[0].VoiceId, "Tiffany");
   assert.equal(t.aws.polly.calls[0].Engine, "generative");
   assert.ok(t.rec.of("audio").length > 0);
-  assert.ok(t.rec.of("audio").every((c) => c.generation === 1));
-  assert.equal(t.rec.of("turnStart").filter((r) => r === "assistant").length, 1);
+  assert.ok(t.rec.of("audio").every((c) => c.generation === 2));
+  assert.deepEqual(t.rec.of("replyStart"), [{ generation_id: 2, turn_id: "t1" }]);
+  assert.deepEqual(t.rec.of("replyEnd").map((r) => r.generation_id), [2]);
+  assert.equal(t.rec.of("replyEnd")[0].text, assistant(t).join(""));
+  t.send(0, { type: "ai_message", message_id: "m2" });
+  assert.deepEqual(t.rec.of("replySaved"), [{ generation_id: 2, message_id: "m2" }]);
 });
 
 test("end-audio drains Transcribe and completes the turn without waiting for silence", async () => {
@@ -180,7 +186,7 @@ test("end-audio drains Transcribe and completes the turn without waiting for sil
   await tick(10);
   t.adapter.endAudio();
   await tick(50);
-  assert.deepEqual(t.rec.of("final"), ["Hello doctor."]);
+  assert.deepEqual(t.rec.of("final"), [{ turn_id: "t1", text: "Hello doctor." }]);
   assert.equal(t.requests.length, 1);
 });
 
@@ -214,7 +220,7 @@ test("a turn with nothing usable is reported as dropped and sends no request", a
   await tick();
   t.adapter.endAudio();
   await tick(40);
-  assert.deepEqual(t.rec.of("turnDropped"), ["no_speech"]);
+  assert.deepEqual(t.rec.of("turnDropped"), [{ turn_id: "t1", reason: "no_speech" }]);
   assert.equal(t.requests.length, 0);
 });
 
@@ -236,7 +242,7 @@ test("speech during a reply interrupts it: generation increases and stale chunks
   await tick();
   t.aws.say(t.aws.streams[0], "wait", true);
   await tick(5);
-  assert.deepEqual(t.rec.of("interrupted"), [{ reason: "barge_in", generation_id: 2 }]);
+  assert.deepEqual(t.rec.of("interrupted"), [{ reason: "barge_in", generation_id: 3 }]);
   t.send(0, { type: "chunk", content: "Late chunk. " });
   t.send(0, { type: "end" });
   await tick(250);
@@ -255,7 +261,7 @@ test("a barge-in during playback still receives user_message and session_complet
   await tick(5);
   t.send(0, { type: "user_message", message_id: "m9" });
   t.send(0, { type: "session_complete" });
-  assert.deepEqual(t.rec.of("userMessage"), [{ text: "first", message_id: "m9" }]);
+  assert.deepEqual(t.rec.of("userMessage"), [{ turn_id: "t1", text: "first", message_id: "m9" }]);
   assert.deepEqual(t.rec.of("diagnosis"), ["Session completed successfully"]);
 });
 
@@ -291,7 +297,8 @@ test("the turn queue is bounded and an overflowing turn is reported and dropped"
   for (let i = 0; i < 7; i += 1) t.adapter.sendText(`turn ${i}`);
   await tick();
   assert.equal(t.requests.length, 1);
-  assert.equal(t.rec.of("error").length, 2);
+  assert.equal(t.rec.of("turnDropped").length, 2);
+  assert.ok(t.rec.of("turnDropped").every((d) => d.reason === "queue_full"));
 });
 
 test("no request starts while the student is speaking; it starts after the turn is committed", async () => {
@@ -367,7 +374,7 @@ test("Polly results completing out of order are emitted in sentence order with t
   t.send(0, { type: "chunk", content: "First sentence. Second sentence." });
   t.send(0, { type: "end" });
   await tick(120);
-  assert.deepEqual(assistant(t), ["First sentence.", "Second sentence."]);
+  assert.deepEqual(assistant(t), ["First sentence.", " Second sentence."]);
   const bytes = t.rec.of("audio").map((c) => Buffer.from(c.data, "base64")[0]);
   assert.deepEqual(bytes, [1, 2]);
 });
@@ -391,10 +398,11 @@ test("a blocked turn shows the refusal exactly, calls no Polly, and sends no stu
   await tick(30);
   assert.equal(t.aws.polly.calls.length, 0);
   assert.deepEqual(t.rec.of("userMessage"), []);
-  assert.deepEqual(t.rec.events.filter((e) => e[0] !== "ready"), [
-    ["turnStart", "assistant"],
-    ["text", { text: "I can't help with that.", role: "assistant", blocked: true }],
-    ["turnBlocked", "I can't help with that."],
+  assert.deepEqual(t.rec.events.filter((e) => e[0] !== "ready" && e[0] !== "final"), [
+    ["replyStart", { generation_id: 2, turn_id: "t1" }],
+    ["replyText", { generation_id: 2, text: "I can't help with that.", blocked: true }],
+    ["turnBlocked", { turn_id: "t1", message: "I can't help with that." }],
+    ["replyEnd", { generation_id: 2, text: "I can't help with that.", turn_id: "t1" }],
   ]);
 });
 
@@ -469,7 +477,10 @@ test("renewal hands frames to a new stream; its finals wait behind the old strea
   assert.deepEqual(t.rec.of("final"), []);
   t.aws.say(t.aws.streams[0], "my chest hurts", false);
   await waitFor(() => t.rec.of("final").length === 2, 2000);
-  assert.deepEqual(t.rec.of("final"), ["my chest hurts", "my chest hurts and my arm."]);
+  assert.deepEqual(t.rec.of("final"), [
+    { turn_id: "t1", text: "my chest hurts" },
+    { turn_id: "t1", text: "my chest hurts and my arm." },
+  ]);
   t.adapter.endAudio();
   await waitFor(() => t.requests.length === 1, 3000);
   assert.deepEqual(JSON.parse(t.requests[0].init.body), { message_content: "my chest hurts and my arm." });
@@ -593,7 +604,7 @@ test("a stalled Polly body hits the deadline, is reported once, and does not blo
   t.send(0, { type: "end" });
   t.send(0, { type: "session_complete" });
   await waitFor(() => t.rec.of("diagnosis").length === 1, 1000);
-  assert.deepEqual(assistant(t), ["First one.", "Second one."]);
+  assert.deepEqual(assistant(t), ["First one.", " Second one."]);
   assert.equal(t.rec.of("error").length, 1);
   assert.equal(t.rec.of("audio").length, 0);
   assert.equal(t.aws.polly.signals.every((s) => s.aborted), true);
@@ -627,7 +638,7 @@ test("typed text during a reply interrupts it with reason typed, then is sent", 
   t.send(0, { type: "chunk", content: "One long sentence here. " });
   await tick(5);
   t.adapter.sendText("second");
-  assert.deepEqual(t.rec.of("interrupted"), [{ reason: "typed", generation_id: 2 }]);
+  assert.deepEqual(t.rec.of("interrupted"), [{ reason: "typed", generation_id: 3 }]);
   await waitFor(() => t.requests.length === 2);
   assert.deepEqual(JSON.parse(t.requests[1].init.body), { message_content: "second" });
 });
@@ -662,7 +673,7 @@ test("speech while audio already sent may still be playing interrupts, and not a
   await tick();
   u.aws.say(u.aws.streams[0], "wait", true);
   await tick(5);
-  assert.deepEqual(u.rec.of("interrupted"), [{ reason: "barge_in", generation_id: 2 }]);
+  assert.deepEqual(u.rec.of("interrupted"), [{ reason: "barge_in", generation_id: 3 }]);
 });
 
 test("a correlated error callback ends the turn: the error is shown and nothing further is spoken", async () => {
@@ -687,7 +698,7 @@ test("an end whose text extends what streamed has only the missing tail spoken",
   t.send(0, { type: "chunk", content: "Hello there. How are" });
   t.send(0, { type: "end", content: "Hello there. How are you?" });
   await tick(60);
-  assert.deepEqual(assistant(t), ["Hello there.", "How are you?"]);
+  assert.deepEqual(assistant(t), ["Hello there.", " How are you?"]);
 });
 
 test("an end whose text contradicts what streamed shows the authoritative reply and drops the rest", async () => {
@@ -699,6 +710,31 @@ test("an end whose text contradicts what streamed shows the authoritative reply 
   await tick(160);
   assert.deepEqual(assistant(t), ["Something (calmly) different."]);
   assert.equal(t.rec.of("audio").length, 0);
+});
+
+test("an authoritative end that contradicts a started reply interrupts it and restarts under a new id", async () => {
+  const t = await setup();
+  t.adapter.sendText("hi");
+  await tick();
+  t.send(0, { type: "chunk", content: "Hello there. " });
+  await waitFor(() => t.rec.of("audio").length > 0);
+  t.send(0, { type: "end", content: "Something different." });
+  await waitFor(() => t.rec.of("replyEnd").length === 2);
+  assert.deepEqual(t.rec.of("interrupted"), [{ generation_id: 3, reason: "rewrite", superseded_generation_id: 2 }]);
+  assert.deepEqual(t.rec.of("replyStart").map((r) => [r.generation_id, r.turn_id]), [[2, "t1"], [3, "t1"]]);
+  assert.equal(t.rec.of("replyEnd")[1].text, "Something different.");
+});
+
+test("a saved id that arrives before the reply starts is delivered once the reply exists", async () => {
+  const t = await setup({ aws: makeAws({ pollyDelay: () => 80 }) });
+  t.adapter.sendText("hi");
+  await tick();
+  t.send(0, { type: "end", content: "Hello there." });
+  t.send(0, { type: "ai_message", message_id: "m9" });
+  await waitFor(() => t.rec.of("replySaved").length === 1);
+  const started = t.rec.of("replyStart");
+  assert.equal(started.length, 1);
+  assert.deepEqual(t.rec.of("replySaved"), [{ generation_id: started[0].generation_id, message_id: "m9" }]);
 });
 
 test("blocked text that grows without end is capped and reported", async () => {
@@ -740,40 +776,17 @@ test("the callback handler delivers overlapping typed and voice requests to thei
   assert.deepEqual(voice, [{ type: "chunk", content: "v" }]);
 });
 
-test("an untagged callback reaches a typed request only when it is the single open request for the chat", () => {
+test("a callback without request_id is refused and reaches no sink", () => {
   const routes = createStreamRouter();
   const handler = createStreamCallbackHandler({ getToken: () => "sek", routes, logger: quiet });
-  const typed = [];
-  const voice = [];
-  const post = (data) => handler({ headers: { "x-callback-token": "sek" }, body: { session_id: "s1", data } }, fakeRes());
-
-  // A retired or unknown tagged request never falls through to the legacy path.
-  routes.register("typed-a-0000000000001", "s1", (d) => typed.push(d), { typed: true });
-  handler({ headers: { "x-callback-token": "sek" }, body: { session_id: "s1", request_id: "retired-request-id-0001", data: { type: "chunk", content: "tagged" } } }, fakeRes());
-  assert.deepEqual(typed, []);
-
-  post({ type: "chunk", content: "alone" });
-  assert.deepEqual(typed, [{ type: "chunk", content: "alone" }]);
-
-  // A second typed tab, or a voice turn, makes the owner ambiguous: dropped for everyone.
-  const offVoice = routes.register("voice-a-00000000000001", "s1", (d) => voice.push(d));
-  post({ type: "chunk", content: "overlap voice" });
-  offVoice();
-  routes.register("typed-b-0000000000001", "s1", (d) => typed.push(d), { typed: true });
-  post({ type: "chunk", content: "overlap typed" });
-  assert.equal(typed.length, 1);
-  assert.deepEqual(voice, []);
-});
-
-test("an untagged callback is never delivered to a voice sink, even the only registration", () => {
-  const routes = createStreamRouter();
-  const handler = createStreamCallbackHandler({ getToken: () => "sek", routes, logger: quiet });
-  const voice = [];
-  routes.register("voice-only-000000000001", "s1", (d) => voice.push(d));
-  const res = fakeRes();
-  handler({ headers: { "x-callback-token": "sek" }, body: { session_id: "s1", data: { type: "chunk", content: "x" } } }, res);
-  assert.equal(res.code, 200);
-  assert.deepEqual(voice, []);
+  const seen = [];
+  routes.register("only-registration-0001", "s1", (d) => seen.push(d));
+  for (const request_id of [undefined, 5, ""]) {
+    const res = fakeRes();
+    handler({ headers: { "x-callback-token": "sek" }, body: { session_id: "s1", request_id, data: { type: "chunk", content: "x" } } }, res);
+    assert.equal(res.code, 400);
+  }
+  assert.deepEqual(seen, []);
 });
 
 // ─── typed text-generation handler ────────────────────────────────────────────────────
@@ -843,19 +856,17 @@ test("the stream router refuses a duplicate ID, a wrong session, and unregisters
 
 // ─── factory gate ─────────────────────────────────────────────────────────────────
 
-test("voice_tts needs the client capability and a Polly region; the region comes from the context", () => {
+test("voice_tts needs a Polly region; the region comes from the context", () => {
   const config = { textGenerationEndpoint: "https://api", selfUrl: "http://self", streamRoutes: createStreamRouter() };
   const base = { ids: IDS, userId: "u1", token: "tok", config };
   assert.throws(
-    () => createVoiceAdapter({ ...base, context: CONTEXT, capabilities: [] }),
-    (e) => e instanceof VoiceUnavailableError && e.reason === "client_unsupported" && e.message === CLIENT_UPDATE,
+    () => createVoice({ ...base, context: { module: "voice_tts", polly: { ...POLLY, region: "" } } }),
+    (e) => e instanceof VoiceUnavailableError && e.reason === "unsupported_voice",
   );
-  assert.equal(CLIENT_UPDATE, "This voice mode needs an updated app.");
-  assert.throws(
-    () => createVoiceAdapter({ ...base, context: { module: "voice_tts", polly: { ...POLLY, region: "" } }, capabilities: ["voice_tts"] }),
-    (e) => e.reason === "unsupported_voice",
-  );
-  assert.ok(createVoiceAdapter({ ...base, context: CONTEXT, capabilities: ["voice_tts"] }));
+  const { adapter, descriptor } = createVoice({ ...base, context: CONTEXT });
+  assert.ok(adapter);
+  assert.equal(descriptor.input_format.sample_rate, 16000);
+  assert.equal(descriptor.output_format.sample_rate, 16000);
 });
 
 test("Polly and Transcribe use the context region, not the server's voice region", async () => {
@@ -870,7 +881,6 @@ test("Polly and Transcribe use the context region, not the server's voice region
   await adapter.start(sinkRecorder().sink);
   adapter.stop();
   assert.deepEqual(regions, ["ca-central-1"]);
-  assert.equal(adapter.outputFormat.sample_rate, 16000);
 });
 
 test("speech text helpers strip cues for Polly and show them as parentheticals", () => {

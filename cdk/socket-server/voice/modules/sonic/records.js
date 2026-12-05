@@ -16,8 +16,16 @@ function parseTransportRecord(record) {
   switch (type) {
     case "audio":
       return isString(record.data) ? { type, data: record.data } : null;
-    case "turn-start":
-      return isString(record.role) ? { type, role: record.role } : null;
+    case "assistant-turn-end":
+      return { type };
+    case "user-turn-start":
+      return Number.isInteger(record.turn) ? { type, turn: record.turn } : { type };
+    case "user-saved":
+      return isString(record.text) && isString(record.message_id)
+        ? { type, text: record.text, message_id: record.message_id, turn: Number.isInteger(record.turn) ? record.turn : undefined }
+        : null;
+    case "ai-saved":
+      return isString(record.message_id) ? { type, message_id: record.message_id } : null;
     case "user-text":
     case "diagnosis_complete":
       return isString(record.text) ? { type, text: record.text } : null;

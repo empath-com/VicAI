@@ -1,8 +1,9 @@
 "use strict";
 
 const crypto = require("crypto");
-const { READY_SENTINEL, DEFAULT_START_TIMEOUT_MS } = require("../contract");
-const { parseTransportRecord } = require("../records");
+const { DEFAULT_START_TIMEOUT_MS, DEFAULT_STOP_GRACE_MS } = require("../../contract");
+const { parseTransportRecord } = require("./records");
+const { createSonicTranslator } = require("./translator");
 
 const WS_OPEN = 1;
 
@@ -105,7 +106,7 @@ function buildInitConfig({ context, ids, userId, token, textGenerationEndpoint }
 }
 
 /** Validate and dispatch one agent message; malformed records are dropped, never thrown. */
-function dispatchAgentMessage(sink, data) {
+function dispatchAgentMessage(translator, data) {
   let raw;
   try {
     raw = JSON.parse(data.toString());
@@ -118,43 +119,12 @@ function dispatchAgentMessage(sink, data) {
     console.debug("Dropped malformed agent record");
     return;
   }
-  switch (msg.type) {
-    case "audio":
-      sink.audio(msg.data);
-      break;
-    case "user-turn-start":
-      sink.turnStart("user");
-      break;
-    case "turn-start":
-      sink.turnStart(msg.role);
-      break;
-    case "user-text":
-      sink.text({ text: msg.text, role: "user" });
-      break;
-    case "text":
-      sink.text({ text: msg.text, role: msg.role || "assistant" });
-      if (msg.text.includes(READY_SENTINEL)) sink.ready();
-      break;
-    case "diagnosis_complete":
-      sink.diagnosis(msg.text);
-      break;
-    case "diagnosis_verdict":
-      if (msg.verdict) sink.diagnosis("Session completed successfully");
-      break;
-    case "error":
-      if (msg.error === "session_timeout" || msg.error === "stream_error") {
-        sink.ended({ reason: msg.error, message: msg.message });
-      } else if (msg.error === "invalid_model") {
-        sink.failed({ reason: "invalid_model", message: "Voice model is not available" });
-      }
-      break;
-    default:
-      break;
-  }
+  translator.handle(msg);
 }
 
 function createAgentCoreAdapter({
   initConfig, agentArn, region, connect = connectToVoiceAgent, handshakeTimeoutMs = DEFAULT_START_TIMEOUT_MS,
+  stopGraceMs = DEFAULT_STOP_GRACE_MS,
 }) {
   let ws = null;
   let pendingWs = null; // socket still upgrading, so stop() can close it
@@ -207,10 +177,11 @@ function createAgentCoreAdapter({
         return;
       }
       ws = socket;
+      const translator = createSonicTranslator(sink, { onReady: () => sink.ready() });
 
       ws.on("message", (data) => {
         try {
-          dispatchAgentMessage(sink, data);
+          dispatchAgentMessage(translator, data);
         } catch (err) {
           console.warn("⚠️ Agent message handling failed:", err.message);
         }
@@ -224,7 +195,7 @@ function createAgentCoreAdapter({
 
       ws.on("error", (err) => {
         console.error("❌ Voice agent WebSocket error:", err.message);
-        sink.error(err.message);
+        sink.error(err.message, "agent_socket_error");
       });
 
       // The latest verified token, including one refreshed while connecting.
@@ -248,19 +219,40 @@ function createAgentCoreAdapter({
       latestToken = token;
       send({ type: "set_token", token });
     },
-    stop() {
+    // Graceful: ask the agent to end and wait for it to close its side, which it does only after its
+    // final saves; the socket is closed here if that takes longer than stopGraceMs.
+    stop({ graceful = false } = {}) {
       stopped = true;
       if (pendingWs) {
         closeQuietly(pendingWs);
         pendingWs = null;
       }
-      if (!ws) return;
-      try {
-        send({ type: "end_session" });
-        ws.close();
-      } catch {
-        // already closed
+      const socket = ws;
+      if (!socket) return undefined;
+      if (!graceful) {
+        try {
+          send({ type: "end_session" });
+          socket.close();
+        } catch {
+          // already closed
+        }
+        return undefined;
       }
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          closeQuietly(socket);
+          resolve();
+        }, stopGraceMs);
+        socket.once("close", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          send({ type: "end_session" });
+        } catch {
+          closeQuietly(socket);
+        }
+      });
     },
   };
 }

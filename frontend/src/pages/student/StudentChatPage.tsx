@@ -5,7 +5,7 @@ import UserAvatar from '@/components/UserAvatar';
 import { studentService, type StudentChatMessage as Message, type PatientDetail, type StudentCaseMaterial, type PatientFile, type AIDebriefData, type PersonaMedia } from '@/services/studentService';
 import { ArrowLeft, Mic, MicOff, Send, FileText, User, CheckCircle, X, Menu, Stethoscope, Flag, ChevronRight, ChevronLeft, Eye, Loader2, ArrowLeftIcon, RotateCcw} from 'lucide-react';
 import { SIMULATION_GROUP_COLOR_PALETTE, UI_COLORS } from '@/lib/colors';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, type Dispatch, type SetStateAction } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { SocketIOAudioClient, type VoiceSessionState } from '@/lib/socketio-audio-client';
 // CaseMaterialsDialog and PhysicalAssessmentDialog are rendered inline in the sidebar
@@ -19,8 +19,20 @@ import { useAuth } from '@/App';
 import { authService } from '@/lib/auth';
 import { supportsVoiceMode } from '@/lib/browser';
 import { useResizablePanel } from '@/hooks/useResizablePanel';
+import { useVoiceTranscript } from '@/hooks/useVoiceTranscript';
+import { unsavedVoiceEntries } from '@/lib/voice-transcript';
+import { countStudentMessages, refreshSavedMessages } from '@/lib/voice-history';
 import ResizeHandle from '@/components/ResizeHandle';
 import { extractDebriefFromRawJson } from '@/lib/debrief-parser';
+
+/** A saved AI message carries the marker when the patient ended the conversation. */
+const wasSessionCompleted = (msgs: Message[]) =>
+  msgs.some((m) =>
+    m.sender_type === 'ai' && (
+      m.message_content.includes('SESSION COMPLETED') ||
+      m.message_content.includes('You may continue practicing with other patients')
+    )
+  );
 
 /**
  * StudentChatPage Component
@@ -111,19 +123,40 @@ function StudentChatPage() {
   // State for voice mode
   const [isVoiceModeActive, setIsVoiceModeActive] = useState(false);
 
-  // WebRTC voice session state
+  // Voice session state
   const [voiceSessionState, setVoiceSessionState] = useState<VoiceSessionState>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const audioClientRef = useRef<SocketIOAudioClient | null>(null);
   const socketRef = useRef<Socket | null>(null);
+  // The id token the page socket last authenticated with
+  const socketTokenRef = useRef<string | null>(null);
+  const handshakeTokenRef = useRef<string | null>(null);
 
-  // Ref for polling interval during voice mode
-  const voicePollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Saved and typed messages. Write through `setMessages` (below) so every change invalidates fetches in flight.
+  const [messages, setMessagesRaw] = useState<Message[]>([]);
 
-  // Real-time voice bubble tracking
-  const currentVoiceBubbleRef = useRef<{ id: string; role: 'user' | 'assistant' } | null>(null);
-  const lastVoiceRoleRef = useRef<string | null>(null);
+  // Set synchronously so a double click cannot start two voice sessions
+  const voiceStartingRef = useRef(false);
+
+  // Live voice transcript (bubbles, speech, notices) until saved messages are re-fetched
+  const {
+    entries: voiceEntries,
+    sequence: voiceSequence,
+    handleEvent: handleVoiceEvent,
+    reset: resetVoiceTranscript,
+    reconcile: reconcileVoiceTranscript,
+  } = useVoiceTranscript();
+
+  // Every write to the visible history other than an applied fetch: a fetch that began before it is stale.
+  const setMessages = useCallback<Dispatch<SetStateAction<Message[]>>>(
+    (value) => {
+      voiceSequence.bumpHistory();
+      setMessagesRaw(value);
+    },
+    [voiceSequence],
+  );
+
 
   // Session ID — set by createSession (new chat) or from route (existing chat)
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -132,80 +165,72 @@ function StudentChatPage() {
   const [isAiResponding, setIsAiResponding] = useState(false);
 
   /**
-   * Clean up voice session and Socket.IO connection.
+   * Release the voice client. The page's own socket stays: text streaming uses it too.
    */
   const cleanupVoiceSession = useCallback(() => {
     if (audioClientRef.current) {
       audioClientRef.current.disconnect();
       audioClientRef.current = null;
     }
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-      socketRef.current = null;
-    }
-    if (voicePollIntervalRef.current) {
-      clearInterval(voicePollIntervalRef.current);
-      voicePollIntervalRef.current = null;
-    }
+    voiceStartingRef.current = false;
     setVoiceSessionState('idle');
     setVoiceError(null);
     setIsMuted(false);
   }, []);
 
+  /** Show what the server saved for this chat; the live bubbles are cleared or reconciled against it. */
+  const applySavedMessages = useCallback((msgs: Message[], settled: boolean) => {
+    setMessagesRaw(msgs);
+    if (settled) resetVoiceTranscript();
+    else reconcileVoiceTranscript(msgs.map((m) => m.message_id));
+    // Re-check completion in case the marker was persisted but the live event was missed
+    if (wasSessionCompleted(msgs)) setSessionCompleted(true);
+  }, [resetVoiceTranscript, reconcileVoiceTranscript]);
+
+  // A failed fetch leaves the visible history and live bubbles as they are and says so.
+  const reportHistoryFailure = useCallback((err: unknown) => {
+    console.error('[VoiceMode] Failed to load saved messages:', err);
+    setVoiceError('Could not refresh the saved messages. What is shown may be out of date.');
+  }, []);
+
+  /**
+   * Replace the live bubbles with what the server saved, so a reload shows the same history.
+   * The result is dropped if anything newer happened to this chat while it was loading.
+   */
+  const syncSavedMessages = useCallback(() => {
+    const sid = sessionId || routeChatId || '';
+    if (!sid) return;
+    refreshSavedMessages({
+      fetch: () => studentService.fetchMessages(sid),
+      sequence: voiceSequence,
+      onSaved: applySavedMessages,
+      onError: reportHistoryFailure,
+    }).catch((err) => console.error('[VoiceMode] Failed to refresh messages:', err));
+  }, [sessionId, routeChatId, voiceSequence, applySavedMessages, reportHistoryFailure]);
+
   /**
    * Start a voice session when the mic button is clicked.
    */
   const handleStartVoiceMode = useCallback(() => {
-    if (sessionCompleted || isAiResponding) return;
+    if (sessionCompleted || isAiResponding || voiceStartingRef.current) return;
+    // The page's single socket; it is created on mount and reconnects by itself.
+    const socket = socketRef.current;
+    if (!socket || !socket.connected) {
+      setVoiceError('Not connected yet. Please try again in a moment.');
+      return;
+    }
+    voiceStartingRef.current = true;
     setIsVoiceModeActive(true);
     setVoiceError(null);
     setVoiceSessionState('connecting');
 
-    // Reuse the existing Socket.IO connection (created on mount)
-    if (!socketRef.current || !socketRef.current.connected) {
-      // Socket not ready — try to connect now as fallback
-      const socketUrl = import.meta.env.VITE_SOCKET_URL || '';
-      socketRef.current = io(socketUrl, {
-        transports: ['websocket'],
-        // Fresh token per (re)connection attempt — see mount effect for rationale.
-        auth: (cb) => {
-          authService.getIdToken()
-            .then((token) => cb({ token: token || '' }))
-            .catch(() => cb({ token: '' }));
-        },
-        reconnection: true,
-        reconnectionAttempts: 10,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 10000,
-        timeout: 60000,
-      });
-      startAudioClient();
-      return;
-    }
-
-    startAudioClient();
-
-    async function startAudioClient() {
-    if (!socketRef.current) {
-      setVoiceError('Socket connection not available.');
-      setVoiceSessionState('error');
-      return;
-    }
-
-    // Fetch the patient's assigned voice_id from the DB before starting the session
-    let voiceId: string | undefined;
-    if (patientId) {
-      const fetchedVoiceId = await studentService.fetchPatientVoiceId(patientId);
-      if (fetchedVoiceId) {
-        voiceId = fetchedVoiceId;
-      }
-    }
-
     const client = new SocketIOAudioClient({
-      socket: socketRef.current,
+      socket,
       onStateChange: (state) => {
         setVoiceSessionState(state);
+        if (state === 'active') setVoiceError(null);
         if (state === 'disconnected' || state === 'error') {
+          voiceStartingRef.current = false;
           setIsVoiceModeActive(false);
         }
       },
@@ -216,132 +241,34 @@ function StudentChatPage() {
         } else {
           setVoiceError(msg);
         }
-        setVoiceSessionState('error');
       },
-      onSessionEnded: (_reason, message) => {
-        // Server closed the voice session (e.g. Bedrock 60s timeout)
+      onSessionEnded: (reason, message) => {
+        // The session ended: a server limit or failure, a lost connection, or a stop.
+        voiceStartingRef.current = false;
         setIsVoiceModeActive(false);
         setVoiceSessionState('idle');
-        setVoiceError(message || 'Voice had an issue. Please reconnect to continue where you left off.');
-        audioClientRef.current = null;
-        // Reset voice bubble tracking so next session starts fresh
-        currentVoiceBubbleRef.current = null;
-        lastVoiceRoleRef.current = null;
-      },
-      onTurnStart: (role) => {
-        // Only create a new bubble when the role actually changes
-        if (role === lastVoiceRoleRef.current) return;
-        lastVoiceRoleRef.current = role;
-
-        const senderType = role === 'user' ? 'student' : 'ai';
-        const bubbleId = `voice-${role}-${Date.now()}`;
-        currentVoiceBubbleRef.current = { id: bubbleId, role };
-
-        setMessages((prev) => [...prev, {
-          message_id: bubbleId,
-          chat_id: chatId,
-          sender_type: senderType,
-          message_content: '',
-          sent_at: new Date().toISOString(),
-        }]);
-      },
-      onTextMessage: (text, role) => {
-        // Filter out system messages
-        if (text.includes('Nova Sonic ready')) return;
-
-        // If no bubble exists for this role, create one on the fly
-        if (!currentVoiceBubbleRef.current || currentVoiceBubbleRef.current.role !== role) {
-          const senderType = role === 'user' ? 'student' : 'ai';
-          const bubbleId = `voice-${role}-${Date.now()}`;
-          currentVoiceBubbleRef.current = { id: bubbleId, role };
-          lastVoiceRoleRef.current = role;
-
-          setMessages((prev) => [...prev, {
-            message_id: bubbleId,
-            chat_id: chatId,
-            sender_type: senderType,
-            message_content: text,
-            sent_at: new Date().toISOString(),
-          }]);
-          return;
+        if (reason !== 'client_stop' && reason !== 'completed') {
+          setVoiceError(message || 'Voice had an issue. Please reconnect to continue where you left off.');
         }
-
-        // Append text to the active bubble
-        const bubbleId = currentVoiceBubbleRef.current.id;
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.message_id === bubbleId
-              ? { ...m, message_content: m.message_content + (m.message_content ? ' ' : '') + text }
-              : m
-          )
-        );
+        if (audioClientRef.current === client) audioClientRef.current = null;
+        syncSavedMessages();
       },
+      onTranscriptEvent: handleVoiceEvent,
+      // Lock input immediately so the student can't send more messages
+      onDiagnosisComplete: () => setSessionCompleted(true),
+      // The token the socket last authenticated with, so the refresh is timed from its real expiry
+      getConnectionToken: () => socketTokenRef.current,
+      getFreshToken: () => authService.refreshIdToken(),
     });
 
     audioClientRef.current = client;
     client.connect({
       session_id: sessionId || routeChatId || '',
-      patient_name: patient?.name || '',
       patient_id: patientId || '',
       simulation_group_id: groupId || '',
-      voice_id: voiceId || '',
-    }).then(() => {
-      // Listen for session completion from voice mode
-      if (socketRef.current) {
-        socketRef.current.on('diagnosis-complete', () => {
-          // Lock input immediately so the student can't send more messages
-          setSessionCompleted(true);
-
-          // Poll until all queued audio has finished playing before disconnecting.
-          const disconnectWhenAudioDone = () => {
-            const client = audioClientRef.current;
-            const playbackCtx = client ? (client as unknown as { playbackContext: AudioContext | null }).playbackContext : null;
-            const nextPlay = client ? (client as unknown as { nextPlayTime: number }).nextPlayTime : 0;
-            const now = playbackCtx ? playbackCtx.currentTime : 0;
-            const remainingAudio = nextPlay - now;
-
-            if (remainingAudio > 0.1) {
-              // Audio is still playing — check again after it should be done (+ 1s buffer)
-              setTimeout(disconnectWhenAudioDone, (remainingAudio + 1) * 1000);
-              return;
-            }
-
-            // All audio finished — tear down the session
-            cleanupVoiceSession();
-            setIsVoiceModeActive(false);
-            currentVoiceBubbleRef.current = null;
-            lastVoiceRoleRef.current = null;
-            // Final fetch to replace real-time bubbles with persisted DB messages
-            const sid = sessionId || routeChatId || '';
-            if (sid) {
-              studentService.fetchMessages(sid).then((msgs) => {
-                if (msgs.length > 0) {
-                  setMessages(msgs);
-                  // Safety net: re-confirm sessionCompleted from DB messages
-                  // in case state was lost during voice cleanup
-                  const wasCompleted = msgs.some((m) =>
-                    m.sender_type === 'ai' && (
-                      m.message_content.includes('SESSION COMPLETED') ||
-                      m.message_content.includes('You may continue practicing with other patients')
-                    )
-                  );
-                  if (wasCompleted) {
-                    setSessionCompleted(true);
-                  }
-                }
-              });
-            }
-          };
-
-          // Initial delay gives Nova Sonic time to finish speaking the goodbye
-          setTimeout(disconnectWhenAudioDone, 8000);
-        });
-      }
-
-      // DB polling removed — real-time text events populate bubbles during voice mode.
-      // Messages are fetched from DB when voice mode ends (handleStopVoiceMode).
     }).catch((err) => {
       console.error('[VoiceMode] Failed to connect:', err);
+      voiceStartingRef.current = false;
       const msg = err instanceof Error ? err.message : 'Failed to start voice session';
       if (msg.includes('Permission denied') || msg.includes('NotAllowedError')) {
         setVoiceError('Microphone access was denied. Please allow microphone permission in your browser settings and try again.');
@@ -350,41 +277,24 @@ function StudentChatPage() {
       }
       setVoiceSessionState('error');
     });
-    } // end startAudioClient
-  }, [patient, routeChatId, patientId, groupId, sessionId, isAiResponding]);
+  }, [routeChatId, patientId, groupId, sessionId, isAiResponding, sessionCompleted, syncSavedMessages, handleVoiceEvent]);
 
   /**
-   * Stop the voice session when the X button is clicked.
+   * Stop the voice session when the X button is clicked. The server saves the last turn and reply
+   * first; the end event then refreshes the history.
    */
   const handleStopVoiceMode = useCallback(() => {
+    const client = audioClientRef.current;
+    if (client) {
+      client.stop();
+      return;
+    }
     cleanupVoiceSession();
     setIsVoiceModeActive(false);
-    // Reset voice bubble tracking
-    currentVoiceBubbleRef.current = null;
-    lastVoiceRoleRef.current = null;
-    // Final fetch to replace real-time bubbles with persisted DB messages
-    const sid = sessionId || routeChatId || '';
-    if (sid) {
-      studentService.fetchMessages(sid).then((msgs) => {
-        if (msgs.length > 0) {
-          setMessages(msgs);
-          // Re-check for session completion in case the marker was persisted
-          // but the real-time event was missed (e.g. user clicked stop late)
-          const wasCompleted = msgs.some((m) =>
-            m.sender_type === 'ai' && (
-              m.message_content.includes('SESSION COMPLETED') ||
-              m.message_content.includes('You may continue practicing with other patients')
-            )
-          );
-          if (wasCompleted) {
-            setSessionCompleted(true);
-          }
-        }
-      });
-    }
-  }, [cleanupVoiceSession, sessionId, routeChatId]);
+    syncSavedMessages();
+  }, [cleanupVoiceSession, syncSavedMessages]);
 
-  // Clean up WebRTC and socket on unmount or navigation away
+  // Release the voice client on unmount or when the tab closes
   useEffect(() => {
     const handleBeforeUnload = () => {
       if (audioClientRef.current) {
@@ -395,11 +305,6 @@ function StudentChatPage() {
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       cleanupVoiceSession();
-      if (socketRef.current) {
-        socketRef.current.off('diagnosis-complete');
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
     };
   }, [cleanupVoiceSession]);
 
@@ -419,64 +324,61 @@ function StudentChatPage() {
   } = useResizablePanel({ defaultWidth: 384, minWidth: 250, maxWidth: 700, direction: 'right' });
 
   // State for chat
-  const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatId = `chat-${groupId}-${patientId}`; // Mock chat ID
+
+  // Saved/typed messages plus live voice entries the saved list does not yet contain
+  const displayMessages = useMemo<Message[]>(() => {
+    if (voiceEntries.length === 0) return messages;
+    const savedIds = new Set(messages.map((m) => m.message_id));
+    const live: Message[] = unsavedVoiceEntries(voiceEntries, savedIds).map((e) => ({
+      message_id: e.messageId || e.id,
+      chat_id: chatId,
+      sender_type: e.role === 'user' ? 'student' : e.role === 'assistant' ? 'ai' : 'system',
+      message_content: e.text,
+      sent_at: '',
+    }));
+    return [...messages, ...live];
+  }, [messages, voiceEntries, chatId]);
 
   // Check message limit whenever messages change
   useEffect(() => {
     const maxMessages = patient?.max_messages_per_chat;
     if (maxMessages == null || messageLimitReached) return;
 
-    const studentMessageCount = messages.filter(m => m.sender_type === 'student').length;
+    // A turn still being saved is not counted until the server confirms it
+    const studentMessageCount = countStudentMessages(messages, voiceEntries);
     if (studentMessageCount >= maxMessages) {
       setMessageLimitReached(true);
-      // If in voice mode, let the AI finish responding before disconnecting.
-      // This mirrors the diagnosis-complete pattern: lock input immediately,
-      // wait for remaining audio playback, then tear down the connection.
+      // In voice mode, let the AI answer this last message and finish speaking, then stop
       if (voiceSessionState === 'active' || voiceSessionState === 'connecting') {
-        // Wait an initial 8s for the AI response to arrive and start playing,
-        // then poll until all queued audio has finished before disconnecting.
-        const disconnectWhenAudioDone = () => {
-          const client = audioClientRef.current;
-          const playbackCtx = client ? (client as unknown as { playbackContext: AudioContext | null }).playbackContext : null;
-          const nextPlay = client ? (client as unknown as { nextPlayTime: number }).nextPlayTime : 0;
-          const now = playbackCtx ? playbackCtx.currentTime : 0;
-          const remainingAudio = nextPlay - now;
-
-          if (remainingAudio > 0.1) {
-            // Audio is still playing — check again after it should be done (+ 1s buffer)
-            setTimeout(disconnectWhenAudioDone, (remainingAudio + 1) * 1000);
-            return;
-          }
-
-          // All audio finished — tear down the session
-          cleanupVoiceSession();
-          setIsVoiceModeActive(false);
-          currentVoiceBubbleRef.current = null;
-          lastVoiceRoleRef.current = null;
-          // Fetch persisted messages (with cleaned transcripts) from DB
-          const sid = sessionId || routeChatId || '';
-          if (sid) {
-            studentService.fetchMessages(sid).then((msgs) => {
-              if (msgs.length > 0) {
-                setMessages(msgs);
-              }
-            });
-          }
-        };
-
-        // Initial delay gives the AI time to generate and start streaming its response
-        setTimeout(disconnectWhenAudioDone, 8000);
+        audioClientRef.current?.stopWhenDrained({ requireReply: true });
       }
     }
-  }, [messages, patient?.max_messages_per_chat, messageLimitReached, voiceSessionState, cleanupVoiceSession, sessionId, routeChatId]);
+  }, [messages, voiceEntries, patient?.max_messages_per_chat, messageLimitReached, voiceSessionState]);
 
   // Guard to prevent duplicate session creation (React StrictMode double-mount)
   const sessionCreationRef = useRef(false);
   // Ref to track if AI greeting has been triggered
   const greetingTriggeredRef = useRef(false);
+
+  // A different chat: nothing from the previous one may be shown, applied or spoken into.
+  const chatKey = `${groupId}/${patientId}/${routeChatId ?? 'new'}`;
+  const chatKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const first = chatKeyRef.current === null;
+    chatKeyRef.current = chatKey;
+    voiceSequence.setChat(chatKey);
+    if (first) return;
+    cleanupVoiceSession();
+    setIsVoiceModeActive(false);
+    cancelStreamRef.current?.();
+    cancelStreamRef.current = null;
+    setIsAiResponding(false);
+    resetVoiceTranscript();
+    setMessagesRaw([]);
+  }, [chatKey, voiceSequence, cleanupVoiceSession, resetVoiceTranscript]);
 
   // Create a session on mount (new chat) or use existing session ID from route
   useEffect(() => {
@@ -486,23 +388,16 @@ function StudentChatPage() {
     if (routeChatId) {
       // Resuming an existing session — set the ID and load messages + debrief
       setSessionId(routeChatId);
-      studentService.fetchMessages(routeChatId).then((msgs) => {
-        if (!cancelled && msgs.length > 0) {
-          setMessages(msgs);
-          // Check if the session was already completed (patient said goodbye).
-          // Scan all AI messages (not just the last) so we don't miss the
-          // marker if extra messages were appended after the completion one.
-          const wasCompleted = msgs.some((m) =>
-            m.sender_type === 'ai' && (
-              m.message_content.includes('SESSION COMPLETED') ||
-              m.message_content.includes('You may continue practicing with other patients')
-            )
-          );
-          if (wasCompleted) {
-            setSessionCompleted(true);
-          }
-        }
-      });
+      refreshSavedMessages({
+        fetch: () => studentService.fetchMessages(routeChatId),
+        sequence: voiceSequence,
+        onSaved: (msgs, settled) => {
+          if (!cancelled) applySavedMessages(msgs, settled);
+        },
+        onError: (err) => {
+          if (!cancelled) reportHistoryFailure(err);
+        },
+      }).catch((err) => console.error('Failed to load messages:', err));
       // Only fetch the debrief if this session was actually concluded.
       // Previously fetchDebrief ran unconditionally on every resume, and its
       // internal retry-on-'generating' loop then polled get_debrief repeatedly
@@ -532,13 +427,11 @@ function StudentChatPage() {
     }
 
     return () => { cancelled = true; };
-  }, [groupId, patientId, routeChatId]);
+  }, [groupId, patientId, routeChatId, voiceSequence, applySavedMessages, reportHistoryFailure]);
 
-  // Establish Socket.IO connection on mount for text streaming (and voice reuse)
+  // Establish Socket.IO connection on mount for text streaming and voice
   const [socketConnected, setSocketConnected] = useState(false);
   useEffect(() => {
-    if (socketRef.current?.connected) return;
-
     const socketUrl = import.meta.env.VITE_SOCKET_URL || '';
     let cancelled = false;
 
@@ -552,7 +445,10 @@ function StudentChatPage() {
       // reconnects made this frequent).
       auth: (cb) => {
         authService.getIdToken()
-          .then((token) => cb({ token: token || '' }))
+          .then((token) => {
+            handshakeTokenRef.current = token || null;
+            cb({ token: token || '' });
+          })
           .catch(() => cb({ token: '' }));
       },
       reconnection: true,
@@ -564,6 +460,8 @@ function StudentChatPage() {
     socketRef.current = socket;
 
     socket.on('connect', () => {
+      // The token the server accepted for this connection; a failed attempt's token never lands here.
+      socketTokenRef.current = handshakeTokenRef.current;
       if (!cancelled) setSocketConnected(true);
     });
 
@@ -576,8 +474,11 @@ function StudentChatPage() {
       console.warn('Socket.IO connection error:', err.message);
     });
 
+    // This effect owns the socket: it is the only place that closes it.
     return () => {
       cancelled = true;
+      socket.disconnect();
+      if (socketRef.current === socket) socketRef.current = null;
     };
   }, []);
 
@@ -611,7 +512,7 @@ function StudentChatPage() {
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [displayMessages]);
 
   // Trigger AI greeting when a new session is created (not a resumed chat)
   useEffect(() => {
@@ -1080,6 +981,12 @@ function StudentChatPage() {
       sent_at: new Date().toISOString(),
     };
 
+    const key = chatKeyRef.current;
+    // Replies that finish after the student has moved to another chat must not touch that chat.
+    const updateThisChat: Dispatch<SetStateAction<Message[]>> = (value) => {
+      if (chatKeyRef.current === key) setMessages(value);
+    };
+    setVoiceError(null);
     setMessages((prev) => [...prev, studentMessage]);
     const messageText = inputMessage;
     setInputMessage('');
@@ -1102,7 +1009,7 @@ function StudentChatPage() {
         {
           onChunk: (text) => {
             // Append chunk to the AI message in-place
-            setMessages((prev) =>
+            updateThisChat((prev) =>
               prev.map((m) =>
                 m.message_id === aiMessageId
                   ? { ...m, message_content: m.message_content + text }
@@ -1112,7 +1019,7 @@ function StudentChatPage() {
           },
           onDone: (fullText) => {
             // Finalize with the complete text (in case chunks were missed)
-            setMessages((prev) =>
+            updateThisChat((prev) =>
               prev.map((m) =>
                 m.message_id === aiMessageId
                   ? { ...m, message_content: fullText || m.message_content }
@@ -1132,10 +1039,10 @@ function StudentChatPage() {
             
             if (isLimitError) {
               // Remove the placeholder AI message and show limit notification
-              setMessages((prev) => prev.filter((m) => m.message_id !== aiMessageId));
+              updateThisChat((prev) => prev.filter((m) => m.message_id !== aiMessageId));
               setMessageLimitReached(true);
             } else {
-              setMessages((prev) =>
+              updateThisChat((prev) =>
                 prev.map((m) =>
                   m.message_id === aiMessageId
                     ? { ...m, message_content: m.message_content || 'Sorry, something went wrong. Please try again.' }
@@ -1155,7 +1062,7 @@ function StudentChatPage() {
       cancelStreamRef.current = cancel;
     } catch (error) {
       console.error('Failed to start streaming:', error);
-      setMessages((prev) =>
+      updateThisChat((prev) =>
         prev.map((m) =>
           m.message_id === aiMessageId
             ? { ...m, message_content: 'Sorry, something went wrong. Please try again.' }
@@ -1559,7 +1466,7 @@ function StudentChatPage() {
         >
           {/* Chat Messages Area */}
           <div className="flex-1 overflow-y-auto p-6">
-            {messages.length === 0 ? (
+            {displayMessages.length === 0 ? (
               <div className="flex items-center justify-center h-full">
                 {isAiResponding ? (
                   <div className="flex items-center gap-3">
@@ -1587,7 +1494,16 @@ function StudentChatPage() {
               </div>
             ) : (
               <div className="space-y-4">
-                {messages.map((message) => (
+                {displayMessages.map((message) => message.sender_type === 'system' ? (
+                  <p
+                    key={message.message_id}
+                    role="status"
+                    className="text-center text-xs"
+                    style={{ color: UI_COLORS.text.muted }}
+                  >
+                    {message.message_content}
+                  </p>
+                ) : (
                   <div
                     key={message.message_id}
                     className={`flex gap-3 ${message.sender_type === 'student' ? 'justify-end' : 'justify-start'}`}
@@ -1631,7 +1547,7 @@ function StudentChatPage() {
                           opacity: message.sender_type === 'student' ? 0.8 : 1,
                         }}
                       >
-                        {formatTime(message.sent_at)}
+                        {message.sent_at ? formatTime(message.sent_at) : ''}
                       </p>
                     </div>
 
@@ -1660,10 +1576,12 @@ function StudentChatPage() {
                 <div className="flex items-center gap-3">
                   {/* Voice status indicator */}
                   <div className="flex-1 flex items-center gap-3 px-4 py-3 rounded-lg" style={{ backgroundColor: UI_COLORS.background.hoverLight }}>
-                    {voiceSessionState === 'connecting' ? (
+                    {voiceSessionState === 'connecting' || voiceSessionState === 'reconnecting' ? (
                       <>
                         <Loader2 className="w-5 h-5 animate-spin" style={{ color: SIMULATION_GROUP_COLOR_PALETTE[1] }} />
-                        <span className="text-sm" style={{ color: UI_COLORS.text.body }}>Connecting...</span>
+                        <span className="text-sm" style={{ color: UI_COLORS.text.body }}>
+                          {voiceSessionState === 'reconnecting' ? 'Reconnecting...' : 'Connecting...'}
+                        </span>
                       </>
                     ) : voiceSessionState === 'error' ? (
                       <>
@@ -1693,8 +1611,8 @@ function StudentChatPage() {
                             />
                           ))}
                         </div>
-                        <span className="text-sm" style={{ color: UI_COLORS.text.body }}>
-                          {isMuted ? 'Microphone muted' : 'Voice mode active — speak naturally'}
+                        <span className="text-sm" style={{ color: voiceError ? '#ef4444' : UI_COLORS.text.body }}>
+                          {voiceError || (isMuted ? 'Microphone muted' : 'Voice mode active — speak naturally')}
                         </span>
                       </>
                     )}
@@ -1728,6 +1646,10 @@ function StudentChatPage() {
                 </div>
               ) : (
                 /* Text input mode */
+                <>
+                {voiceError && (
+                  <p role="alert" className="mb-3 text-sm" style={{ color: '#ef4444' }}>{voiceError}</p>
+                )}
                 <div className="flex items-center gap-3">
                   {patient.voice_enabled !== false && (
                   <div className="relative">
@@ -1800,6 +1722,7 @@ function StudentChatPage() {
                   </div>
                   )}
                 </div>
+                </>
               )}
             </div>
           )}

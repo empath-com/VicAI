@@ -68,7 +68,6 @@ function createTextGenerationHandler({
         (event) => {
           if (socket.connected) socket.emit("text-stream", event);
         },
-        { typed: true },
       );
 
       try {

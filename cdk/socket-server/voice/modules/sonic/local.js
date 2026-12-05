@@ -1,8 +1,13 @@
 "use strict";
 
-const { READY_SENTINEL, MAX_PARTIAL_LINE_BYTES } = require("../contract");
-const { VoiceStartError } = require("./agentcore-sonic");
-const { parseTransportRecord } = require("../records");
+const MAX_PARTIAL_LINE_BYTES = 1024 * 1024; // longest unterminated child line before the run ends
+const path = require("path");
+const { DEFAULT_STOP_GRACE_MS } = require("../../contract");
+const { VoiceStartError } = require("./agentcore");
+const { parseTransportRecord } = require("./records");
+const { createSonicTranslator } = require("./translator");
+
+const SCRIPT = path.join(__dirname, "nova_sonic.py");
 
 /** Env for the nova_sonic.py child, built from the trusted context only. */
 function buildChildEnv({ baseEnv, context, ids, userId, token, credentials }) {
@@ -32,7 +37,7 @@ function buildChildEnv({ baseEnv, context, ids, userId, token, credentials }) {
 
 function createLocalSonicAdapter({
   env, getCredentials, token, spawnImpl, pythonCmd = "python3", baseEnv = process.env,
-  maxPartialLineBytes = MAX_PARTIAL_LINE_BYTES,
+  maxPartialLineBytes = MAX_PARTIAL_LINE_BYTES, stopGraceMs = DEFAULT_STOP_GRACE_MS,
 }) {
   const spawn = spawnImpl || require("child_process").spawn;
   let child = null; // { proc, ready, exited } for the live process only
@@ -62,16 +67,11 @@ function createLocalSonicAdapter({
   };
 
   function handleLine(ch, line) {
-    const sink = sinkRef;
     let raw;
     try {
       raw = JSON.parse(line);
     } catch {
       console.log("[python]", line);
-      if (line.includes(READY_SENTINEL)) markReady(ch);
-      if (line.startsWith("User:")) sink.text({ text: line.replace("User:", "").trim(), role: "user" });
-      else if (line.startsWith("Assistant:")) sink.text({ text: line.replace("Assistant:", "").trim(), role: "assistant" });
-      if (line.includes("SESSION COMPLETED")) sink.diagnosis("Session completed successfully");
       return;
     }
     const parsed = parseTransportRecord(raw);
@@ -79,40 +79,11 @@ function createLocalSonicAdapter({
       console.debug("Dropped malformed child record");
       return;
     }
-    switch (parsed.type) {
-      case "audio":
-        sink.audio(parsed.data);
-        break;
-      case "user-turn-start":
-        sink.turnStart("user");
-        break;
-      case "turn-start":
-        sink.turnStart(parsed.role);
-        break;
-      case "debug":
-        console.log("🐞 NOVA DEBUG:", parsed.text);
-        break;
-      case "user-text":
-        sink.text({ text: parsed.text, role: "user" });
-        break;
-      case "text":
-        sink.text({ text: parsed.text, role: parsed.role || "assistant" });
-        if (parsed.text.includes(READY_SENTINEL)) markReady(ch);
-        break;
-      case "diagnosis_complete":
-        sink.diagnosis(parsed.text);
-        break;
-      case "diagnosis_verdict":
-        if (parsed.verdict) sink.diagnosis("Session completed successfully");
-        break;
-      case "error":
-        if (parsed.error === "invalid_model") {
-          sink.failed({ reason: "invalid_model", message: "Voice model is not available" });
-        }
-        break;
-      default:
-        break;
+    if (parsed.type === "debug") {
+      console.log("🐞 NOVA DEBUG:", parsed.text);
+      return;
     }
+    ch.translator.handle(parsed);
   }
 
   function onSpawnFailure(cmd, error) {
@@ -135,12 +106,13 @@ function createLocalSonicAdapter({
     const childEnv = buildChildEnv({ baseEnv, credentials, token: latestToken, ...env });
     let proc;
     try {
-      proc = spawn(cmd, ["nova_sonic.py"], { stdio: ["pipe", "pipe", "pipe"], env: childEnv });
+      proc = spawn(cmd, [SCRIPT], { stdio: ["pipe", "pipe", "pipe"], env: childEnv });
     } catch (error) {
       onSpawnFailure(cmd, error);
       return;
     }
     const ch = { proc, ready: false, exited: false, stdinFailed: false };
+    ch.translator = createSonicTranslator(sinkRef, { onReady: () => markReady(ch) });
     child = ch;
     let buffered = "";
 
@@ -233,17 +205,41 @@ function createLocalSonicAdapter({
       latestToken = newToken;
       writeRaw({ type: "set_token", token: newToken });
     },
-    stop() {
+    // Graceful: close stdin so the child flushes its final saves (it reports them on stdout) and
+    // exits; it is terminated if that takes longer than stopGraceMs.
+    stop({ graceful = false } = {}) {
       stopped = true;
       const ch = child;
-      child = null;
-      if (!ch) return;
+      if (!ch) return undefined;
       ch.ready = false;
-      try {
-        ch.proc.kill();
-      } catch {
-        // already gone
+      const kill = () => {
+        try {
+          ch.proc.kill();
+        } catch {
+          // already gone
+        }
+      };
+      if (!graceful || ch.exited) {
+        child = null;
+        kill();
+        return undefined;
       }
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (child === ch) child = null;
+          kill();
+          resolve();
+        }, stopGraceMs);
+        ch.proc.once("close", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          ch.proc.stdin.end();
+        } catch {
+          // pipe already closed; the timer or the close event settles this
+        }
+      });
     },
   };
 }

@@ -147,6 +147,22 @@ class AuthService {
     await signOut({ global: true });
   }
 
+  // Force a Cognito session refresh and return the new ID token. Used by the
+  // voice client to send a new token to the socket server before the old one expires.
+  async refreshIdToken(): Promise<string | null> {
+    try {
+      const session = await fetchAuthSession({ forceRefresh: true });
+      const idToken = session.tokens?.idToken;
+      const token = idToken?.toString() || null;
+      this.cachedToken = token;
+      const exp = idToken?.payload?.exp;
+      this.cachedTokenExp = typeof exp === 'number' ? exp : 0;
+      return token;
+    } catch {
+      return null;
+    }
+  }
+
   // Get current ID token for API requests.
   // Returns the cached token while it's still valid (with a 60s safety buffer)
   // to avoid a fetchAuthSession() call on every request.

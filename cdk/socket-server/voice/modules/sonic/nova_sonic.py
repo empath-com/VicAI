@@ -173,10 +173,16 @@ class NovaSonic:
         self._bedrock_client = None
         self._chat_context = None
         self._current_user_input = ""
+        self._user_turn_seq = 0  # latest spoken user turn; ties a saved message to its live transcript
 
         # AI message buffering — accumulate fragments, persist once per turn
         self._buffered_ai_message = ""
         self._last_persisted_ai_message = ""
+        # True from the first assistant output until the turn ends (contentEnd END_TURN or
+        # INTERRUPTED, or completionEnd); the server closes the reply on assistant-turn-end.
+        self._assistant_turn_open = False
+        # Background saves of spoken user turns; end_session waits for them.
+        self._save_tasks = set()
 
         # Track user audio state to correctly attribute transcribed text
         self._user_audio_active = False
@@ -483,24 +489,19 @@ VOICE MODE OVERRIDE (IMPORTANT):
 
     
     async def end_session(self):
-        # Flush any remaining buffered AI message before closing
-        if self._buffered_ai_message and self._buffered_ai_message != self._last_persisted_ai_message:
-            try:
-                langchain_chat_history.add_message(self.session_id, "ai", self._buffered_ai_message)
-                self._save_message_to_db(self.session_id, False, self._buffered_ai_message, None)
-                self._last_persisted_ai_message = self._buffered_ai_message
-                logger.info(f"💬 [PERSIST] AI (final) | {self.session_id} | {self._buffered_ai_message[:30]}")
-            except Exception as e:
-                logger.error(f"Failed to persist final AI message: {e}")
-            self._buffered_ai_message = ""
+        """Flush buffered messages (emitting their saved records), wait for the saves, close the stream."""
+        await self._finish_assistant_turn()
 
         # Flush any remaining buffered user message
-        if hasattr(self, '_current_user_input') and self._current_user_input and self._current_user_input.strip():
+        if self._current_user_input and self._current_user_input.strip():
             try:
-                await self._save_user_message_async(self._current_user_input)
+                await self._save_user_message_async(self._current_user_input, turn=self._user_turn_seq)
             except Exception as e:
                 logger.error(f"Failed to persist final user message: {e}")
             self._current_user_input = ""
+
+        if self._save_tasks:
+            await asyncio.gather(*list(self._save_tasks), return_exceptions=True)
 
         # promptEnd
         await self.send_event({
@@ -565,25 +566,16 @@ VOICE MODE OVERRIDE (IMPORTANT):
 
             # Flush buffered AI message when the AI turn ends
             if self.role == "ASSISTANT" and new_role != "ASSISTANT":
-                if self._buffered_ai_message and self._buffered_ai_message != self._last_persisted_ai_message:
-                    try:
-                        cleaned = self._clean_transcript(self._buffered_ai_message)
-                        langchain_chat_history.add_message(self.session_id, "ai", cleaned)
-                        self._save_message_to_db(self.session_id, False, cleaned, None)
-                        self._last_persisted_ai_message = self._buffered_ai_message
-                        logger.info(f"💬 [PERSIST] AI | {self.session_id} | {cleaned[:30]}")
-                    except Exception as e:
-                        logger.error(f"Failed to persist buffered AI message: {e}")
-                self._buffered_ai_message = ""
+                await self._finish_assistant_turn()
 
             # Flush buffered user message when the user turn ends
             if self.role == "USER" and new_role != "USER":
-                if hasattr(self, '_current_user_input') and self._current_user_input and self._current_user_input.strip():
+                if self._current_user_input and self._current_user_input.strip():
                     # Screen user input through guardrails
                     passed, _ = self._apply_guardrail(self._current_user_input, "INPUT")
                     if not passed:
                         logger.warning("🛡️ User input blocked by guardrail: %s", self._current_user_input[:60])
-                    asyncio.create_task(self._save_user_message_async(self._current_user_input))
+                    self._spawn_user_save(self._current_user_input, turn=self._user_turn_seq)
                     self._current_user_input = ""
 
             # When AI starts talking, user audio phase is over
@@ -597,12 +589,20 @@ VOICE MODE OVERRIDE (IMPORTANT):
             if "additionalModelFields" in content_start:
                 fields = json.loads(content_start["additionalModelFields"])
                 self.display_assistant_text = (fields.get("generationStage") == "SPECULATIVE")
-            # Signal a new turn to the frontend so it creates a new chat bubble
-            if self.role:
-                if self.role.upper() == "USER":
-                    print(json.dumps({"type": "user-turn-start"}), flush=True)
-                else:
-                    print(json.dumps({"type": "turn-start", "role": self.role.lower()}), flush=True)
+            # Signal a new user turn so the server can flush queued AI audio (barge-in). Consecutive
+            # USER content blocks are one turn and are announced (and numbered) once.
+            # Assistant turns need no start signal: the server opens a reply on the first output.
+            if self.role and self.role.upper() == "USER" and prev_role != "USER":
+                self._user_turn_seq += 1
+                print(json.dumps({"type": "user-turn-start", "turn": self._user_turn_seq}), flush=True)
+
+        # contentEnd / completionEnd
+        elif "contentEnd" in evt:
+            if evt["contentEnd"].get("stopReason") in ("END_TURN", "INTERRUPTED") and self.role == "ASSISTANT":
+                await self._finish_assistant_turn()
+
+        elif "completionEnd" in evt:
+            await self._finish_assistant_turn()
 
         # textOutput
         elif "textOutput" in evt:
@@ -646,6 +646,7 @@ VOICE MODE OVERRIDE (IMPORTANT):
                         self._buffered_ai_message += " " + text
                 else:
                     self._buffered_ai_message = text
+                self._assistant_turn_open = True
                 print(f"🔍 DEBUG: Processing ASSISTANT message", flush=True)
                 print(f"Assistant: {text}", flush=True)
                 print(json.dumps({"type": "text", "text": text, "role": "assistant"}), flush=True)
@@ -748,14 +749,38 @@ VOICE MODE OVERRIDE (IMPORTANT):
             b64 = evt["audioOutput"]["content"]
             audio_bytes = base64.b64decode(b64)
             await self.audio_queue.put(audio_bytes)
+            self._assistant_turn_open = True
             print(json.dumps({
                 "type": "audio",
                 "data": b64,
                 "size": len(audio_bytes)
             }), flush=True)
 
-        # else: ignore other event types
-    
+    async def _finish_assistant_turn(self):
+        """End the assistant turn: tell the server, then persist the buffered reply and report its id."""
+        if self._assistant_turn_open:
+            self._assistant_turn_open = False
+            print(json.dumps({"type": "assistant-turn-end"}), flush=True)
+        buffered = self._buffered_ai_message
+        self._buffered_ai_message = ""
+        if not buffered or buffered == self._last_persisted_ai_message:
+            return
+        try:
+            cleaned = self._clean_transcript(buffered)
+            langchain_chat_history.add_message(self.session_id, "ai", cleaned)
+            ai_message_id = self._save_message_to_db(self.session_id, False, cleaned, None)
+            self._last_persisted_ai_message = buffered
+            logger.info(f"💬 [PERSIST] AI | {self.session_id} | {cleaned[:30]}")
+            if ai_message_id:
+               print(json.dumps({"type": "ai-saved", "message_id": ai_message_id}), flush=True)
+        except Exception as e:
+            logger.error(f"Failed to persist buffered AI message: {e}")
+
+    def _spawn_user_save(self, text, turn=None):
+        task = asyncio.create_task(self._save_user_message_async(text, turn=turn))
+        self._save_tasks.add(task)
+        task.add_done_callback(self._save_tasks.discard)
+
     def _get_bedrock_client(self):
         """Cached bedrock client"""
         if not self._bedrock_client:
@@ -815,8 +840,8 @@ VOICE MODE OVERRIDE (IMPORTANT):
         text = re.sub(r' {2,}', ' ', text)
         return text
 
-    async def _save_user_message_async(self, user_text):
-        """Save user message to database asynchronously"""
+    async def _save_user_message_async(self, user_text, turn=None):
+        """Save user message to database asynchronously; `turn` is the spoken turn it came from (none if typed)"""
         try:
             user_text = self._clean_transcript(user_text)
             loop = asyncio.get_event_loop()
@@ -824,6 +849,11 @@ VOICE MODE OVERRIDE (IMPORTANT):
             # Also add to chat history
             await loop.run_in_executor(None, langchain_chat_history.add_message, self.session_id, "user", user_text)
             logger.info(f"💾 User audio message saved: {user_text[:30]}...")
+            if message_id:
+                saved = {"type": "user-saved", "message_id": message_id, "text": user_text}
+                if turn is not None:
+                    saved["turn"] = turn
+                print(json.dumps(saved), flush=True)
 
             # Trigger semantic matching via text generation endpoint
             if message_id and user_text.strip():
@@ -919,20 +949,12 @@ async def handle_stdin(nova_client, reader):
             elif msg["type"] == "end_audio":
                 print("🎬 Received end_audio signal", flush=True)
                 await nova_client.end_audio_input()
-            elif msg["type"] == "interrupt":
-                print("🛑 Received interrupt signal", flush=True)
-                nova_client.is_active = False
-                if nova_client.stream:
-                    try:
-                        await nova_client.stream.input_stream.close()
-                    except Exception:
-                        pass  # Stream may already be closed
             elif msg["type"] == "text":
                 user_text = msg.get("text", "")
                 if isinstance(user_text, str) and user_text:
                     print("⌨️ Received text input from stdin", flush=True)
                     await nova_client.send_text_input(user_text)
-                    asyncio.create_task(nova_client._save_user_message_async(user_text))
+                    nova_client._spawn_user_save(user_text)
                     nova_client._current_user_input = ""
             elif msg["type"] == "set_token":
                 # Id tokens expire after an hour; server.js forwards the refreshed one.
@@ -940,16 +962,6 @@ async def handle_stdin(nova_client, reader):
                 if isinstance(token, str) and token.strip():
                     os.environ["COGNITO_TOKEN"] = token
                     print("🔑 Cognito token refreshed", flush=True)
-            elif msg["type"] == "set_voice":
-                voice_id = msg.get("voice_id")
-                print(f"🎭 Received voice change request: {voice_id}", flush=True)
-                nova_client.voice_id = voice_id
-                print(f"🎭 Voice set to: {nova_client.voice_id}", flush=True)
-                # Force a restart of the session with the new voice
-                if nova_client.is_active:
-                    print("Restarting session with new voice", flush=True)
-                    await nova_client.end_session()
-                    await nova_client.start_session()
 
         except Exception as e:
             print(f"❌ Failed to process stdin input: {e}", flush=True)

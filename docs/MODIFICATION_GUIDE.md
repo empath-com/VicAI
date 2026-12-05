@@ -421,7 +421,7 @@ The text generation Lambda (`cdk/text_generation/src/helpers/chat.py`) combines 
 
 The voice model (Nova Sonic) is hardcoded in the socket server and voice agent:
 
-- `cdk/socket-server/nova_sonic.py` — `model_id='amazon.nova-sonic-v1:0'`
+- `cdk/socket-server/voice/modules/sonic/nova_sonic.py` — `model_id='amazon.nova-sonic-v1:0'`
 - `cdk/voice-agent/nova_sonic.py` — `MODEL_ID = "amazon.nova-2-sonic-v1:0"`
 - `cdk/socket-server/voice_preview_tts.py` — `MODEL_ID = "amazon.nova-2-sonic-v1:0"`
 

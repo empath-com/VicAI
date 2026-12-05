@@ -427,6 +427,9 @@ def generate_streaming_response(
 
         publish_to_appsync(session_id, {"type": "end", "content": full_response})
         ai_message_id = save_message_to_db(session_id, persona_id, 'ai', full_response)
+        if ai_message_id is not None and streaming._stream_voice_turn:
+            # Lets the voice client tell this reply from its saved copy when the history reloads.
+            publish_to_appsync(session_id, {"type": "ai_message", "message_id": ai_message_id})
 
         # Ensure matching threads complete before we return — Lambda freezes
         # the execution environment on return, killing daemon threads before

@@ -1,4 +1,4 @@
-"""Local child (cdk/socket-server/nova_sonic.py): model selection, env wiring, token refresh and typed input."""
+"""Local child (cdk/socket-server/voice/modules/sonic/nova_sonic.py): model selection, env wiring, token refresh and typed input."""
 
 import asyncio
 import importlib.util
@@ -12,6 +12,7 @@ import pytest
 from test_voice_agent_model import ACCEPTED, REJECTED, SONIC_ID
 
 SERVER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cdk", "socket-server")
+SONIC_PATH = os.path.join(SERVER_DIR, "voice", "modules", "sonic", "nova_sonic.py")
 STUBS = (
     "boto3", "requests", "aws_sdk_bedrock_runtime", "aws_sdk_bedrock_runtime.client",
     "aws_sdk_bedrock_runtime.models", "aws_sdk_bedrock_runtime.config", "smithy_aws_core",
@@ -27,7 +28,7 @@ def sonic(monkeypatch):
         monkeypatch.setitem(sys.modules, stub, MagicMock(__version__="0"))
     for key in ("VOICE_MODEL_ID", "VOICE_MODEL_REGION"):
         monkeypatch.delenv(key, raising=False)
-    spec = importlib.util.spec_from_file_location("socket_server_nova_sonic", os.path.join(SERVER_DIR, "nova_sonic.py"))
+    spec = importlib.util.spec_from_file_location("socket_server_nova_sonic", SONIC_PATH)
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "socket_server_nova_sonic", module)
     spec.loader.exec_module(module)
@@ -93,7 +94,6 @@ def test_stdin_applies_set_token_and_forwards_typed_text(sonic, monkeypatch):
     monkeypatch.setenv("COGNITO_TOKEN", "old")
     client = MagicMock()
     client.send_text_input = AsyncMock()
-    client._save_user_message_async = AsyncMock()
 
     async def run():
         await sonic.handle_stdin(client, Reader(
@@ -105,7 +105,58 @@ def test_stdin_applies_set_token_and_forwards_typed_text(sonic, monkeypatch):
     asyncio.run(run())
     assert os.environ["COGNITO_TOKEN"] == "new"
     client.send_text_input.assert_awaited_once_with("How are you?")
-    client._save_user_message_async.assert_awaited_once_with("How are you?")
+    client._spawn_user_save.assert_called_once_with("How are you?")
+
+
+def _records(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+
+
+def _child_with_turn(sonic):
+    client = sonic.NovaSonic(session_id="s1")
+    client._clean_transcript = lambda text: text
+    client._save_message_to_db = MagicMock(side_effect=["ai-1", "ai-2"])
+    client._call_matching_endpoint = MagicMock()
+    sonic.langchain_chat_history.add_message = MagicMock()
+    return client
+
+
+def test_assistant_turn_end_reports_the_turn_then_the_saved_reply(sonic, capsys):
+    client = _child_with_turn(sonic)
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "ASSISTANT"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "Hello there"}}})
+        await client._handle_event({"event": {"contentEnd": {"stopReason": "PARTIAL_TURN"}}})
+        await client._handle_event({"event": {"contentEnd": {"stopReason": "END_TURN"}}})
+        await client._handle_event({"event": {"completionEnd": {}}})
+
+    asyncio.run(run())
+    kinds = [r["type"] for r in _records(capsys)]
+    assert kinds == ["text", "assistant-turn-end", "ai-saved"]
+
+
+def test_end_session_flushes_the_final_reply_and_the_spoken_turn(sonic, capsys):
+    client = _child_with_turn(sonic)
+    client.send_event = AsyncMock()
+    client.stream = MagicMock()
+    client.stream.input_stream.close = AsyncMock()
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "USER"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "my chest hurts"}}})
+        client._user_audio_active = False
+        await client._handle_event({"event": {"contentStart": {"role": "ASSISTANT"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "Where exactly?"}}})
+        await client.end_session()
+
+    asyncio.run(run())
+    records = _records(capsys)
+    saved = {r["type"]: r for r in records if r["type"] in ("user-saved", "ai-saved")}
+    assert saved["user-saved"]["turn"] == 1 and saved["user-saved"]["text"] == "my chest hurts"
+    assert saved["ai-saved"]["message_id"] in ("ai-1", "ai-2")
+    assert [r["type"] for r in records].count("assistant-turn-end") == 1
+    assert not client._save_tasks
 
 
 def test_typed_text_is_sent_as_a_user_text_turn(sonic):

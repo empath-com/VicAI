@@ -227,6 +227,22 @@ def test_caller_trust_fails_closed(headers, expected, trusted):
     assert caller_is_trusted(headers, expected) is trusted
 
 
+def test_every_socket_server_voice_module_has_exactly_one_context_resolver():
+    # Adding or deleting a module touches its socket-server folder and its entry here; they must match.
+    import re
+    from pathlib import Path
+
+    from helpers.voice_context import MODULE_RESOLVERS
+
+    modules = Path(__file__).resolve().parents[1] / "cdk" / "socket-server" / "voice" / "modules"
+    keys = {
+        re.search(r'^const key = "([^"]+)";', (folder / "index.js").read_text(encoding="utf-8"), re.M).group(1)
+        for folder in modules.iterdir()
+        if (folder / "index.js").is_file()
+    }
+    assert keys and keys == set(MODULE_RESOLVERS)
+
+
 @pytest.fixture
 def handler(monkeypatch):
     for key in ("SM_DB_CREDENTIALS", "RDS_PROXY_ENDPOINT", "BEDROCK_LLM_PARAM", "EMBEDDING_MODEL_PARAM",
@@ -442,3 +458,5 @@ def test_socket_stream_reports_the_saved_student_message_id(monkeypatch, callbac
     conversation.generate_streaming_response(chain, "hi", "chat", "Pat", "30", "prompt", student_user_id="u")
     user_events = [event for event in published if event["type"] == "user_message"]
     assert user_events == ([{"type": "user_message", "message_id": "m1"}] if expected else [])
+    ai_events = [event for event in published if event["type"] == "ai_message"]
+    assert ai_events == ([{"type": "ai_message", "message_id": "m1"}] if expected else [])

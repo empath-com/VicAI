@@ -301,12 +301,20 @@ class NovaSonic:
         # Accumulates the user's transcribed speech fragments within a single
         # turn. Persisted to DB when the turn ends (role switches away from USER).
         self._current_user_input = ""
+        # Number of the latest spoken user turn; the socket server uses it to match a
+        # saved message to the live transcript of that turn.
+        self._user_turn_seq = 0
 
         # AI messages arrive as many small text fragments. We buffer them and
         # persist the complete message once when the AI turn ends, avoiding
         # dozens of partial rows in the messages table.
         self._buffered_ai_message = ""
         self._last_persisted_ai_message = ""
+        # True from the first assistant output until the turn ends (contentEnd END_TURN or
+        # INTERRUPTED, or completionEnd); the server closes the reply on assistant-turn-end.
+        self._assistant_turn_open = False
+        # Background saves of spoken user turns; end_session waits for them.
+        self._save_tasks = set()
 
         # Nova Sonic's transcription of user speech can arrive while self.role
         # is still "ASSISTANT" (the role hasn't switched yet). This flag lets
@@ -872,9 +880,6 @@ class NovaSonic:
         """Begin a user audio turn — called when the frontend starts capturing mic audio.
 
         Sends a contentStart event to Nova Sonic to open an audio input block,
-        and immediately emits a turn-start signal to the frontend so it can
-        prepare a user chat bubble (even before any transcription arrives).
-
         On the first turn or after a short/ambiguous transcript, injects a
         SYSTEM role re-anchor first to prevent role reversal on symmetric
         inputs like bare greetings.
@@ -882,9 +887,6 @@ class NovaSonic:
         self.audio_content_name = str(uuid.uuid4())
         self._current_user_input = ""
         self._user_audio_active = True
-
-        # SEND TURN-START SIGNAL IMMEDIATELY for USER role
-        await self._emit({"type": "turn-start", "role": "user"})
 
         # Inject role re-anchor on vulnerable turns to prevent role reversal.
         # Turn 0 is always vulnerable (no prior context). Subsequent turns are
@@ -1001,27 +1003,23 @@ class NovaSonic:
         """Cleanly shut down the Nova Sonic session.
 
         Flushes any buffered AI/user messages to the database so nothing
-        is lost, then sends promptEnd + sessionEnd to Nova Sonic and
-        closes the bidirectional stream.
+        is lost (emitting ai-saved / user-saved for them), waits for the
+        in-flight user saves, then sends promptEnd + sessionEnd to Nova Sonic
+        and closes the bidirectional stream. The socket server waits for the
+        WebSocket to close, which happens only after this returns.
         """
-        # Flush any remaining buffered AI message before closing
-        if self._buffered_ai_message and self._buffered_ai_message != self._last_persisted_ai_message:
-            try:
-                chat_history.add_message(self.session_id, "ai", self._buffered_ai_message)
-                self._save_message_to_db(self.session_id, False, self._buffered_ai_message, None)
-                self._last_persisted_ai_message = self._buffered_ai_message
-                logger.info("💬 [PERSIST] AI (final) | %s | %s", self.session_id, self._buffered_ai_message[:30])
-            except Exception as e:
-                logger.error("Failed to persist final AI message: %s", e)
-            self._buffered_ai_message = ""
+        await self._finish_assistant_turn()
 
         # Flush any remaining buffered user message
         if self._current_user_input and self._current_user_input.strip():
             try:
-                await self._save_user_message_async(self._current_user_input)
+                await self._save_user_message_async(self._current_user_input, turn=self._user_turn_seq)
             except Exception as e:
                 logger.error("Failed to persist final user message: %s", e)
             self._current_user_input = ""
+
+        if self._save_tasks:
+            await asyncio.gather(*list(self._save_tasks), return_exceptions=True)
 
         self.is_active = False
         try:
@@ -1104,16 +1102,7 @@ class NovaSonic:
 
             # Flush buffered AI message when the AI turn ends
             if prev_role == "ASSISTANT" and new_role != "ASSISTANT":
-                if self._buffered_ai_message and self._buffered_ai_message != self._last_persisted_ai_message:
-                    try:
-                        cleaned = self._clean_transcript(self._buffered_ai_message)
-                        chat_history.add_message(self.session_id, "ai", cleaned)
-                        self._save_message_to_db(self.session_id, False, cleaned, None)
-                        self._last_persisted_ai_message = self._buffered_ai_message
-                        logger.info("💬 [PERSIST] AI | %s | %s", self.session_id, cleaned[:30])
-                    except Exception as e:
-                        logger.error("Failed to persist buffered AI message: %s", e)
-                self._buffered_ai_message = ""
+                await self._finish_assistant_turn()
 
             # Flush buffered user message when the user turn ends
             if prev_role == "USER" and new_role != "USER":
@@ -1124,7 +1113,7 @@ class NovaSonic:
                     passed, _ = self._apply_guardrail(self._current_user_input, "INPUT")
                     if not passed:
                         logger.warning("🛡️ User input blocked by guardrail: %s", self._current_user_input[:60])
-                    asyncio.create_task(self._save_user_message_async(self._current_user_input))
+                    self._spawn_user_save(self._current_user_input, turn=self._user_turn_seq)
                     self._current_user_input = ""
 
             # When AI starts talking, user audio phase is over
@@ -1137,14 +1126,20 @@ class NovaSonic:
             if "additionalModelFields" in cs:
                 fields = json.loads(cs["additionalModelFields"])
                 self.display_assistant_text = fields.get("generationStage") == "SPECULATIVE"
-            # Signal a new turn to the frontend so it creates a new chat bubble.
-            # For USER turns detected by Nova Sonic (e.g. interruptions), we emit
-            # user-turn-start here. For ASSISTANT turns, we emit turn-start with role.
-            # The frontend uses user-turn-start to flush queued AI audio (interruption).
-            if self.role and self.role.upper() == "USER":
-                await self._emit({"type": "user-turn-start"})
-            elif self.role and self.role.upper() != "SYSTEM":
-                await self._emit({"type": "turn-start", "role": self.role.lower()})
+            # Signal a new user turn so the server can flush queued AI audio (barge-in). Consecutive
+            # USER content blocks are one turn and are announced (and numbered) once.
+            # Assistant turns need no start signal: the server opens a reply on the first output.
+            if self.role and self.role.upper() == "USER" and prev_role != "USER":
+                self._user_turn_seq += 1
+                await self._emit({"type": "user-turn-start", "turn": self._user_turn_seq})
+
+        # ── contentEnd / completionEnd ────────────────────────────────
+        elif "contentEnd" in evt:
+            if evt["contentEnd"].get("stopReason") in ("END_TURN", "INTERRUPTED") and self.role == "ASSISTANT":
+                await self._finish_assistant_turn()
+
+        elif "completionEnd" in evt:
+            await self._finish_assistant_turn()
 
         # ── textOutput ────────────────────────────────────────────────
         elif "textOutput" in evt:
@@ -1187,6 +1182,7 @@ class NovaSonic:
                         self._buffered_ai_message += " " + text
                 else:
                     self._buffered_ai_message = text
+                self._assistant_turn_open = True
                 await self._emit({"type": "text", "text": text, "role": "assistant"})
                 if diagnosis_achieved:
                     await self._emit({"type": "diagnosis_complete", "text": "Session completed successfully"})
@@ -1204,7 +1200,33 @@ class NovaSonic:
         # ── audioOutput ───────────────────────────────────────────────
         elif "audioOutput" in evt:
             b64 = evt["audioOutput"]["content"]
+            self._assistant_turn_open = True
             await self._emit({"type": "audio", "data": b64})
+
+    async def _finish_assistant_turn(self):
+        """End the assistant turn: tell the server, then persist the buffered reply and report its id."""
+        if self._assistant_turn_open:
+            self._assistant_turn_open = False
+            await self._emit({"type": "assistant-turn-end"})
+        buffered = self._buffered_ai_message
+        self._buffered_ai_message = ""
+        if not buffered or buffered == self._last_persisted_ai_message:
+            return
+        try:
+            cleaned = self._clean_transcript(buffered)
+            chat_history.add_message(self.session_id, "ai", cleaned)
+            ai_message_id = self._save_message_to_db(self.session_id, False, cleaned, None)
+            self._last_persisted_ai_message = buffered
+            logger.info("💬 [PERSIST] AI | %s | %s", self.session_id, cleaned[:30])
+            if ai_message_id:
+                await self._emit({"type": "ai-saved", "message_id": ai_message_id})
+        except Exception as e:
+            logger.error("Failed to persist buffered AI message: %s", e)
+
+    def _spawn_user_save(self, text, turn=None):
+        task = asyncio.create_task(self._save_user_message_async(text, turn=turn))
+        self._save_tasks.add(task)
+        task.add_done_callback(self._save_tasks.discard)
 
     # ------------------------------------------------------------------
     # Database helpers
@@ -1228,12 +1250,14 @@ class NovaSonic:
         text = re.sub(r' {2,}', ' ', text)
         return text
 
-    async def _save_user_message_async(self, user_text):
+    async def _save_user_message_async(self, user_text, turn=None):
         """Persist a complete user message to PostgreSQL + DynamoDB, then trigger matching.
 
         Runs DB writes in a thread executor to avoid blocking the async event
         loop. After saving, calls the text-generation Lambda's /match endpoint
         to tag which key questions this message addresses (used by debrief).
+        `turn` is the number of the spoken turn this message came from; typed
+        messages have none.
         """
         try:
             user_text = self._clean_transcript(user_text)
@@ -1245,6 +1269,11 @@ class NovaSonic:
                 None, chat_history.add_message, self.session_id, "user", user_text
             )
             logger.info("User audio message saved: %s…", user_text[:30])
+            if message_id:
+                saved = {"type": "user-saved", "message_id": message_id, "text": user_text}
+                if turn is not None:
+                    saved["turn"] = turn
+                await self._emit(saved)
 
             # Trigger semantic matching via text generation endpoint
             if message_id and user_text.strip():
@@ -1325,9 +1354,7 @@ class NovaSonic:
         - "audio"       → forward a base64 PCM audio chunk to Nova Sonic
         - "end_audio"   → close the audio input block (user stops speaking)
         - "text"        → send a typed text message (text-in-voice-mode)
-        - "end_session" → gracefully shut down
-        - "interrupt"   → force-close the stream (e.g. user navigated away)
-        - "set_voice"   → change the AI voice mid-session
+        - "end_session" → flush messages, wait for the saves, shut down
         - "set_token"   → replace the Cognito token used for matching calls
         """
         audio_started = False
@@ -1355,24 +1382,8 @@ class NovaSonic:
                     if user_text:
                         logger.info("Received text input from client")
                         await self.send_text_input(user_text)
-                        asyncio.create_task(self._save_user_message_async(user_text))
+                        self._spawn_user_save(user_text)
                         self._current_user_input = ""
-
-                elif msg_type == "interrupt":
-                    self.is_active = False
-                    if self.stream:
-                        try:
-                            await self.stream.input_stream.close()
-                        except Exception:
-                            pass  # Stream may already be closed
-
-                elif msg_type == "set_voice":
-                    voice_id = msg.get("voice_id")
-                    logger.info("Voice change request: %s", voice_id)
-                    self.voice_id = voice_id
-                    if self.is_active:
-                        await self.end_session()
-                        await self.start_session()
 
                 elif msg_type == "set_token":
                     # Id tokens expire after an hour; the socket server forwards the refreshed one.

@@ -49,3 +49,19 @@ test("Dockerfile copies every local module server.js loads", () => {
   assert.deepStrictEqual(missing, []);
   assert.ok(seen.size > 5, "the walk should reach the voice modules");
 });
+
+test("Dockerfile copies every Python script the server can run", () => {
+  const copies = copiedPaths();
+  const scripts = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === "test" || entry.name === "__pycache__") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".py")) scripts.push(path.relative(root, full).split(path.sep).join("/"));
+    }
+  };
+  walk(root);
+  assert.ok(scripts.length > 0, "the walk should find the Python children");
+  assert.deepStrictEqual(scripts.filter((rel) => !isCopied(rel, copies)), []);
+});
