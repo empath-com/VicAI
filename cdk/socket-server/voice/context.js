@@ -35,16 +35,25 @@ function validateContext(body, ids) {
     typeof body.voice_id === "string" &&
     typeof body.llm_completion === "boolean";
   if (!ok) throw new VoiceContextError("Voice context response was invalid");
+  if (body.module === "voice_tts") {
+    const polly = body.polly;
+    const valid =
+      polly &&
+      typeof polly === "object" &&
+      ["voice_id", "engine", "language_code", "region"].every((field) => typeof polly[field] === "string" && polly[field]);
+    if (!valid) throw new VoiceContextError("Voice context response was invalid");
+  }
   return body;
 }
 
 /**
  * Fetch the trusted voice context from the text-generation Lambda. The socket
  * user's token authorises the request; the shared callback secret proves the
- * caller is this server.
+ * caller is this server. `voiceRegion` is where Polly runs, so the Lambda can
+ * resolve a voice and engine that exist there.
  */
 async function fetchVoiceContext({
-  ids, token, endpoint, callbackToken, fetchImpl = fetch, signal, timeoutMs = DEFAULT_START_TIMEOUT_MS,
+  ids, token, endpoint, callbackToken, voiceRegion, fetchImpl = fetch, signal, timeoutMs = DEFAULT_START_TIMEOUT_MS,
 }) {
   if (!endpoint) throw new VoiceContextError("Voice context endpoint is not configured");
   if (!callbackToken) throw new VoiceContextError("Voice context authentication is not configured");
@@ -54,6 +63,7 @@ async function fetchVoiceContext({
     session_id: ids.session_id,
     patient_id: ids.patient_id,
     mode: "voice_context",
+    ...(voiceRegion ? { voice_region: voiceRegion } : {}),
   });
 
   // One controller bounds both the request and the body read, and follows the caller's cancellation.

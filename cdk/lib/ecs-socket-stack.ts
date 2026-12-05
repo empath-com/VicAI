@@ -126,6 +126,15 @@ export class EcsSocketStack extends Stack {
       })
     );
 
+    // voice_tts speech: neither action supports resource-level permissions.
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["transcribe:StartStreamTranscription", "polly:SynthesizeSpeech"],
+        resources: ["*"],
+      })
+    );
+
     // Add permissions for Cognito Identity operations
     taskRole.addToPolicy(
       new iam.PolicyStatement({
@@ -244,6 +253,8 @@ export class EcsSocketStack extends Stack {
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
         AWS_REGION: this.region,
         AWS_DEFAULT_REGION: this.region,
+        // Transcribe and Polly region (generative voices are region-limited).
+        VOICE_AWS_REGION: this.region,
         COGNITO_USER_POOL_ID: apiServiceStack.getUserPoolId(),
         COGNITO_CLIENT_ID: apiServiceStack.getUserPoolClientId(),
         IDENTITY_POOL_ID: apiServiceStack.getIdentityPoolId(),

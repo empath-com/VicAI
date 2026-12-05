@@ -46,11 +46,12 @@ def apply_text_guardrail(text: str, source: str) -> tuple:
             action = response.get('action', '')
             if action == 'GUARDRAIL_INTERVENED':
                 blocked_msg = response.get('outputs', [{}])[0].get('text', "I'm sorry, I can't respond to that.")
-                logger.warning("Guardrail INTERVENED (%s): %s → %s", source, text[:60], blocked_msg)
+                logger.warning("Guardrail INTERVENED (%s): input length %d", source, len(text))
                 return False, blocked_msg
             return True, None
         except Exception as e:
-            logger.error("Guardrail check failed, attempt %d/2 (%s): %s", attempt + 1, source, e)
+            code = getattr(e, "response", {}).get("Error", {}).get("Code") if hasattr(e, "response") else None
+            logger.error("Guardrail check failed, attempt %d/2 (%s): %s", attempt + 1, source, code or type(e).__name__)
             if attempt == 0:
                 time.sleep(0.5)
 

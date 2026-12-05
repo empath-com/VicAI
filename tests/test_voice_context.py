@@ -37,7 +37,7 @@ def ctx(monkeypatch):
         with db.cursor() as cur:
             return build_voice_context(
                 cur, session_id="chat", group_id="group", persona_id="persona",
-                get_parameter=get_parameter, region="eu-west-1", **overrides,
+                get_parameter=get_parameter, region="ca-central-1", **overrides,
             )
 
     yield db, build, get_parameter
@@ -87,6 +87,59 @@ def test_pinned_voice_choice_wins_over_later_persona_edits(ctx):
     context = build()
     assert context["module"] == "voice_tts"
     assert context["model"] is None
+    assert context["polly"] == {"voice_id": "Amy", "engine": "generative", "language_code": "en-GB", "region": "ca-central-1"}
+
+
+def _pin_tts(db):
+    from shared.models.resolver import chat_configuration
+
+    with db.cursor() as cur:
+        config = chat_configuration(cur, "chat")
+    config["voice"] = {"module": "voice_tts", "model": None}
+    db.sql.execute("UPDATE chats SET config_snapshot=json_set(config_snapshot,'$.resolved',json(?)) WHERE chat_id='chat'",
+                   (json.dumps(config),))
+
+
+_CATALOGUE_VOICES = [
+    ("tiffany", "Tiffany", "en-US"), ("matthew", "Matthew", "en-US"), ("amy", "Amy", "en-GB"),
+    ("olivia", "Olivia", "en-AU"), ("kiara", "Kiara", "en-IN"), ("arjun", "Arjun", "en-IN"),
+    ("lupe", "Lupe", "es-US"), ("carlos", "Carlos", "es-US"),
+]
+
+
+@pytest.mark.parametrize("region", ["ca-central-1", "us-east-1"])
+@pytest.mark.parametrize("voice,polly_id,language", _CATALOGUE_VOICES)
+def test_tts_maps_each_catalogue_voice_to_the_same_named_polly_voice(ctx, voice, polly_id, language, region):
+    db, build, _ = ctx
+    _pin_tts(db)
+    db.sql.execute("UPDATE personas SET voice_id=?", (voice,))
+    polly = build(voice_region=region)["polly"]
+    assert polly == {"voice_id": polly_id, "engine": "generative", "language_code": language, "region": region}
+
+
+def test_tts_region_defaults_to_the_lambda_region(ctx):
+    db, build, _ = ctx
+    _pin_tts(db)
+    assert build()["polly"]["region"] == "ca-central-1"
+
+
+@pytest.mark.parametrize("voice", ["nobody", "", "patrick"])  # patrick is long-form only, which is not used
+def test_tts_refuses_voices_that_are_not_catalogue_voices(ctx, voice):
+    db, build, _ = ctx
+    _pin_tts(db)
+    db.sql.execute("UPDATE personas SET voice_id=?", (voice,))
+    with pytest.raises(VoiceContextError) as err:
+        build()
+    assert err.value.status == 422
+
+
+def test_tts_refuses_a_region_without_a_voice_table(ctx):
+    db, build, _ = ctx
+    _pin_tts(db)
+    with pytest.raises(VoiceContextError) as err:
+        build(voice_region="eu-west-1")
+    assert err.value.status == 422
+    assert "not configured for eu-west-1" in str(err.value)
 
 
 @pytest.mark.parametrize("sql,message", [
@@ -370,3 +423,22 @@ def test_real_authorization_denies_before_any_context_work(handler, monkeypatch,
     assert main.handler(event, None)["statusCode"] == status
     assert len(queries) == 1
     get_parameter.assert_not_called()
+
+
+@pytest.mark.parametrize("callback,voice,expected", [
+    ("http://socket", True, True),
+    ("http://socket", False, False),  # typed turns never get the voice-only event
+])
+def test_socket_stream_reports_the_saved_student_message_id(monkeypatch, callback, voice, expected):
+    from helpers import conversation, streaming
+
+    published = []
+    monkeypatch.setattr(streaming, "_stream_callback_url", callback)
+    monkeypatch.setattr(streaming, "_stream_voice_turn", voice)
+    monkeypatch.setattr(conversation, "save_message_to_db", Mock(return_value="m1"))
+    monkeypatch.setattr(conversation, "publish_to_appsync", lambda sid, data: published.append(data))
+    chain = Mock()
+    chain.stream.return_value = iter(["Hello."])
+    conversation.generate_streaming_response(chain, "hi", "chat", "Pat", "30", "prompt", student_user_id="u")
+    user_events = [event for event in published if event["type"] == "user_message"]
+    assert user_events == ([{"type": "user_message", "message_id": "m1"}] if expected else [])

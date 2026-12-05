@@ -21,6 +21,9 @@ COPY auth.js ./
 COPY media-bridge.js ./
 COPY session-auth.js ./
 COPY logger.js ./
+COPY stream-callback.js ./
+COPY text-generation-client.js ./
+COPY text-stream.js ./
 COPY voice ./voice
 
 ENV AWS_DEFAULT_REGION=us-east-1

@@ -9,6 +9,9 @@ const logger = require("./logger");
 const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
 const { fetchVoiceContext } = require("./voice/context");
 const { createVoiceAdapter } = require("./voice/factory");
+const { createStreamRouter } = require("./voice/stream-routes");
+const { createStreamCallbackHandler } = require("./stream-callback");
+const { createTextGenerationHandler, DEFAULT_DEADLINE_MS } = require("./text-stream");
 const { attachVoiceHandlers, createVoiceRegistry } = require("./voice/session");
 const { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_DISCONNECT_GRACE_MS, DEFAULT_START_TIMEOUT_MS } = require("./voice/contract");
 
@@ -19,10 +22,20 @@ const positiveMs = (value, fallback) => (Number(value) > 0 ? Number(value) : fal
 // When VOICE_AGENT_ENDPOINT is set, voice runs on the AgentCore agent over a
 // SigV4 WebSocket; otherwise it falls back to the local nova_sonic.py child.
 // See docs/VOICE_CONTRACT.md for the socket contract and trusted context.
+const voiceStreamRoutes = createStreamRouter(); // routes every text-generation request, typed or voice
 const voiceConfig = {
   voiceAgentArn: process.env.VOICE_AGENT_ENDPOINT || "",
   agentCoreRegion: process.env.AWS_REGION || "ca-central-1",
+  // Transcribe and Polly region for voice_tts (generative voices are region-limited).
+  voiceRegion: process.env.VOICE_AWS_REGION || process.env.AWS_REGION || "ca-central-1",
   textGenerationEndpoint: process.env.TEXT_GENERATION_ENDPOINT || "",
+  selfUrl: process.env.SELF_URL || `http://localhost:${PORT}`,
+  streamRoutes: voiceStreamRoutes,
+  silenceMs: positiveMs(process.env.VOICE_TURN_SILENCE_MS, 1500),
+  transcribeRenewMs: positiveMs(process.env.VOICE_TRANSCRIBE_RENEW_MS, 0) || undefined,
+  pollyTimeoutMs: positiveMs(process.env.VOICE_POLLY_TIMEOUT_MS, 10 * 1000),
+  // Deadline for a text-generation request, typed or voice.
+  requestTimeoutMs: positiveMs(process.env.TEXT_GENERATION_TIMEOUT_MS, DEFAULT_DEADLINE_MS),
   pythonCmd: process.env.PYTHON_CMD || "python3",
   startTimeoutMs: positiveMs(process.env.VOICE_START_TIMEOUT_MS, DEFAULT_START_TIMEOUT_MS),
   baseEnv: process.env,
@@ -74,9 +87,8 @@ app.get("/health", (req, res) => {
 });
 
 // ─── Text Stream Callback ─────────────────────────────────────────────────────
-// The text generation Lambda POSTs streaming chunks here instead of AppSync.
-// Maps sessionId → Socket.IO socket so we can relay chunks to the right client.
-const textStreamSockets = new Map(); // sessionId -> socket
+// The text generation Lambda POSTs streaming chunks here instead of AppSync. Every request (typed or
+// voice) registers a route by request ID in voiceStreamRoutes, which is how a chunk finds its client.
 
 // Load the shared callback secret once at startup so header checks are free.
 // It also authenticates this server to the Lambda's voice_context mode.
@@ -110,29 +122,11 @@ const _smClient = new SecretsManagerClient({ region: process.env.AWS_REGION || "
 
 app.use(express.json());
 
-app.post("/stream-callback", (req, res) => {
-  // Fail-closed: reject all requests if the callback token was never loaded
-  if (!streamCallbackToken) {
-    return res.status(503).json({ error: "Stream callback authentication not configured" });
-  }
-  if (req.headers["x-callback-token"] !== streamCallbackToken) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
-  const { session_id, data } = req.body;
-  if (!session_id || !data) {
-    return res.status(400).json({ error: "session_id and data required" });
-  }
-
-  const socket = textStreamSockets.get(session_id);
-  if (socket && socket.connected) {
-    socket.emit("text-stream", data);
-  } else {
-    console.warn(`⚠️ No socket found for session ${session_id}`);
-  }
-
-  res.status(200).json({ ok: true });
-});
+app.post("/stream-callback", createStreamCallbackHandler({
+  getToken: () => streamCallbackToken,
+  routes: voiceStreamRoutes,
+  logger,
+}));
 
 // ─── TURN Credential Generation (RFC 5389) ───────────────────────────────────
 // NOTE: Currently unused — retained for future TURN server integration.
@@ -225,102 +219,32 @@ io.on("connection", (socket) => {
         signal,
         timeoutMs: voiceConfig.startTimeoutMs,
         endpoint: voiceConfig.textGenerationEndpoint,
+        voiceRegion: voiceConfig.voiceRegion,
         callbackToken: streamCallbackToken,
       }),
-    createAdapter: ({ context, ids, userId, token }) =>
+    createAdapter: ({ context, ids, userId, token, capabilities }) =>
       createVoiceAdapter({
         context,
         ids,
         userId,
         token,
+        capabilities,
         config: voiceConfig,
         deps: { getStsCredentials, spawn },
       }),
   });
 
-  let textGenInFlight = false;
-
   // ─── Text generation streaming ─────────────────────────────────────────────
-  socket.on("text-generation", async (data) => {
-    if (textGenInFlight) return;
-    textGenInFlight = true;
-    console.log("🚀 Text generation request:", data);
-
-    const sessionId = data.session_id;
-
-    // ── Session ownership verification ────────────────────────────────────
-    if (sessionId && socket.userEmail) {
-      const ownership = await verifySessionOwnership(sessionId, socket.userEmail);
-      if (!ownership.authorized) {
-        logger.warn("Session ownership denied for text-generation", {
-          component: "server",
-          operation: "text-generation",
-          userEmail: socket.userEmail,
-          sessionId,
-        });
-        socket.emit("text-stream", {
-          type: "error",
-          content: "Access denied: you do not own this session",
-        });
-        textGenInFlight = false;
-        return;
-      }
-    }
-
-    // Register this socket so /stream-callback can find it
-    textStreamSockets.set(sessionId, socket);
-
-    // Build the self URL so the Lambda can POST chunks back to us
-    const selfUrl = process.env.SELF_URL || `http://localhost:${PORT}`;
-
-    try {
-      const response = await fetch(
-        `${process.env.TEXT_GENERATION_ENDPOINT}/student/text_generation?simulation_group_id=${encodeURIComponent(data.simulation_group_id)}&session_id=${encodeURIComponent(sessionId)}&patient_id=${encodeURIComponent(data.patient_id)}&session_name=${encodeURIComponent(data.session_name || "")}&stream=true&stream_callback_url=${encodeURIComponent(selfUrl)}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: data.token,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ message_content: data.message }),
-        },
-      );
-
-      if (!response.ok) {
-        // Try to parse the error body for specific error messages
-        let errorBody = null;
-        try {
-          errorBody = await response.json();
-        } catch (e) {
-          // Body not parseable as JSON
-        }
-
-        if (response.status === 403 && errorBody && errorBody.error === "Message limit reached") {
-          socket.emit("text-stream", {
-            type: "error",
-            content: errorBody.message || "Message limit reached",
-            code: "MESSAGE_LIMIT_REACHED",
-          });
-          return; // Don't throw — we've handled this error specifically
-        }
-
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      // Lambda returns after all chunks have been POSTed to /stream-callback.
-      // Nothing to read from the response body — chunks were already relayed.
-      console.log("✅ Text generation complete for session:", sessionId);
-    } catch (error) {
-      console.error("Text generation error:", error);
-      socket.emit("text-stream", {
-        type: "error",
-        content: error.message || "Failed to generate response",
-      });
-    } finally {
-      textStreamSockets.delete(sessionId);
-      textGenInFlight = false;
-    }
+  const textGeneration = createTextGenerationHandler({
+    socket,
+    routes: voiceStreamRoutes,
+    verifySessionOwnership,
+    endpoint: process.env.TEXT_GENERATION_ENDPOINT,
+    selfUrl: voiceConfig.selfUrl,
+    deadlineMs: voiceConfig.requestTimeoutMs,
+    logger,
   });
+  socket.on("text-generation", (data) => textGeneration.handle(data || {}));
 
   // ─── Voice Preview (mic-based — no agent, no DB) ─────────────────────────
   let ttsProcess = null;
@@ -452,6 +376,9 @@ io.on("connection", (socket) => {
   // ─── Disconnect cleanup ──────────────────────────────────────────────────
   socket.on("disconnect", () => {
     console.log("🔌 CLIENT DISCONNECTED:", socket.id);
+
+    // Stop waiting for a text reply nobody can receive any more
+    textGeneration.dispose();
 
     // Clean up TTS preview process if present
     if (ttsTimeout) { clearTimeout(ttsTimeout); ttsTimeout = null; }

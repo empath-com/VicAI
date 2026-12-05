@@ -416,6 +416,32 @@ test("a reattach that fails authorization is refused and leaves the detached run
   }
 });
 
+test("a client without the voice_tts capability cannot reattach a voice_tts run, which stays detached for a capable one", async () => {
+  const TTS = { ...CONTEXT, module: "voice_tts", polly: { voice_id: "Tiffany", engine: "generative", language_code: "en-US", region: "ca-central-1" } };
+  const t = twoSockets({ fetchContext: async () => TTS });
+  t.socket.fire("start-voice-session", { ...IDS, capabilities: ["voice_tts"] });
+  await tick();
+  assert.equal(t.adapters.length, 1);
+  t.adapters[0].sink.ready();
+  t.socket.fire("disconnect");
+  t.clock.t += 5000;
+
+  t.second.fire("start-voice-session", IDS);
+  await tick();
+  assert.equal(t.second.sent[0][0], "nova-error");
+  assert.equal(t.second.sent[0][1].reason, "client_unsupported");
+  assert.equal(t.second.sent[1][0], "voice-session-ended");
+  assert.equal(t.adapters.length, 1);
+  assert.equal(stopCalls(t.adapters[0]), 0);
+  assert.equal(t.adapters[0].calls.some(([c]) => c === "token"), false);
+  assert.equal(t.registry.size(), 1);
+
+  t.clock.t += 5000;
+  t.second.fire("start-voice-session", { ...IDS, capabilities: ["voice_tts"] });
+  await tick();
+  assert.equal(t.second.names().at(-1), "voice-started");
+});
+
 test("a reattach must name the run's own patient and group", async () => {
   const t = twoSockets();
   t.socket.fire("start-nova-sonic", IDS);
@@ -656,10 +682,10 @@ test("factory passes the start timeout to the AgentCore handshake", async () => 
   assert.equal(seen.handshakeTimeoutMs, 1234);
 });
 
-test("factory refuses voice_tts, disabled, unknown and non-sonic models", () => {
+test("factory refuses disabled, unknown and non-sonic models, and voice_tts without a resolved voice", () => {
   const config = { voiceAgentArn: "arn" };
   const cases = [
-    [{ ...CONTEXT, module: "voice_tts", model: null }, "unsupported_mode"],
+    [{ ...CONTEXT, module: "voice_tts", model: null }, "unsupported_voice"],
     [{ ...CONTEXT, model: { ...MODEL, enabled: false } }, "unsupported_model"],
     [{ ...CONTEXT, model: null }, "unsupported_model"],
     [{ ...CONTEXT, model: { ...MODEL, implementation: "other" } }, "unsupported_model"],

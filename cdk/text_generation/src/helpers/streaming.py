@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 
 import boto3
 
@@ -12,10 +13,26 @@ from helpers.clients import logger
 # instead of AppSync. Set by main.py from the trusted SSM parameter.
 _stream_callback_url: str | None = None
 
+# Opaque per-request ID the socket server minted; echoed in every callback so the server can route the
+# event to the request that asked for it. Unset for requests that did not send a valid one.
+_stream_request_id: str | None = None
+_stream_voice_turn: bool = False
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
 def set_stream_callback_url(url: str | None):
     """Set the callback URL for streaming events. Called by main.py per request."""
     global _stream_callback_url
     _stream_callback_url = url
+
+def set_stream_request_id(request_id: str | None, voice_turn: bool = False):
+    """Set the callback correlation ID for this request; anything but a well-formed ID clears it.
+
+    `voice_turn` (only honoured with a valid ID) opts the request in to the extra voice events
+    (saved message ID, `blocked` marker); typed turns never send them.
+    """
+    global _stream_request_id, _stream_voice_turn
+    _stream_request_id = request_id if isinstance(request_id, str) and _REQUEST_ID.match(request_id) else None
+    _stream_voice_turn = bool(voice_turn) and _stream_request_id is not None
 
 # Shared token for authenticating POSTs to /stream-callback. Loaded once at
 # cold start so every invocation pays only a dict lookup, not a network call.
@@ -27,7 +44,7 @@ def _load_stream_callback_token() -> str | None:
         sm = boto3.client("secretsmanager")
         return sm.get_secret_value(SecretId=secret_name)["SecretString"]
     except Exception as e:
-        logger.error(f"Failed to load stream callback secret: {e}")
+        logger.error("Failed to load stream callback secret (%s)", type(e).__name__)
         return None
 
 _stream_callback_token: str | None = _load_stream_callback_token()
@@ -57,15 +74,18 @@ def publish_to_appsync(session_id: str, data: dict):
     if _stream_callback_url:
         try:
             headers = {"x-callback-token": _stream_callback_token} if _stream_callback_token else {}
+            payload = {"session_id": session_id, "data": data}
+            if _stream_request_id:
+                payload["request_id"] = _stream_request_id
             requests.post(
                 f"{_stream_callback_url}/stream-callback",
-                json={"session_id": session_id, "data": data},
+                json=payload,
                 headers=headers,
                 timeout=5,
                 allow_redirects=False,
             )
         except Exception as e:
-            logger.error(f"Failed to POST stream event to callback URL: {e}")
+            logger.error("Failed to POST stream event to callback URL (%s)", type(e).__name__)
         return
 
     # ── Legacy path: AppSync ─────────────────────────────────────────────
@@ -109,8 +129,7 @@ def publish_to_appsync(session_id: str, data: dict):
             logger.error(f"AppSync publish failed: {response.status_code}")
 
     except Exception as e:
-        logger.error(f"Failed to publish to AppSync: {e}")
-        logger.exception("Full AppSync error:")
+        logger.error("Failed to publish to AppSync (%s)", type(e).__name__)
 
 
 def format_streaming_response(response, cors_origin):

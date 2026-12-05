@@ -14,6 +14,7 @@ from helpers.clients import _get_db_connection, logger
 from helpers.degraded import DegradedTracker
 from helpers.guardrails import _ROLE_GUARDRAILS, apply_text_guardrail
 from helpers.matching import DEFAULT_MATCH_THRESHOLD, flush_matching_threads, run_matching_async
+from helpers import streaming
 from helpers.streaming import publish_to_appsync
 
 
@@ -113,11 +114,12 @@ def get_response(
     is_initial_prompt: bool = False,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
     matching_llm: ChatBedrock | None = None,
+    simulation_group_id: str = "",
 ) -> dict:
     """
     Generates a response to a query using the LLM and a history-aware retriever for context.
     """
-    logger.info(f"🔍 GET_RESPONSE CALLED - Stream: {stream}, Query: '{query[:50]}...'")
+    logger.info("GET_RESPONSE called (stream=%s, query length %d)", stream, len(query))
 
     if matching_llm is None and embeddings_model is not None and not is_initial_prompt and not raw_prompt_mode:
         raise ValueError("matching_llm is required when student-message matching is enabled")
@@ -127,13 +129,15 @@ def get_response(
     if not is_initial_prompt:
         passed, blocked_msg = apply_text_guardrail(query, "INPUT")
         if not passed:
-            logger.warning("Guardrail blocked student input: %s", query[:60])
+            logger.warning("Guardrail blocked student input (length %d)", len(query))
             if stream:
                 # Publish the blocked message through AppSync so the frontend
                 # receives the full start → chunk → end sequence and stops loading.
-                publish_to_appsync(session_id, {"type": "start", "content": ""})
-                publish_to_appsync(session_id, {"type": "chunk", "content": blocked_msg})
-                publish_to_appsync(session_id, {"type": "end", "content": blocked_msg})
+                # `blocked` lets a voice turn show the refusal without speaking it; typed turns are unchanged.
+                marker = {"blocked": True} if streaming._stream_voice_turn else {}
+                publish_to_appsync(session_id, {"type": "start", "content": "", **marker})
+                publish_to_appsync(session_id, {"type": "chunk", "content": blocked_msg, **marker})
+                publish_to_appsync(session_id, {"type": "end", "content": blocked_msg, **marker})
             return {"llm_output": blocked_msg, "session_name": "Chat", "llm_verdict": False}
     
     # Save the student's message for non-streaming only;
@@ -153,6 +157,8 @@ def get_response(
                 table_name=ddb_table_name,
                 matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
+                simulation_group_id=simulation_group_id,
+                persona_id=persona_id,
             )
     
     completion_string = """
@@ -257,6 +263,7 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
                 is_initial_prompt=is_initial_prompt,
                 matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
+                simulation_group_id=simulation_group_id,
             )
         else:
             response = generate_response(
@@ -268,7 +275,7 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
                 response = "I'm sorry, I cannot provide a response to that query."
                         
     except Exception as e:
-        logger.error(f"Response generation error: {e}")
+        logger.error("Response generation error (%s)", type(e).__name__)
         response = "I'm sorry, I cannot provide a response to that query."
     
     if stream:
@@ -314,6 +321,7 @@ def generate_streaming_response(
     is_initial_prompt: bool = False,
     matching_llm: ChatBedrock | None = None,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
+    simulation_group_id: str = "",
 ) -> str:
     """
     Streams an answer via AppSync as fast as possible.
@@ -326,7 +334,7 @@ def generate_streaming_response(
     if matching_llm is None and embeddings_model is not None and not is_initial_prompt:
         raise ValueError("matching_llm is required when student-message matching is enabled")
 
-    logger.info(f"🚀 STREAMING FUNCTION STARTED with query: '{query}' - DEPLOYMENT TEST v2")
+    logger.info("Streaming response started (query length %d)", len(query))
 
     # Empathy evaluation disabled
     # def empathy_async():
@@ -355,12 +363,15 @@ def generate_streaming_response(
     #         save_message_to_db(session_id, student_user_id, 'student', query)
 
     try:
-        logger.info(f"🔍 STREAMING QUERY CHECK: '{query}' (length: {len(query.strip())})")
+        logger.info("Streaming query received (length %d)", len(query.strip()))
         # Empathy evaluation disabled
         # Skip saving and matching for the initial system-generated prompt —
         # it is not a real student message.
         if not is_initial_prompt:
             student_message_id = save_message_to_db(session_id, student_user_id, 'student', query)
+            if student_message_id is not None and streaming._stream_voice_turn:
+                # Lets a socket-server voice turn learn the saved id (needed for empathy scoring).
+                publish_to_appsync(session_id, {"type": "user_message", "message_id": student_message_id})
             if student_message_id is not None and embeddings_model is not None and query.strip():
                 run_matching_async(
                     message_content=query,
@@ -370,6 +381,8 @@ def generate_streaming_response(
                     table_name=ddb_table_name,
                     matching_llm=matching_llm,
                     key_question_threshold=key_question_threshold,
+                    simulation_group_id=simulation_group_id,
+                    persona_id=persona_id,
                 )
 
         publish_to_appsync(session_id, {"type": "start", "content": ""})
@@ -400,7 +413,7 @@ def generate_streaming_response(
                 raise Exception("No content received from streaming")
 
         except Exception as stream_error:
-            logger.warning(f"Streaming failed, falling back to invoke: {stream_error}")
+            logger.warning("Streaming failed, falling back to invoke (%s)", type(stream_error).__name__)
             result = conversational_rag_chain.invoke(
                 {"input": query},
                 config={"configurable": {"session_id": session_id}},
@@ -484,11 +497,11 @@ def save_message_to_db(session_id: str, user_id: str, sender_type: str, message_
         cursor.close()
         conn.close()
         
-        logger.info(f"💾 Message saved: sender_type={sender_type}, user_id={user_id[:8]}..., message_id={message_id}")
+        logger.info("Message saved: sender_type=%s, message_id=%s", sender_type, message_id)
         return message_id
         
     except Exception as e:
-        logger.error(f"Error saving message to database: {e}")
+        logger.error("Error saving message to database (%s)", type(e).__name__)
         return None
 
 def get_llm_output(response: str, llm_completion: bool) -> dict:

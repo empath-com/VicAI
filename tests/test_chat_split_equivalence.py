@@ -26,11 +26,96 @@ _ROUTED_DECLARATIONS = {
     "get_response", "generate_streaming_response",  # Receive matching independently of chat.
     "generate_debrief", "generate_test_debrief",  # Receive the resolved models, prompt and run tracker.
     "generate_batch_rewrites",  # Reports debrief-model failures to the run tracker.
+    # Voice-turn work: matching has an eligibility check, and callbacks carry the request ID and flags.
+    # These are new declarations; existing functions are compared after _normalise instead.
+    "has_key_questions", "set_stream_request_id", "_stream_request_id", "_stream_voice_turn", "_REQUEST_ID",
 }
+# Existing functions that voice-turn work touched only in the ways _Normalise removes.
+_NORMALISED = {
+    "save_message_to_db", "apply_text_guardrail", "publish_to_appsync", "fetch_org_thresholds",
+    "fetch_key_questions", "cache_key_questions", "get_cached_key_questions", "_load_stream_callback_token",
+}
+_LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical"}
+
+
+def _is_log_call(node):
+    call = node.value if isinstance(node, ast.Expr) else None
+    return (
+        isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name) and call.func.value.id == "logger"
+        and call.func.attr in _LOG_METHODS
+    )
+
+
+class _Normalise(ast.NodeTransformer):
+    """Remove only what the voice-turn work intentionally changed, so the rest must match exactly.
+
+    * log lines (they no longer carry student text or error bodies; see test_voice_context);
+    * the guardrail's log-only error-code assignment;
+    * in the callback fast path, the payload built for the request ID and its `json=` argument.
+    """
+
+    def __init__(self, function):
+        self.function = function
+
+    def _drop_logs(self, root):
+        for parent in ast.walk(root):
+            for field in ("body", "orelse", "finalbody"):
+                items = getattr(parent, field, None)
+                if isinstance(items, list):
+                    setattr(parent, field, [n for n in items if not _is_log_call(n)])
+
+    def visit_FunctionDef(self, node):
+        if node.name != self.function:
+            return node
+        self._drop_logs(node)
+        if node.name == "apply_text_guardrail":
+            for parent in ast.walk(node):
+                if isinstance(getattr(parent, "body", None), list):
+                    parent.body = [
+                        n for n in parent.body
+                        if not (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "code" for t in n.targets))
+                    ]
+        if node.name == "publish_to_appsync":
+            for branch in (n for n in ast.walk(node) if isinstance(n, ast.If)):
+                if isinstance(branch.test, ast.Name) and branch.test.id == "_stream_callback_url":
+                    branch.body = [self._fast_path(n) for n in branch.body]
+        self.generic_visit(node)
+        return node
+
+    @staticmethod
+    def _fast_path(node):
+        if not isinstance(node, ast.Try):
+            return node
+        node.body = [
+            n for n in node.body
+            if not (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "payload" for t in n.targets))
+            and not (isinstance(n, ast.If) and isinstance(n.test, ast.Name) and n.test.id == "_stream_request_id")
+        ]
+        for call in (n for n in ast.walk(node) if isinstance(n, ast.Call)):
+            for keyword in call.keywords:
+                if keyword.arg == "json":
+                    keyword.value = ast.Constant("<payload>")
+        return node
+
+
+def _normalised(node):
+    if isinstance(node, ast.FunctionDef) and node.name in _NORMALISED:
+        return _Normalise(node.name).visit(node)
+    return node
 
 
 def _top_level(path):
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body
+
+
+def _routed(node):
+    names = [getattr(node, "name", None)]
+    if isinstance(node, ast.Assign):
+        names += [t.id for t in node.targets if isinstance(t, ast.Name)]
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        names.append(node.target.id)
+    return any(name in _ROUTED_DECLARATIONS for name in names)
 
 
 def _declarations(nodes):
@@ -59,7 +144,7 @@ def test_original_declarations_moved_exactly_once():
     token_getter = next(node for node in frozen if isinstance(node, ast.FunctionDef) and node.name == "get_cognito_token")
     branch = next(node for node in token_getter.body if isinstance(node, ast.If))
     branch.body = [node for node in branch.body if not isinstance(node, ast.Expr)]
-    original = _declarations(n for n in frozen if getattr(n, "name", None) not in _ROUTED_DECLARATIONS)
+    original = _declarations(_normalised(n) for n in frozen if not _routed(n))
     split = Counter()
     for module in _MODULES:
         nodes = _top_level(_HELPERS / f"{module}.py")
@@ -70,7 +155,7 @@ def test_original_declarations_moved_exactly_once():
                     isinstance(node, ast.FunctionDef) and node.name == "format_streaming_response"
                 )
             ]
-        split.update(_declarations(n for n in nodes if getattr(n, "name", None) not in _ROUTED_DECLARATIONS))
+        split.update(_declarations(_normalised(n) for n in nodes if not _routed(n)))
     assert split == original
 
 

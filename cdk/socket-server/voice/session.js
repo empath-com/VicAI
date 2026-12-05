@@ -11,7 +11,7 @@ const {
   OUTPUT_FORMAT,
 } = require("./contract");
 const { pickSessionIds, VoiceContextError } = require("./context");
-const { VoiceUnavailableError } = require("./factory");
+const { VoiceUnavailableError, clientRequirementError } = require("./factory");
 
 const ACCESS_DENIED = "Access denied: you do not own this session";
 const CONFLICT = "Voice is already starting for this chat in another window.";
@@ -102,8 +102,8 @@ function createRun({ key, ids, adapter, context, socket, registry, now, logger }
         status: "Voice session started",
         module: run.module,
         model_key: model.key,
-        input_format: INPUT_FORMAT,
-        output_format: OUTPUT_FORMAT,
+        input_format: adapter.inputFormat || INPUT_FORMAT,
+        output_format: adapter.outputFormat || OUTPUT_FORMAT,
         ...resumed,
       });
     },
@@ -146,10 +146,22 @@ function createRun({ key, ids, adapter, context, socket, registry, now, logger }
     },
 
     sink: {
-      audio: (data) => !run.ended && (run.touch(), run.emit("audio-chunk", { data })),
+      audio: (data, generationId) =>
+        !run.ended &&
+        (run.touch(), run.emit("audio-chunk", generationId === undefined ? { data } : { data, generation_id: generationId })),
       turnStart: (role) => !run.ended && (run.touch(), run.emit("turn-start", { role })),
-      text: ({ text, role }) => !run.ended && (run.touch(), run.emit("text-message", { text, role })),
+      text: ({ text, role, blocked }) =>
+        !run.ended && (run.touch(), run.emit("text-message", blocked ? { text, role, blocked: true } : { text, role })),
+      transcriptPartial: (text) => !run.ended && (run.touch(), run.emit("voice-transcript-partial", { text })),
+      transcriptFinal: (text) => !run.ended && (run.touch(), run.emit("voice-transcript-final", { text })),
+      userMessage: ({ text, message_id }) => !run.ended && run.emit("voice-user-message", { text, message_id }),
+      interrupted: ({ reason, generation_id }) =>
+        !run.ended && (run.touch(), run.emit("voice-interrupted", { reason, generation_id })),
       diagnosis: (message) => !run.ended && run.emit("diagnosis-complete", { message }),
+      // The guardrail refused the student's turn; the refusal is shown, never spoken.
+      turnBlocked: (message) => !run.ended && (run.touch(), run.emit("voice-turn-blocked", { message })),
+      // Speech was heard but nothing usable came of it; no request was made for it.
+      turnDropped: (reason) => !run.ended && (run.touch(), run.emit("voice-turn-dropped", { reason })),
       ready() {
         if (run.ended || run.ready) return;
         run.ready = true;
@@ -270,8 +282,23 @@ function attachVoiceHandlers(socket, deps) {
       return;
     }
 
+    // What the client says it can play; an unknown or oversized list is ignored rather than trusted.
+    const capabilities = Array.isArray(payload && payload.capabilities)
+      ? payload.capabilities.filter((c) => typeof c === "string").slice(0, 16)
+      : [];
+
+    // A detached run keeps its mode, so a client that cannot play it must not take it over.
+    if (decision.kind === "claim") {
+      const unsupported = clientRequirementError(decision.run.module, capabilities);
+      if (unsupported) {
+        reject(unsupported.message, unsupported.reason, { reason: unsupported.reason });
+        return;
+      }
+    }
+
     // Reserve before the first await so a second window cannot start the same chat.
     attempt = mine;
+    mine.capabilities = capabilities;
     if (decision.kind === "fresh") {
       mine.reservation = { key, pending: true, ended: false, socket };
       registry.set(key, mine.reservation);
@@ -326,6 +353,12 @@ function attachVoiceHandlers(socket, deps) {
 
     if (decision.kind === "claim") {
       const run = decision.run;
+      const unsupported = clientRequirementError(run.module, mine.capabilities || []);
+      if (unsupported) {
+        // mine.claimed stays set, so releaseAttempt frees the claim and the run stays detached.
+        reject(unsupported.message, unsupported.reason, { reason: unsupported.reason });
+        return;
+      }
       mine.claimed = null;
       if (owns(current) && current !== run) current.finish({ reason: "replaced" }, { notify: false });
       run.attach(socket);
@@ -340,7 +373,9 @@ function attachVoiceHandlers(socket, deps) {
 
     let adapter;
     try {
-      adapter = createAdapter({ context, ids, userId: socket.userId, token: socket.token });
+      adapter = createAdapter({
+        context, ids, userId: socket.userId, token: socket.token, capabilities: mine.capabilities || [],
+      });
     } catch (err) {
       if (err instanceof VoiceUnavailableError) {
         reject(err.message, err.reason || "unsupported_mode", { reason: err.reason });

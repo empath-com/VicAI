@@ -41,6 +41,10 @@ function _log(level, message, data = {}) {
   }
 }
 
+function debug(message, data) {
+  if (process.env.LOG_LEVEL === "debug") _log("DEBUG", message, data);
+}
+
 function info(message, data) {
   _log("INFO", message, data);
 }
@@ -53,4 +57,4 @@ function error(message, data) {
   _log("ERROR", message, data);
 }
 
-module.exports = { info, warn, error };
+module.exports = { debug, info, warn, error };

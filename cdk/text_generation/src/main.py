@@ -10,7 +10,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 from langchain_aws import BedrockEmbeddings
 from helpers.cohere_embeddings import CohereBedrockEmbeddings
 
-from helpers.streaming import format_streaming_response, get_cognito_token, publish_to_appsync, set_stream_callback_url
+from helpers.streaming import (
+    format_streaming_response, get_cognito_token, publish_to_appsync, set_stream_callback_url, set_stream_request_id,
+)
 from helpers.authz import authorize_generation, message_belongs_to_chat
 from helpers.voice_context import (
     VoiceContextError, build_voice_context, caller_is_trusted, stream_callback_token,
@@ -336,6 +338,7 @@ def _request_log_fields(event):
 
 def handler(event, context):
     set_stream_callback_url(None)
+    set_stream_request_id(None)
     api_request = "requestContext" in event
     if not api_request and event.get("conversationAnalytics") is True:
         from helpers.conversation_analytics import handle
@@ -456,6 +459,7 @@ def handler(event, context):
                 context = build_voice_context(
                     cur, session_id=session_id, group_id=simulation_group_id, persona_id=persona_id,
                     get_parameter=get_parameter, region=REGION,
+                    voice_region=query_params.get("voice_region"),
                 )
         except VoiceContextError as exc:
             return generation_error(exc.status, str(exc))
@@ -493,6 +497,7 @@ def handler(event, context):
     # The socket request's callback field opts in; only SSM sets the destination.
     if "stream_callback_url" in query_params:
         set_stream_callback_url(_trusted_socket_callback_url())
+        set_stream_request_id(query_params.get("request_id"), voice_turn=query_params.get("voice_turn") == "true")
 
     try:
         initialize_constants()
@@ -801,7 +806,7 @@ def handler(event, context):
     # Lazy imports for chat mode
     from helpers.vectorstore import get_vectorstore_retriever
     from helpers.conversation import get_response
-    from helpers.matching import cache_key_questions, fetch_org_thresholds
+    from helpers.matching import cache_key_questions, fetch_org_thresholds, has_key_questions
 
     # Fetch org-level thresholds once per request for key question matching
     org_thresholds = fetch_org_thresholds(simulation_group_id)
@@ -854,13 +859,15 @@ def handler(event, context):
                 table_name=TABLE_NAME,
             )
         except Exception as e:
-            logger.error(f"Failed to cache key questions: {e}")
+            logger.error("Failed to cache key questions (%s)", type(e).__name__)
     else:
         logger.info("Processing student question (%d characters)", len(question))
         student_query = get_student_query(question)
         is_initial_prompt = False
 
     # ── Message Limit Check ──────────────────────────────────────────────
+    # The same warm connection also answers whether matching has any key questions to work with.
+    key_questions_assigned = True
     if not is_initial_prompt:
         try:
             conn = connect_to_db()
@@ -897,15 +904,19 @@ def handler(event, context):
                             "max_messages": max_messages,
                         })
                     }
+            key_questions_assigned = has_key_questions(simulation_group_id, persona_id, cur)
             cur.close()
         except Exception as e:
-            logger.warning(f"Error checking message limit (failing open): {e}")
+            logger.warning("Error checking message limit (failing open) (%s)", type(e).__name__)
             # Fail open — allow the message through if limit check fails
 
     try:
         key = _selected_key("base", session_id)
         llm = get_text_model(_text_deployment(key)).chat_model(streaming=stream)
-        matching_llm = _matching_model() if not is_initial_prompt else None
+        # Matching only has work to do when key questions are assigned; otherwise neither the matching model
+        # nor the background job is configured, for typed and voice turns alike.
+        match_turn = not is_initial_prompt and key_questions_assigned
+        matching_llm = _matching_model() if match_turn else None
     except ModelSelectionError as exc:
         return generation_error(422, str(exc))
     except Exception as e:
@@ -925,7 +936,7 @@ def handler(event, context):
             'port': db_secret["port"]
         }
     except Exception as e:
-        logger.error(f"Error retrieving vectorstore config: {e}")
+        logger.error("Error retrieving vectorstore config (%s)", type(e).__name__)
         return {
             'statusCode': 500,
             "headers": {
@@ -946,7 +957,7 @@ def handler(event, context):
             embeddings=embeddings
         )
     except Exception as e:
-        logger.error(f"Error creating history-aware retriever: {e}")
+        logger.error("Error creating history-aware retriever (%s)", type(e).__name__)
         return {
             'statusCode': 500,
             "headers": {
@@ -976,15 +987,15 @@ def handler(event, context):
             stream=stream,
             student_user_id=student_user_id,
             persona_id=persona_id,
-            embeddings_model=embeddings,
+            embeddings_model=embeddings if (match_turn or is_initial_prompt) else None,
             ddb_table_name=TABLE_NAME,
             is_initial_prompt=is_initial_prompt,
             key_question_threshold=org_thresholds["key_question_threshold"],
             matching_llm=matching_llm,
+            simulation_group_id=simulation_group_id,
         )
     except Exception as e:
-        logger.error(f"Error getting response: {e}")
-        logger.exception("Full error details:")
+        logger.error("Error getting response (%s)", type(e).__name__)
         return {
             'statusCode': 500,
             "headers": {

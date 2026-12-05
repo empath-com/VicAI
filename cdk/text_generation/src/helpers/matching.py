@@ -55,7 +55,7 @@ def fetch_org_thresholds(simulation_group_id: str, tracker: DegradedTracker = No
     try:
         conn = _get_db_connection()
     except Exception as e:
-        logger.error(f"DB connection failure fetching org thresholds: {e}")
+        logger.error("DB connection failure fetching org thresholds (%s)", type(e).__name__)
         if tracker:
             tracker.record("fetch_org_thresholds", f"db_connection_failed: {type(e).__name__}", "score_may_be_affected")
         return defaults
@@ -87,7 +87,7 @@ def fetch_org_thresholds(simulation_group_id: str, tracker: DegradedTracker = No
             "recommendation_threshold": float(row[2]) if row[2] is not None else DEFAULT_MATCH_THRESHOLD,
         }
     except Exception as e:
-        logger.error(f"Error fetching org thresholds for simulation_group_id={simulation_group_id}: {e}")
+        logger.error("Error fetching org thresholds for simulation_group_id=%s (%s)", simulation_group_id, type(e).__name__)
         if tracker:
             tracker.record("fetch_org_thresholds", f"query_failed: {type(e).__name__}", "score_may_be_affected")
         try:
@@ -126,10 +126,39 @@ def fetch_key_questions(simulation_group_id: str, persona_id: str, tracker: Degr
             "weight": r[5] if r[5] is not None else r[4],  # weight_override takes precedence
         } for r in rows]
     except Exception as e:
-        logger.error(f"Error fetching key questions: {e}")
+        logger.error("Error fetching key questions (%s)", type(e).__name__)
         if tracker:
             tracker.record("fetch_key_questions", f"db_error: {type(e).__name__}", "score_may_be_affected")
         return []
+
+
+def has_key_questions(simulation_group_id: str, persona_id: str, cursor) -> bool:
+    """True when matching has questions to match against (same assignment rules as fetch_key_questions).
+
+    Runs on the caller's cursor (the handler's warm connection) inside a short transaction so the
+    statement timeout is bounded and never leaks to later queries. Fails open: if the check cannot run,
+    matching is scheduled as before.
+    """
+    try:
+        with cursor.connection.transaction():
+            cursor.execute("SET LOCAL statement_timeout = 2000")
+            cursor.execute("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM "simulation_group_questions" sgq
+                    JOIN "question_bank" qb ON sgq.question_id = qb.question_id
+                    JOIN "simulation_groups" sg ON sg.simulation_group_id = sgq.simulation_group_id
+                    WHERE sgq.simulation_group_id = %s
+                      AND (sgq.persona_id = %s OR sgq.persona_id IS NULL)
+                      AND qb.is_active = TRUE
+                      AND qb.organization_id = sg.organization_id
+                )
+            """, (simulation_group_id, persona_id))
+            row = cursor.fetchone()
+        return bool(row[0]) if row else True
+    except Exception as e:
+        logger.warning("Could not check for key questions (%s); matching stays enabled", type(e).__name__)
+        return True
 
 
 def cache_key_questions(
@@ -163,7 +192,7 @@ def cache_key_questions(
                 "expireAt": int(time.time()) + (7 * 24 * 60 * 60),
             })
         except Exception as e:
-            logger.error(f"Failed to cache empty question list in DynamoDB: {e}")
+            logger.error("Failed to cache empty question list in DynamoDB (%s)", type(e).__name__)
         return []
 
     # 3. Compute embeddings in a single batch call to avoid per-question throttling
@@ -186,7 +215,7 @@ def cache_key_questions(
                 "embedding": embedding,
             })
     except Exception as e:
-        logger.error(f"Batch embedding failed, falling back to per-question: {e}")
+        logger.error("Batch embedding failed, falling back to per-question (%s)", type(e).__name__)
         for q in questions:
             try:
                 embedding = embeddings_model.embed_query(q["question_text"])
@@ -199,7 +228,7 @@ def cache_key_questions(
                     "embedding": embedding,
                 })
             except Exception as e2:
-                logger.error(f"Failed to compute embedding for question {q['question_id']}: {e2}")
+                logger.error("Failed to compute embedding for question %s (%s)", q["question_id"], type(e2).__name__)
 
     # 4. Store in DynamoDB
     try:
@@ -228,7 +257,7 @@ def cache_key_questions(
         })
         logger.info(f"✅ Cached {len(cached_questions)} key questions for session={session_id}")
     except Exception as e:
-        logger.error(f"Failed to cache key questions in DynamoDB: {e}")
+        logger.error("Failed to cache key questions in DynamoDB (%s)", type(e).__name__)
 
     return cached_questions
 
@@ -277,7 +306,7 @@ def get_cached_key_questions(
         return result
 
     except Exception as e:
-        logger.warning(f"Failed to read cached key questions from DynamoDB: {e}")
+        logger.warning("Failed to read cached key questions from DynamoDB (%s)", type(e).__name__)
         return None
 
 
@@ -663,11 +692,11 @@ JSON array:"""
         if not intents:
             return [message_content]
 
-        logger.info(f"🧩 Decomposed message into {len(intents)} intents: {[i[:40] for i in intents]}")
+        logger.info("🧩 Decomposed message into %d intents", len(intents))
         return intents
 
     except Exception as e:
-        logger.warning(f"Intent decomposition failed, using original message: {e}")
+        logger.warning("Intent decomposition failed, using original message (%s)", type(e).__name__)
         return [message_content]
 
 
@@ -679,6 +708,8 @@ def match_message_to_questions(
     table_name: str,
     matching_llm,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
+    simulation_group_id: str | None = None,
+    persona_id: str | None = None,
 ) -> list[dict]:
     """
     Decompose a student message into individual intents, embed each intent,
@@ -705,6 +736,16 @@ def match_message_to_questions(
     #    stale here, matching will skip — acceptable since old sessions
     #    already have partially incorrect scores from the old embedding space.
     cached_questions = get_cached_key_questions(session_id, table_name)
+    if cached_questions is None and simulation_group_id and persona_id:
+        # A chat that never had the text greeting (voice-first) or whose cache expired: prime it the
+        # same way the greeting path does, then match once.
+        cached_questions = cache_key_questions(
+            session_id=session_id,
+            simulation_group_id=simulation_group_id,
+            persona_id=persona_id,
+            embeddings_model=embeddings_model,
+            table_name=table_name,
+        )
     if cached_questions is None or len(cached_questions) == 0:
         logger.info(f"No cached questions for session={session_id}, skipping matching")
         return matches
@@ -721,7 +762,7 @@ def match_message_to_questions(
             # Fallback for non-Cohere models (e.g. Titan) — use embed_query per intent
             intent_embeddings = [embeddings_model.embed_query(i) for i in intents]
     except Exception as e:
-        logger.error(f"Failed to embed intents for matching: {e}")
+        logger.error("Failed to embed intents for matching (%s)", type(e).__name__)
         return matches
 
     # 4. For each intent, compute similarity against all questions.
@@ -739,7 +780,7 @@ def match_message_to_questions(
                 continue
             score = compute_cosine_similarity(intent_emb, embedding)
             logger.info(
-                f"🔍 Similarity: intent[{intent_idx}]='{intent_text[:50]}' vs question='{q.get('question_text', '')[:50]}' → score={score:.4f}"
+                "🔍 Similarity: intent[%d] vs question=%s → score=%.4f", intent_idx, q.get("question_id"), score
             )
 
             if score < low_threshold:
@@ -781,7 +822,7 @@ def match_message_to_questions(
                 f"✅ Wrote {len(matches)} matches for message_id={message_id}"
             )
         except Exception as e:
-            logger.error(f"Failed to write matched_question_ids for message_id={message_id}: {e}")
+            logger.error("Failed to write matched_question_ids for message_id=%s (%s)", message_id, type(e).__name__)
 
     return matches
 
@@ -794,6 +835,8 @@ def run_matching_async(
     table_name: str,
     matching_llm,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
+    simulation_group_id: str | None = None,
+    persona_id: str | None = None,
 ) -> None:
     """Run match_message_to_questions in a background daemon thread.
 
@@ -813,11 +856,11 @@ def run_matching_async(
                 table_name=table_name,
                 matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
+                simulation_group_id=simulation_group_id,
+                persona_id=persona_id,
             )
-        except Exception:
-            logger.exception(
-                f"Background matching failed for message_id={message_id}"
-            )
+        except Exception as e:
+            logger.error("Background matching failed for message_id=%s (%s)", message_id, type(e).__name__)
 
     thread = threading.Thread(target=_target, daemon=True)
 

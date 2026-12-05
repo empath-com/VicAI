@@ -8,6 +8,7 @@ model IDs or other server-only fields.
 import hmac
 
 from helpers import streaming
+from helpers.polly_voices import PollyVoiceError, resolve_polly_voice
 from shared.models import ModelSelectionError, require
 from shared.models.resolver import chat_configuration, deployment
 
@@ -55,8 +56,12 @@ def _is_off(toggle):
     return toggle is not None and not toggle
 
 
-def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter, region):
-    """Resolve prompts, pinned voice module/model and voice ID for an already-authorized chat."""
+def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter, region, voice_region=None):
+    """Resolve prompts, pinned voice module/model and voice ID for an already-authorized chat.
+
+    voice_region is the socket server's Polly/Transcribe region; voice_tts resolves its Polly voice and
+    engine for that region (the Lambda's own region when absent).
+    """
     try:
         voice = chat_configuration(cur, session_id)["voice"]
         cur.execute(
@@ -106,6 +111,10 @@ def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter,
             context["voice_id"] = _voice_id(persona_voice_id, entry)
         else:
             context["voice_id"] = (persona_voice_id or "").strip()
+            try:
+                context["polly"] = resolve_polly_voice(persona_voice_id, voice_region or region)
+            except PollyVoiceError as exc:
+                raise VoiceContextError(422, str(exc)) from exc
         return context
     except ModelSelectionError as exc:
         raise VoiceContextError(422, str(exc)) from exc
