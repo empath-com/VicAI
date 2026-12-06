@@ -8,34 +8,58 @@ import boto3
 from helpers.clients import logger
 
 
+PASSED = "passed"
+INTERVENED = "intervened"
+UNAVAILABLE = "unavailable"  # the check could not run: not configured, or the service failed twice
+
+_GUARDRAIL_FALLBACK = "I'm unable to process that message right now. Please try again in a moment."
+_clients = {}
+
+
+def _runtime_client(region: str):
+    """One bedrock-runtime client per region, reused across invocations of a warm container."""
+    if region not in _clients:
+        _clients[region] = boto3.client('bedrock-runtime', region_name=region)
+    return _clients[region]
+
+
 def apply_text_guardrail(text: str, source: str) -> tuple:
+    """Screen text and return (passed, replacement); see check_text_guardrail for the three outcomes."""
+    status, replacement = check_text_guardrail(text, source)
+    return status == PASSED, replacement
+
+
+def check_text_guardrail(text: str, source: str) -> tuple:
     """Screen text through Bedrock Guardrails using the ApplyGuardrail API.
 
-    Called on student input (source='INPUT') before the LLM and on AI
-    output (source='OUTPUT') before returning to the client. The system
-    prompt is intentionally NOT screened — it is instructor-controlled
-    trusted content.
+    Called on student input (source='INPUT') before the LLM and, when the
+    Output filter setting is on, on the patient's completed reply
+    (source='OUTPUT'). The system prompt is intentionally NOT screened — it
+    is instructor-controlled trusted content.
 
     Args:
         text: The text to evaluate.
         source: 'INPUT' for student messages, 'OUTPUT' for AI responses.
 
     Returns:
-        (passed: bool, replacement: str | None)
-        If passed is False, replacement contains the guardrail's blocked message.
+        (status, replacement): status is PASSED (replacement None), INTERVENED (replacement is the
+        guardrail's blocked message) or UNAVAILABLE (replacement is a neutral fallback). Both failures
+        are closed; a missing guardrail ID or version is UNAVAILABLE without calling the service.
     """
-    guardrail_id = os.environ.get('BEDROCK_GUARDRAIL_ID', '')
-    if not guardrail_id or not guardrail_id.strip():
-        return True, None
     if not text or not text.strip():
-        return True, None
-    _GUARDRAIL_FALLBACK = "I'm unable to process that message right now. Please try again in a moment."
+        return PASSED, None
+    guardrail_id = (os.environ.get('BEDROCK_GUARDRAIL_ID') or '').strip()
+    guardrail_version = (os.environ.get('BEDROCK_GUARDRAIL_VERSION') or '').strip()
+    region = (os.environ.get('AWS_REGION') or '').strip()
+    if not guardrail_id or not guardrail_version or not region:
+        logger.error("Guardrail is not configured (id, version or region missing) — failing closed (%s)", source)
+        return UNAVAILABLE, _GUARDRAIL_FALLBACK
 
     def _call_guardrail():
-        client = boto3.client('bedrock-runtime', region_name=os.environ.get('AWS_REGION', 'us-east-1'))
+        client = _runtime_client(region)
         return client.apply_guardrail(
             guardrailIdentifier=guardrail_id,
-            guardrailVersion='DRAFT',
+            guardrailVersion=guardrail_version,
             source=source,
             content=[{'text': {'text': text}}],
         )
@@ -47,8 +71,8 @@ def apply_text_guardrail(text: str, source: str) -> tuple:
             if action == 'GUARDRAIL_INTERVENED':
                 blocked_msg = response.get('outputs', [{}])[0].get('text', "I'm sorry, I can't respond to that.")
                 logger.warning("Guardrail INTERVENED (%s): input length %d", source, len(text))
-                return False, blocked_msg
-            return True, None
+                return INTERVENED, blocked_msg
+            return PASSED, None
         except Exception as e:
             code = getattr(e, "response", {}).get("Error", {}).get("Code") if hasattr(e, "response") else None
             logger.error("Guardrail check failed, attempt %d/2 (%s): %s", attempt + 1, source, code or type(e).__name__)
@@ -56,7 +80,7 @@ def apply_text_guardrail(text: str, source: str) -> tuple:
                 time.sleep(0.5)
 
     logger.error("Guardrail unavailable after retry — failing closed (%s)", source)
-    return False, _GUARDRAIL_FALLBACK
+    return UNAVAILABLE, _GUARDRAIL_FALLBACK
 
 
 _ROLE_GUARDRAILS = """

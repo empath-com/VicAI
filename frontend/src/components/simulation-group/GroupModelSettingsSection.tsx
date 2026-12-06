@@ -6,11 +6,13 @@ import { useModelCatalogue } from '@/hooks/useModelCatalogue';
 import { INHERIT } from '@/lib/voice-options';
 import { judgeSampleCheck, keyToWire, PURPOSE_FIELDS, type InheritSource } from '@/lib/model-options';
 import { ModelSelect, ModelSelectsUnavailable } from '@/components/simulation-group/ModelSelect';
+import { OutputFilterSelect } from '@/components/simulation-group/OutputFilterSelect';
+import { outputFilterToForm, outputFilterWrite, type OutputFilterSource } from '@/lib/output-filter';
 import { updateGroupModelSettings as updateInstructorGroupModelSettings, type GroupModelSettings } from '@/services/instructorService';
 import { updateGroupModelSettings as updateAdminGroupModelSettings, type OrganizationModelDefaults } from '@/services/adminApiService';
 
 /** Stored selections as the group payload carries them; null or missing inherits. */
-export type GroupModelValues = Partial<Record<keyof GroupModelSettings, string | null>>;
+export type GroupModelValues = Partial<GroupModelSettings>;
 
 interface GroupModelSettingsSectionProps {
   role: 'admin' | 'instructor';
@@ -31,11 +33,13 @@ const GROUP_FIELDS = [
 ] as const;
 
 type GroupField = typeof PURPOSE_FIELDS[typeof GROUP_FIELDS[number]['purpose']];
+type GroupFormField = GroupField | 'output_guardrail';
 
-const toForm = (values: GroupModelValues): Record<GroupField, string> => ({
+const toForm = (values: GroupModelValues): Record<GroupFormField, string> => ({
   empathy_model_key: values.empathy_model_key ?? INHERIT,
   empathy_sample_model_key: values.empathy_sample_model_key ?? INHERIT,
   debrief_model_key: values.debrief_model_key ?? INHERIT,
+  output_guardrail: outputFilterToForm(values.output_guardrail),
 });
 
 export function GroupModelSettingsSection({ role, groupId, values, onSaved, organizationDefaults }: GroupModelSettingsSectionProps) {
@@ -63,19 +67,26 @@ export function GroupModelSettingsSection({ role, groupId, values, onSaved, orga
       ? { judge: organizationDefault('empathy_model_key'), sample: organizationDefault('empathy_sample_model_key') }
       : null,
   );
-  const changed = (Object.keys(form) as GroupField[]).filter((field) => form[field] !== stored[field]);
+  const changed = (Object.keys(form) as GroupFormField[]).filter((field) => form[field] !== stored[field]);
 
   const inheritFor = (field: GroupField): InheritSource => {
     if (!organizationDefaults) return { kind: 'unknown' };
     const key = organizationDefault(field);
     return key ? { kind: 'organization', key } : { kind: 'catalogue' };
   };
+  const outputFilterSource = (): OutputFilterSource =>
+    organizationDefaults ? { kind: 'organization', value: organizationDefaults.default_output_guardrail ?? null } : { kind: 'unknown' };
 
   const save = async () => {
     if (changed.length === 0) return;
     if (conflict) { setError(conflict); return; }
     // Only changed fields are sent, so an unchanged stored key that is no longer offered cannot block the save.
-    const body: GroupModelSettings = Object.fromEntries(changed.map((field) => [field, keyToWire(form[field])]));
+    const body: GroupModelSettings = {
+      ...Object.fromEntries(
+        changed.filter((field) => field !== 'output_guardrail').map((field) => [field, keyToWire(form[field])]),
+      ),
+      ...outputFilterWrite(form.output_guardrail, stored.output_guardrail),
+    };
     setSaving(true);
     setError(null);
     try {
@@ -86,6 +97,7 @@ export function GroupModelSettingsSection({ role, groupId, values, onSaved, orga
         empathy_model_key: saved.empathy_model_key,
         empathy_sample_model_key: saved.empathy_sample_model_key,
         debrief_model_key: saved.debrief_model_key,
+        output_guardrail: saved.output_guardrail,
       };
       onSaved(savedValues);
       setForm(toForm(savedValues));
@@ -103,7 +115,7 @@ export function GroupModelSettingsSection({ role, groupId, values, onSaved, orga
       <div>
         <h2 className="text-2xl font-bold mb-2" style={{ color: UI_COLORS.text.heading }}>Models</h2>
         <p className="text-sm" style={{ color: UI_COLORS.text.muted }}>
-          Choose the models used to judge and sample empathy and to write debriefs for this group. Inherit uses the organization default if one is set, otherwise the catalogue default. Changes apply to chats started after you save; chats that already pinned their models keep them.
+          Choose the models used to judge and sample empathy and to write debriefs for this group, and whether the patient's replies are screened. Default uses the organization setting if one is set, otherwise the catalogue default. Changes apply to chats started after you save; chats that already pinned their models keep them.
         </p>
       </div>
       {failed && <ModelSelectsUnavailable />}
@@ -125,6 +137,15 @@ export function GroupModelSettingsSection({ role, groupId, values, onSaved, orga
                 />
               );
             })}
+          </div>
+          <div className="max-w-sm">
+            <OutputFilterSelect
+              value={form.output_guardrail}
+              onChange={(value) => { setForm((prev) => ({ ...prev, output_guardrail: value })); setError(null); }}
+              catalogueDefault={catalogue.output_guardrail_default}
+              source={outputFilterSource()}
+              disabled={saving}
+            />
           </div>
           {(conflict || error) && (
             <p role="alert" className="text-sm" style={{ color: UI_COLORS.status.error }}>{conflict ?? error}</p>

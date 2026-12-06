@@ -256,7 +256,8 @@ module.exports = {
                 debrief_prompt,
                 empathy_model_key,
                 empathy_sample_model_key,
-                debrief_model_key
+                debrief_model_key,
+                output_guardrail
               )
               VALUES (
                 uuid_generate_v4(),
@@ -269,7 +270,8 @@ module.exports = {
                 ${DEFAULT_DEBRIEF_PROMPT},
                 ${selection.empathy_model_key ?? null},
                 ${selection.empathy_sample_model_key ?? null},
-                ${selection.debrief_model_key ?? null}
+                ${selection.debrief_model_key ?? null},
+                ${selection.output_guardrail ?? null}
               )
               RETURNING *;
             `;

@@ -81,6 +81,8 @@ function socketFixture(extraContext: Record<string, unknown>, endpoint?: string,
     getEndpointUrl: () => "https://api.example.com",
     appSyncApi: { graphqlUrl: "https://graphql.example.com" },
     getGuardrailId: () => "guardrail",
+    getGuardrailArn: () => "arn:aws:bedrock:ca-central-1:111111111111:guardrail/guardrail",
+    getGuardrailVersionParameterName: () => "/PIPT/BedrockGuardrailVersion",
     getAllowedOriginsEnv: () => "https://app.example.com",
   };
   const turn = {
@@ -229,8 +231,14 @@ test("automatic voice runtime uses the backend subnets and scoped execution role
       SM_DB_CREDENTIALS: socket.resolve(db.secretPathUser.secretName),
       RDS_PROXY_ENDPOINT: socket.resolve(db.rdsProxyEndpoint),
       TABLE_NAME: "test-table",
+      BEDROCK_GUARDRAIL_ID: "guardrail",
+      BEDROCK_GUARDRAIL_VERSION: expect.objectContaining({ Ref: expect.stringContaining("SsmParameterValue") }),
     },
   }));
+  const versionParams = Object.entries<any>(json.Parameters ?? {})
+    .filter(([, p]) => p.Default === "/PIPT/BedrockGuardrailVersion");
+  expect(versionParams).toHaveLength(1);
+  expect(runtime.Properties.EnvironmentVariables.BEDROCK_GUARDRAIL_VERSION).toEqual({ Ref: versionParams[0][0] });
   const role = json.Resources[roleId].Properties;
   expect(role.ManagedPolicyArns).toBeUndefined();
   expect(role.AssumeRolePolicyDocument.Statement).toEqual([expect.objectContaining({
@@ -257,7 +265,7 @@ test("automatic voice runtime uses the backend subnets and scoped execution role
   for (const action of ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithBidirectionalStream"]) {
     scoped(action, socket.resolve(`${arnPrefix}:bedrock:us-east-1::foundation-model/amazon.nova-2-sonic-v1:0`));
   }
-  expect(JSON.stringify(policy)).not.toContain("ApplyGuardrail");
+  scoped("bedrock:ApplyGuardrail", "arn:aws:bedrock:ca-central-1:111111111111:guardrail/guardrail");
   const invokeAgent = Object.values<any>(json.Resources)
     .flatMap((r) => [
       ...(r.Type === "AWS::IAM::Policy" ? r.Properties.PolicyDocument.Statement : []),

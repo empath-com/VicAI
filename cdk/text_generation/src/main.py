@@ -298,14 +298,16 @@ def _bedrock_client_for_region(region):
     return bedrock_runtime if region == REGION else boto3.client("bedrock-runtime", region_name=region)
 
 
-def _selected_key(purpose, session_id, *, playground_context=None):
+def _selected_config(session_id, *, playground_context=None):
     with connect_to_db().cursor() as cur:
         if playground_context is not None:
             persona_id, group_id = playground_context
-            config = resolve_selection(cur, persona_id=persona_id, group_id=group_id)
-        else:
-            config = chat_configuration(cur, session_id)
-    return config["models"][purpose]
+            return resolve_selection(cur, persona_id=persona_id, group_id=group_id)
+        return chat_configuration(cur, session_id)
+
+
+def _selected_key(purpose, session_id, *, playground_context=None):
+    return _selected_config(session_id, playground_context=playground_context)["models"][purpose]
 
 
 def _text_deployment(key):
@@ -732,7 +734,8 @@ def handler(event, context):
                 student_query = get_student_query(message_content)
                 is_playground_initial = False
 
-            key = preview_key or _selected_key("base", session_id, playground_context=(persona_id, simulation_group_id))
+            playground_config = _selected_config(session_id, playground_context=(persona_id, simulation_group_id))
+            key = preview_key or playground_config["models"]["base"]
             llm = get_text_model(_text_deployment(key)).chat_model(streaming=False)
 
             db_secret = get_secret(DB_SECRET_NAME)
@@ -768,7 +771,8 @@ def handler(event, context):
                 embeddings_model=embeddings,
                 ddb_table_name=TABLE_NAME,
                 raw_prompt_mode=True,
-                is_initial_prompt=is_playground_initial
+                is_initial_prompt=is_playground_initial,
+                output_guardrail=playground_config["output_guardrail"],
             )
 
             return {
@@ -911,7 +915,9 @@ def handler(event, context):
             # Fail open — allow the message through if limit check fails
 
     try:
-        key = _selected_key("base", session_id)
+        chat_config = _selected_config(session_id)
+        key = chat_config["models"]["base"]
+        output_guardrail = chat_config["output_guardrail"]
         llm = get_text_model(_text_deployment(key)).chat_model(streaming=stream)
         # Matching only has work to do when key questions are assigned; otherwise neither the matching model
         # nor the background job is configured, for typed and voice turns alike.
@@ -993,6 +999,7 @@ def handler(event, context):
             key_question_threshold=org_thresholds["key_question_threshold"],
             matching_llm=matching_llm,
             simulation_group_id=simulation_group_id,
+            output_guardrail=output_guardrail,
         )
     except Exception as e:
         logger.error("Error getting response (%s)", type(e).__name__)

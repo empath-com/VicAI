@@ -80,16 +80,16 @@ try {
     .rows.map(({ name }) => name);
   // The shipped runner also discovers the SQL baseline that 001 loads.
   const old = ["baseline_schema", "001_baseline", "002_database_settings", "003_question_bank_clinical_intent"];
-  const added = ["004_ec_union_columns", "005_ec_new_tables", "006_model_voice_settings"];
+  const added = ["004_ec_union_columns", "005_ec_new_tables", "006_model_voice_settings", "007_output_guardrail"];
   const all = [...old, ...added];
   await run("up", Infinity);
   assert.deepEqual(await applied(), all);
-  console.log("UP from empty: baseline SQL and 001-006 applied (no pre-created roles or RDS stand-ins).");
+  console.log("UP from empty: baseline SQL and 001-007 applied (no pre-created roles or RDS stand-ins).");
 
-  await run("down", 3);
+  await run("down", 4);
   assert.deepEqual(await applied(), old);
   assert.equal((await query("SELECT to_regclass('public.model_runs') AS result")).rows[0].result, null);
-  console.log("DOWN: rolled back 006-004; 001-003 remain.");
+  console.log("DOWN: rolled back 007-004; 001-003 remain.");
 
   // Test the upgrade path with app roles and pre-006 data already present.
   await query("CREATE ROLE readwrite; CREATE ROLE tablecreator");
@@ -111,7 +111,7 @@ try {
   await query("INSERT INTO messages (chat_id, sender_type) VALUES ($1, 'student')", [chat]);
   await run("up", Infinity);
   assert.deepEqual(await applied(), all);
-  console.log("UP again: 004-006 reapplied over legacy fixtures.");
+  console.log("UP again: 004-007 reapplied over legacy fixtures.");
 
   assert.deepEqual((await query(`
     SELECT voice_module_key, voice_model_key, voice_id, base_model_key, voice_settings
@@ -137,6 +137,15 @@ try {
     config_snapshot: null, empathy_evaluation: null,
   }]);
   console.log("Backfill: expected model keys set; inherited settings, voice ID and score preserved.");
+
+  assert.deepEqual((await query(`
+    SELECT p.output_guardrail AS persona, g.output_guardrail AS "group"
+    FROM personas p JOIN simulation_groups g USING (simulation_group_id) WHERE p.persona_id = $1
+  `, [persona])).rows, [{ persona: null, group: null }]);
+  assert.equal((await query("SELECT count(*)::int AS rows FROM organizations WHERE default_output_guardrail IS NOT NULL")).rows[0].rows, 0);
+  await query("UPDATE personas SET output_guardrail = false WHERE persona_id = $1", [persona]);
+  await query("UPDATE personas SET output_guardrail = NULL WHERE persona_id = $1", [persona]);
+  console.log("Output filter: nullable booleans on personas, groups and organizations; existing rows stay NULL.");
 
   const rejects = (sql, params, code = "23514") => assert.rejects(query(sql, params), { code });
   for (const tool of ["CARE", "CARE_RELAXED", "PRISM", "PRISM_RELAXED", "NURSE", "NURSE_RELAXED"]) {

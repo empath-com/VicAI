@@ -50,7 +50,8 @@ def test_invalid_catalogue(catalogue_file, mutate, error):
 
 FIELDS = ("base_model_key", "default_base_model_key", "debrief_model_key", "default_debrief_model_key",
           "empathy_model_key", "default_empathy_model_key", "empathy_sample_model_key",
-          "default_empathy_sample_model_key", "voice_module_key", "voice_model_key")
+          "default_empathy_sample_model_key", "voice_module_key", "voice_model_key",
+          "persona_output_guardrail", "group_output_guardrail", "default_output_guardrail")
 
 
 def row(**overrides):
@@ -111,6 +112,44 @@ def test_invalid_override_never_falls_back(cursor, fields, error):
         resolve_selection(cursor)
 
 
+@pytest.mark.parametrize(("persona", "group", "org", "expected"), [
+    (False, True, True, False),
+    (None, False, True, False),
+    (None, None, False, False),
+    (None, None, None, True),
+    (True, False, False, True),
+])
+def test_output_guardrail_precedence_is_persona_group_organization_catalogue(cursor, persona, group, org, expected):
+    cursor.fetchone.return_value = row(
+        default_base_model_key=SONNET, persona_output_guardrail=persona,
+        group_output_guardrail=group, default_output_guardrail=org,
+    )
+    assert resolve_selection(cursor)["output_guardrail"] is expected
+
+
+def test_chat_pinned_before_the_output_filter_is_refused_with_a_student_message(cursor):
+    cursor.fetchone.return_value = row()
+    pinned = pin_snapshot(resolve_selection(cursor))
+    del pinned["output_guardrail"]
+    cursor.fetchone.return_value = (True, pinned, "persona", "group")
+    with pytest.raises(ModelSelectionError) as refused:
+        chat_configuration(cursor, "chat")
+    assert str(refused.value) == "This chat was started before a settings change. Start a new chat."
+
+
+@pytest.mark.parametrize("value", [None, "true", 1])
+def test_non_boolean_output_guardrail_is_invalid_when_pinned_or_read(cursor, value):
+    cursor.fetchone.return_value = row()
+    selection = resolve_selection(cursor)
+    with pytest.raises(ModelSelectionError, match="true or false"):
+        pin_snapshot({**selection, "output_guardrail": value})
+    pinned = pin_snapshot(selection)
+    pinned["output_guardrail"] = value
+    cursor.fetchone.return_value = (True, pinned, "persona", "group")
+    with pytest.raises(ModelSelectionError, match="invalid"):
+        chat_configuration(cursor, "chat")
+
+
 def test_chat_pin_is_preserved_and_revalidated(cursor, monkeypatch):
     cursor.fetchone.return_value = row()
     pinned = pin_snapshot(resolve_selection(cursor))
@@ -118,6 +157,7 @@ def test_chat_pin_is_preserved_and_revalidated(cursor, monkeypatch):
         "catalogue_version": catalogue.CATALOGUE_VERSION,
         "models": {"base": SONNET, "debrief": SONNET, "empathy_judge": HAIKU, "empathy_sample": SONNET},
         "voice": {"module": "voice_llm", "model": SONIC},
+        "output_guardrail": True,
     }
     pinned["catalogue_version"] = "previous-version"
     cursor.reset_mock()

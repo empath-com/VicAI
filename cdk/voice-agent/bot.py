@@ -39,7 +39,7 @@ async def websocket_handler(websocket, context):
     1. Client sends an init message with session config:
        {"type": "init", "session_id": "...", "voice_id": "...",
         "patient_name": "...", "patient_prompt": "...", "patient_id": "...",
-        "llm_completion": false, "system_prompt": "...", "user_id": "...",
+        "llm_completion": false, "output_guardrail": true, "system_prompt": "...", "user_id": "...",
         "model_id": "amazon.nova-2-sonic-v1:0", "model_region": "us-east-1"}
        (model_id/model_region are optional; only Nova Sonic IDs are accepted.)
     2. Client sends audio frames:
@@ -77,8 +77,14 @@ async def websocket_handler(websocket, context):
             await websocket.send_json({"type": "error", "error": "invalid_model", "message": str(e)})
             return
 
+        if not isinstance(init_msg.get("output_guardrail"), bool):
+            logger.error("Rejected session init: output_guardrail missing")
+            await websocket.send_json({"type": "error", "error": "invalid_init", "message": "output_guardrail is required"})
+            return
+
         nova = NovaSonic(
             websocket=websocket,
+            output_guardrail=init_msg["output_guardrail"],
             voice_id=init_msg.get("voice_id"),
             session_id=init_msg.get("session_id", "default"),
             patient_name=init_msg.get("patient_name", ""),

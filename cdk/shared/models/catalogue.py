@@ -69,6 +69,7 @@ def _validate_catalogue(data):
               and nonempty(spec["label"]), f"invalid voice module {name}")
         check(spec["model_purpose"] is None or spec["model_purpose"] in PURPOSES, f"invalid voice module {name}")
     check(data.get("default_voice_module") in modules, "invalid default voice module")
+    check(type(data.get("output_guardrail_default")) is bool, "invalid output guardrail default")
     for purpose, key in defaults.items():
         entry = models.get(key) if isinstance(key, str) else None
         check(entry and entry["enabled"] and purpose in entry["purposes"], f"invalid default for {purpose}")
@@ -91,6 +92,11 @@ def voice_modules():
 
 def default_voice_module():
     return _CATALOGUE["default_voice_module"]
+
+
+def default_output_guardrail():
+    """Deployment default for screening the patient's replies; the last layer of inheritance."""
+    return _CATALOGUE["output_guardrail_default"]
 
 
 def voice_model_purpose(module):

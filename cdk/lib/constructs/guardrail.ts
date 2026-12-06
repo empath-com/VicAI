@@ -185,6 +185,15 @@ export function createGuardrail(stack: cdk.Stack, props: GuardrailProps) {
     }
   );
 
+  // The socket stack reads the version from this parameter at deploy time; a direct reference would
+  // create a CloudFormation export that blocks the next version change ("export in use").
+  const guardrailVersionParameterName = `/${id}/BedrockGuardrailVersion`;
+  new ssm.StringParameter(stack, "GuardrailVersionParameter", {
+    parameterName: guardrailVersionParameterName,
+    description: "Published Bedrock Guardrail version for PIPT",
+    stringValue: guardrailVersion.attrVersion,
+  });
+
   // Output the guardrail ID and version
   new cdk.CfnOutput(stack, "BedrockGuardrailId", {
     value: guardrail.attrGuardrailId,
@@ -196,5 +205,12 @@ export function createGuardrail(stack: cdk.Stack, props: GuardrailProps) {
     description: "Bedrock Guardrail Version",
   });
 
-  return guardrailId;
+  // Callers screen with the published version, never DRAFT. A change to the guardrail definition does not
+  // publish a new version by itself: the CfnGuardrailVersion resource only creates one when it is replaced.
+  return {
+    guardrailId,
+    guardrailArn: guardrail.attrGuardrailArn,
+    guardrailVersion: guardrailVersion.attrVersion,
+    guardrailVersionParameterName,
+  };
 }

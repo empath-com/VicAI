@@ -406,6 +406,38 @@ test("a blocked turn shows the refusal exactly, calls no Polly, and sends no stu
   ]);
 });
 
+test("a replaced reply is shown, never spoken, and supersedes what streamed, even when it extends the streamed text", async () => {
+  for (const replacement of ["Unsafe words. I can't say that.", "I can't say that."]) {
+    const t = await setup({ aws: makeAws({ pollyDelay: () => 5 }) });
+    t.adapter.sendText("hi");
+    await tick();
+    t.send(0, { type: "chunk", content: "Unsafe words. " });
+    await tick(30);
+    const spoken = t.aws.polly.calls.length;
+    t.send(0, { type: "chunk", content: "More unsafe." });
+    t.send(0, { type: "end", content: replacement, replaced: true });
+    await tick(30);
+    assert.equal(t.aws.polly.calls.length, spoken, "the replacement is not synthesized");
+    assert.deepEqual(t.rec.of("turnBlocked"), []);
+    const texts = t.rec.of("replyText");
+    assert.deepEqual(texts[texts.length - 1], { generation_id: 3, text: replacement, blocked: true });
+    assert.deepEqual(t.rec.of("interrupted").map((e) => e.reason), ["rewrite"]);
+    const ends = t.rec.of("replyEnd");
+    assert.deepEqual(ends[ends.length - 1], { generation_id: 3, text: replacement, turn_id: "t1" });
+  }
+});
+
+test("a replaced reply with nothing streamed is shown unspoken", async () => {
+  const t = await setup();
+  t.adapter.sendText("hi");
+  await tick();
+  t.send(0, { type: "end", content: "I can't say that.", replaced: true });
+  await tick(30);
+  assert.equal(t.aws.polly.calls.length, 0);
+  assert.deepEqual(t.rec.of("replyText"), [{ generation_id: 2, text: "I can't say that.", blocked: true }]);
+  assert.deepEqual(t.rec.of("interrupted"), []);
+});
+
 test("a rejected request reports the limit message; a Polly failure is reported once and text still shows", async () => {
   const limited = await setup({
     fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: "Message limit reached", message: "Limit hit" }) }),

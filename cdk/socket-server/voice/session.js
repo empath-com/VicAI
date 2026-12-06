@@ -26,6 +26,7 @@ const REPLAYED_EVENTS = new Set([
   "diagnosis-complete",
 ]);
 const MAX_MISSED_EVENTS = 200;
+const REPLACED_TEXT_EVENTS = new Set(["voice-reply-text", "voice-reply-end"]);
 // Adjacent deltas of one reply are merged while detached; reply-end carries the authoritative text.
 const MAX_MISSED_TEXT_CHARS = 20000;
 
@@ -241,12 +242,20 @@ function createRun({ key, ids, attemptId, adapter, descriptor, context, socket, 
       last &&
       last[0] === name &&
       last[1].generation_id === payload.generation_id &&
-      last[1].blocked === payload.blocked
+      last[1].blocked === payload.blocked &&
+      typeof last[1].text === "string" &&
+      typeof payload.text === "string"
     ) {
       if (last[1].text.length + payload.text.length <= MAX_MISSED_TEXT_CHARS) {
         last[1] = { ...last[1], text: last[1].text + payload.text };
       }
       return;
+    }
+    // A rewrite replaces a generation: its text must not be replayed after the browser reattaches.
+    if (name === "voice-interrupted" && payload.reason === "rewrite" && payload.superseded_generation_id !== undefined) {
+      run.missed = run.missed.filter(
+        ([n, p]) => !(REPLACED_TEXT_EVENTS.has(n) && p.generation_id === payload.superseded_generation_id),
+      );
     }
     run.missed.push([name, payload]);
     if (run.missed.length > MAX_MISSED_EVENTS) run.missed.shift();

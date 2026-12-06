@@ -121,3 +121,54 @@ describe.each(roles)("OpenAPI and %s router parity", (role) => {
     expect(wrong).toEqual([]);
   });
 });
+
+describe("output filter request fields", () => {
+  const document = YAML.parse(fs.readFileSync(path.join(cdkRoot, "OpenAPI_Swagger_Definition.yaml"), "utf8"), {
+    maxAliasCount: -1,
+  });
+  const bodyProperties = (route: string, method: string) =>
+    document.paths[route][method].requestBody.content["application/json"].schema.properties;
+
+  it.each([
+    ["/instructor/create_simulation_group", "post", "output_guardrail"],
+    ["/instructor/create_patient", "post", "output_guardrail"],
+    ["/instructor/edit_patient", "put", "output_guardrail"],
+    ["/instructor/group_model_settings", "put", "output_guardrail"],
+    ["/admin/create_simulation_group", "post", "output_guardrail"],
+    ["/admin/group_model_settings", "put", "output_guardrail"],
+    ["/admin/create_organization", "post", "default_output_guardrail"],
+    ["/admin/update_organization", "put", "default_output_guardrail"],
+  ])("%s %s accepts a nullable boolean %s", (route, method, field) => {
+    expect(bodyProperties(route, method)[field]).toEqual(
+      expect.objectContaining({ type: "boolean", nullable: true, description: expect.any(String) }),
+    );
+  });
+
+  it("describes unchanged versus cleared on the update routes", () => {
+    expect(bodyProperties("/instructor/edit_patient", "put").output_guardrail.description).toMatch(
+      /omit to leave unchanged, null to inherit/,
+    );
+    expect(bodyProperties("/admin/update_organization", "put").default_output_guardrail.description).toMatch(
+      /omit to leave unchanged, null to clear/,
+    );
+  });
+
+  it("describes base model inheritance as persona, organization, catalogue with no group model", () => {
+    for (const [route, method] of [["/instructor/create_patient", "post"], ["/instructor/edit_patient", "put"]]) {
+      const description = bodyProperties(route, method).base_model_key.description;
+      expect(description).toMatch(/organization default, then the catalogue default/);
+      expect(description).toMatch(/groups have no base model/);
+    }
+  });
+
+  it("offers no base model field on the group routes", () => {
+    for (const [route, method] of [
+      ["/instructor/create_simulation_group", "post"],
+      ["/instructor/group_model_settings", "put"],
+      ["/admin/create_simulation_group", "post"],
+      ["/admin/group_model_settings", "put"],
+    ]) {
+      expect(Object.keys(bodyProperties(route, method))).not.toContain("base_model_key");
+    }
+  });
+});

@@ -78,6 +78,7 @@ export interface AdminSimulationGroup {
   empathy_model_key?: string | null;
   empathy_sample_model_key?: string | null;
   debrief_model_key?: string | null;
+  output_guardrail?: boolean | null;
   persona_count?: number;
   student_count?: number;
   instructor_count?: number;
@@ -360,12 +361,13 @@ export async function updateGroupMessageLimit(
 
 // ─── Organization API Functions ──────────────────────────────────────────────
 
-/** Organization-wide text-model defaults; null inherits the catalogue default. */
+/** Organization-wide defaults; null inherits the catalogue default. */
 export interface OrganizationModelDefaults {
   default_base_model_key?: string | null;
   default_empathy_model_key?: string | null;
   default_empathy_sample_model_key?: string | null;
   default_debrief_model_key?: string | null;
+  default_output_guardrail?: boolean | null;
 }
 
 export interface AdminOrganization extends OrganizationModelDefaults {

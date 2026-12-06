@@ -11,10 +11,13 @@ from .catalogue import (
     DISTINCT_ERROR,
     ModelSelectionError,
     default_key,
+    default_output_guardrail,
     default_voice_module,
     require,
     voice_model_purpose,
 )
+
+PRE_OUTPUT_FILTER_CHAT = "This chat was started before a settings change. Start a new chat."
 
 _PINNED = {
     "base": "base_model_key",
@@ -24,6 +27,7 @@ _PINNED = {
 }
 _FIELDS = tuple(name for field in _PINNED.values() for name in (field, f"default_{field}")) + (
     "voice_module_key", "voice_model_key",
+    "persona_output_guardrail", "group_output_guardrail", "default_output_guardrail",
 )
 _LEGACY_PARAMETERS = {
     "bedrock_llm": "BEDROCK_LLM_PARAM",
@@ -63,7 +67,9 @@ def resolve_selection(cur, *, persona_id=None, group_id=None):
                g.debrief_model_key, o.default_debrief_model_key,
                g.empathy_model_key, o.default_empathy_model_key,
                g.empathy_sample_model_key, o.default_empathy_sample_model_key,
-               p.voice_module_key, p.voice_model_key
+               p.voice_module_key, p.voice_model_key,
+               p.output_guardrail AS persona_output_guardrail, g.output_guardrail AS group_output_guardrail,
+               o.default_output_guardrail
         FROM requested r
         LEFT JOIN personas p ON p.persona_id = r.persona_id
         LEFT JOIN simulation_groups g ON g.simulation_group_id = COALESCE(r.group_id, p.simulation_group_id)
@@ -88,7 +94,11 @@ def resolve_selection(cur, *, persona_id=None, group_id=None):
         "model": _first(fields["voice_model_key"], default_key(purpose)) if purpose is not None else None,
     }
     _check_keys(models, voice)
-    return {"models": models, "voice": voice}
+    output_guardrail = _first(
+        fields["persona_output_guardrail"], fields["group_output_guardrail"],
+        fields["default_output_guardrail"], default_output_guardrail(),
+    )
+    return {"models": models, "voice": voice, "output_guardrail": output_guardrail}
 
 
 def pin_snapshot(selection):
@@ -96,7 +106,12 @@ def pin_snapshot(selection):
     models = {purpose: selection["models"][purpose] for purpose in _PINNED}
     voice = {field: selection["voice"][field] for field in ("module", "model")}
     _check_keys(models, voice)
-    return {"catalogue_version": CATALOGUE_VERSION, "models": models, "voice": voice}
+    if type(selection.get("output_guardrail")) is not bool:
+        raise ModelSelectionError("Output filter setting must be true or false.")
+    return {
+        "catalogue_version": CATALOGUE_VERSION, "models": models, "voice": voice,
+        "output_guardrail": selection["output_guardrail"],
+    }
 
 
 def chat_configuration(cur, chat_id):
@@ -117,9 +132,12 @@ def chat_configuration(cur, chat_id):
     has_resolved, resolved, persona_id, group_id = row
     if not has_resolved:
         return pin_snapshot(resolve_selection(cur, persona_id=persona_id, group_id=group_id))
+    if isinstance(resolved, dict) and "output_guardrail" not in resolved:
+        raise ModelSelectionError(PRE_OUTPUT_FILTER_CHAT)
     if (not isinstance(resolved, dict) or not isinstance(resolved.get("catalogue_version"), str)
             or not resolved["catalogue_version"] or not isinstance(resolved.get("models"), dict)
-            or not isinstance(resolved.get("voice"), dict) or "model" not in resolved["voice"]):
+            or not isinstance(resolved.get("voice"), dict) or "model" not in resolved["voice"]
+            or type(resolved.get("output_guardrail")) is not bool):
         raise ModelSelectionError("Pinned chat model configuration is invalid.")
     _check_keys(resolved["models"], resolved["voice"])
     return resolved

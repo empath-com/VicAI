@@ -25,7 +25,7 @@ for (const level of ["log", "warn", "error", "debug"]) console[level] = () => {}
 const MODEL = { key: "nova-2-sonic", enabled: true, implementation: "nova_sonic", id: "amazon.nova-2-sonic-v1:0", region: "us-east-1" };
 const CONTEXT = {
   session_id: S1, module: "voice_llm", model: MODEL, voice_id: "amy",
-  patient_name: "Pat", patient_prompt: "voice prompt", system_prompt: "sys", llm_completion: true,
+  patient_name: "Pat", patient_prompt: "voice prompt", system_prompt: "sys", llm_completion: true, output_guardrail: true,
 };
 const quiet = { warn() {}, error() {}, info() {} };
 
@@ -987,6 +987,33 @@ test("init config carries the resolved model id and region from the context", ()
   assert.equal(init.model_region, "us-east-1");
   assert.equal(init.patient_prompt, "voice prompt");
   assert.equal(init.voice_id, "amy");
+  assert.equal(init.output_guardrail, true);
+});
+
+test("the sonic translator replaces a reply the guardrail blocked and names the one it supersedes", () => {
+  const { sink, events } = sinkRecorder();
+  const tr = createSonicTranslator(sink, { onReady() {}, now: () => 0 });
+  tr.handle({ type: "user-turn-start", turn: 1 });
+  tr.handle({ type: "text", role: "assistant", text: "Fine so far" });
+  events.length = 0;
+  tr.handle({ type: "reply-replaced", text: "Refused" });
+  tr.handle({ type: "assistant-turn-end" });
+  tr.handle({ type: "ai-saved", message_id: "m2" });
+  assert.deepEqual(events, [
+    ["replyEnd", { generation_id: 1, text: "Fine so far", turn_id: "s1" }],
+    ["interrupted", { generation_id: 2, reason: "rewrite", superseded_generation_id: 1 }],
+    ["replyStart", { generation_id: 2, turn_id: "s1" }],
+    ["replyText", { generation_id: 2, text: "Refused" }],
+    ["replyEnd", { generation_id: 2, text: "Refused", turn_id: "s1" }],
+    ["replySaved", { generation_id: 2, message_id: "m2" }],
+  ]);
+});
+
+test("a refusal with no reply open starts the reply itself", () => {
+  const { sink, events } = sinkRecorder();
+  const tr = createSonicTranslator(sink, { onReady() {}, now: () => 0 });
+  tr.handle({ type: "reply-replaced", text: "Refused" });
+  assert.deepEqual(events.map(([n]) => n), ["replyStart", "replyText"]);
 });
 
 // ─── context fetch ──────────────────────────────────────────────────────────
@@ -1181,7 +1208,6 @@ function localSetup(extra = {}) {
   const spawned = [];
   const adapter = createLocalSonicAdapter({
     env: { context: CONTEXT, ids: IDS, userId: "u1" }, token: "tok", baseEnv: {},
-    getCredentials: async () => ({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }),
     spawnImpl: (cmd, args, opts) => { const c = fakeChild(cmd); c.env = opts.env; spawned.push(c); return c; },
     ...extra,
   });
@@ -1304,14 +1330,11 @@ test("local adapter reports invalid_model from the child as terminal", async () 
   assert.equal(events[0][1].reason, "invalid_model");
 });
 
-test("local adapter spawns with the latest token, even after a refresh during credentials or before the retry", async () => {
-  let release;
-  const first = localSetup({ getCredentials: () => new Promise((resolve) => { release = () => resolve({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }); }) });
-  const started = first.adapter.start(sinkRecorder().sink);
-  first.adapter.setToken("fresh");
-  release();
-  await started;
-  assert.equal(first.spawned[0].env.COGNITO_TOKEN, "fresh");
+test("local adapter spawns with the latest token, even after a refresh before the retry", async () => {
+  const first = localSetup();
+  await first.adapter.start(sinkRecorder().sink);
+  assert.equal(first.spawned[0].env.COGNITO_TOKEN, "tok");
+  assert.equal(first.spawned[0].env.OUTPUT_GUARDRAIL, "true");
 
   const retry = localSetup();
   await retry.adapter.start(sinkRecorder().sink);
@@ -1320,12 +1343,64 @@ test("local adapter spawns with the latest token, even after a refresh during cr
   assert.equal(retry.spawned[1].env.COGNITO_TOKEN, "later");
 });
 
-test("stopping during credential loading never spawns", async () => {
-  let release;
-  const { adapter, spawned } = localSetup({ getCredentials: () => new Promise((resolve) => { release = () => resolve({ AccessKeyId: "a", SecretKey: "b", SessionToken: "c" }); }) });
-  const started = adapter.start(sinkRecorder().sink);
+test("the local child uses the task role: browser-identity AWS credentials are never put in its env", async () => {
+  const { adapter, spawned } = localSetup();
+  await adapter.start(sinkRecorder().sink);
+  for (const name of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]) {
+    assert.equal(spawned[0].env[name], undefined, name);
+  }
+});
+
+test("a local adapter stopped before it starts never spawns", async () => {
+  const { adapter, spawned } = localSetup();
   adapter.stop();
-  release();
-  await started;
+  await adapter.start(sinkRecorder().sink);
   assert.equal(spawned.length, 0);
+});
+
+test("a Sonic guardrail refusal keeps its text through the local transport's record parser", async () => {
+  const { adapter, spawned } = localSetup();
+  const local = sinkRecorder();
+  await adapter.start(local.sink);
+  spawned[0].stdout.write('{"type":"user-turn-start","turn":1}\n{"type":"reply-replaced"}\n{"type":"reply-replaced","text":"Refused"}\n');
+  await tick();
+  assert.deepEqual(local.events.map(([n]) => n), ["replyStart", "replyText"]);
+  assert.equal(local.events[1][1].text, "Refused");
+});
+
+test("a Sonic guardrail refusal keeps its text through the AgentCore transport's record parser", async () => {
+  const ws = fakeWs();
+  const adapter = createAgentCoreAdapter({ initConfig: {}, agentArn: "arn", region: "r", connect: async () => ws });
+  const { sink, events } = sinkRecorder();
+  await adapter.start(sink);
+  const msg = (m) => ws.emit("message", Buffer.from(JSON.stringify(m)));
+  msg({ type: "reply-replaced", text: 5 });
+  msg({ type: "reply-replaced", text: "Refused" });
+  assert.deepEqual(events.map(([n]) => n), ["replyStart", "replyText"]);
+  assert.equal(events[1][1].text, "Refused");
+});
+
+test("a detached run does not replay the text of a generation a rewrite superseded", async () => {
+  const t = twoSockets();
+  t.socket.fire("start-voice-session", IDS);
+  await tick();
+  t.adapters[0].sink.ready();
+  t.socket.connected = false;
+  t.socket.fire("disconnect");
+  const sink = t.adapters[0].sink;
+  sink.replyStart({ generation_id: 1, turn_id: "t1" });
+  sink.replyText({ generation_id: 1, text: "Blocked words" });
+  sink.replyEnd({ generation_id: 1, text: "Blocked words", turn_id: "t1" });
+  sink.interrupted({ generation_id: 2, reason: "rewrite", superseded_generation_id: 1 });
+  sink.replyStart({ generation_id: 2, turn_id: "t1" });
+  sink.replyText({ generation_id: 2, text: "Refused" });
+  sink.replyText({ generation_id: 2, text: undefined });
+  sink.replyEnd({ generation_id: 2, text: "Refused", turn_id: "t1" });
+  t.second.fire("start-voice-session", IDS);
+  await tick();
+  const replay = t.second.sent.filter(([n]) => n.startsWith("voice-reply") || n === "voice-interrupted");
+  assert.ok(!JSON.stringify(replay).includes("Blocked words"));
+  assert.deepEqual(replay.map(([n, p]) => `${n}:${p.generation_id}`), [
+    "voice-reply-start:1", "voice-interrupted:2", "voice-reply-start:2", "voice-reply-text:2", "voice-reply-text:2", "voice-reply-end:2",
+  ]);
 });

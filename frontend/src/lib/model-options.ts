@@ -16,6 +16,8 @@ export interface CatalogueModel {
 export interface ModelCatalogue {
   catalogue_version: string;
   defaults?: Record<string, string>;
+  /** Whether the output filter is on when no persona, group or organization chooses. */
+  output_guardrail_default?: boolean;
   models: CatalogueModel[];
 }
 

@@ -37,6 +37,8 @@ export class ApiServiceStack extends cdk.Stack {
   private readonly dynamoTableName: string;
   private readonly layerList: { [key: string]: LayerVersion };
   private readonly guardrailId: string;
+  private readonly guardrailArn: string;
+  private readonly guardrailVersionParameterName: string;
   private readonly allowedOriginsEnv: string;
   public readonly stageARN_APIGW: string;
   public readonly apiGW_basedURL: string;
@@ -48,6 +50,8 @@ export class ApiServiceStack extends cdk.Stack {
   public getUserPoolClientId = () => this.appClient.userPoolClientId;
   public getIdentityPoolId = () => this.identityPool.ref;
   public getGuardrailId = () => this.guardrailId;
+  public getGuardrailArn = () => this.guardrailArn;
+  public getGuardrailVersionParameterName = () => this.guardrailVersionParameterName;
   public getDynamoTableName = () => this.dynamoTableName;
   public getAllowedOriginsEnv = () => this.allowedOriginsEnv;
   public addLayer = (name: string, layer: LayerVersion) =>
@@ -128,13 +132,15 @@ export class ApiServiceStack extends cdk.Stack {
     createServiceAlarms(this, { id, dynamoTableName });
     const appSyncApi = createAppSyncApi(this, { userPool });
     this.appSyncApi = appSyncApi;
-    const guardrailId = createGuardrail(this, { id });
+    const { guardrailId, guardrailArn, guardrailVersion, guardrailVersionParameterName } = createGuardrail(this, { id });
     this.guardrailId = guardrailId;
+    this.guardrailArn = guardrailArn;
+    this.guardrailVersionParameterName = guardrailVersionParameterName;
 
     const { bedrockPolicyStatement } = createGenerationResources(this, {
       ...apiLambdaProps, ...modelParameters, stackPrefix, useImageAssets, textGenRepo, dataIngestRepo,
       textGenBuildProjectName, dataIngestBuildProjectName, appSyncApi, streamCallbackSecret,
-      guardrailId, conversationTable, embeddingStorageBucket, lambdaStudentFunction, lambdaAdminFunction,
+      guardrailId, guardrailArn, guardrailVersion, conversationTable, embeddingStorageBucket, lambdaStudentFunction, lambdaAdminFunction,
     });
     const dataIngestionBucket = createDataIngestionBucket(this, { id, allowedOrigins });
     configureInstructorPersonaAssets(lambdaInstructorFunction, dataIngestionBucket);

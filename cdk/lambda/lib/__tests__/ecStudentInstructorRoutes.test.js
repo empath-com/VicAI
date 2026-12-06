@@ -654,7 +654,7 @@ describe("instructor duplicate_patient", () => {
     persona_age: 60, persona_gender: "female", persona_prompt: "text", voice_id: "tiffany", voice_enabled: true,
     voice_persona_prompt: "voice", interaction_mode: "text", llm_completion: false,
     base_model_key: "claude-sonnet-4-6", voice_module_key: "voice_llm", voice_model_key: "nova-2-sonic",
-    voice_settings: { speed: 1 },
+    voice_settings: { speed: 1 }, output_guardrail: false,
   };
   const file = {
     filetype: "pdf", filename: "history.pdf", filepath: `${ids.group}/${ids.persona}/documents/history.pdf`,
@@ -687,7 +687,7 @@ describe("instructor duplicate_patient", () => {
 
     const insert = replay.queries[8];
     expect(insert.params).toEqual(expect.arrayContaining([ids.destination, "Copy 2 of Morgan", 3, "tiffany", "voice"]));
-    expect(insert.params).toEqual(expect.arrayContaining(["claude-sonnet-4-6", "voice_llm", "nova-2-sonic", { __sqlJson: { speed: 1 } }]));
+    expect(insert.params).toEqual(expect.arrayContaining(["claude-sonnet-4-6", "voice_llm", "nova-2-sonic", { __sqlJson: { speed: 1 } }, false]));
     const dataInsert = replay.queries.find(({ text }) => text.includes('INTO "persona_data"'));
     expect(dataInsert.params).toEqual(expect.arrayContaining([`${destinationPrefix}documents/history.pdf`, "ingestion-bucket"]));
     expect(dataInsert.params).not.toContain("wrong-bucket");
@@ -732,10 +732,10 @@ describe("instructor duplicate_patient", () => {
 
   test("preserves inherited selections as NULL when duplicating", async () => {
     mockS3.mockResolvedValue({});
-    const inherited = { base_model_key: null, voice_module_key: null, voice_model_key: null, voice_settings: null };
+    const inherited = { base_model_key: null, voice_module_key: null, voice_model_key: null, voice_settings: null, output_guardrail: null };
     const replay = instructor(...script([], [], { ...source, ...inherited }));
     expect((await replay.call("POST /instructor/duplicate_patient", { query })).status).toBe(201);
-    expect(replay.queries[8].params.slice(-4)).toEqual([null, null, null, null]);
+    expect(replay.queries[8].params.slice(-5)).toEqual([null, null, null, null, null]);
   });
 
   test("denies a destination in another organization", async () => {

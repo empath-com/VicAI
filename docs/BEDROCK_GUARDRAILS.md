@@ -19,7 +19,7 @@ PIPT uses Amazon Bedrock Guardrails to protect AI-powered patient interactions f
 The guardrail applies to both directions of conversation:
 
 - **Input screening** — Student messages are evaluated before reaching the LLM, blocking inappropriate content and jailbreak attempts.
-- **Output screening** — AI patient responses are evaluated before delivery to the student, preventing harmful or off-topic content from surfacing.
+- **Output screening** — AI patient responses are screened when the chat's **Output filter** setting (Default/On/Off, pinned per chat) is on. Typed chat screens the completed reply; voice paths replace an already-streamed reply. See [Voice guardrails](VOICE_GUARDRAILS.md) for exact timing and replacement behaviour.
 
 The system uses the Bedrock `ApplyGuardrail` API rather than inline guardrail parameters on the LLM call. This design choice keeps the trusted system prompt (instructor-controlled content) exempt from guardrail screening while still protecting the student-facing interaction boundary.
 
@@ -56,7 +56,9 @@ The guardrail ID propagates to consuming services via environment variables:
 | Service | Environment Variable | Source |
 |---------|---------------------|--------|
 | Text Generation Lambda | `BEDROCK_GUARDRAIL_ID` | `guardrail.attrGuardrailId` |
-| ECS Socket Server | `BEDROCK_GUARDRAIL_ID` | `apiServiceStack.getGuardrailId()` |
+| ECS Socket Server and AgentCore runtime | `BEDROCK_GUARDRAIL_ID` | `apiServiceStack.getGuardrailId()` |
+
+`BEDROCK_GUARDRAIL_VERSION` (published version, never `DRAFT`) goes to the same consumers: the text Lambda gets the attribute directly; the socket stack reads the SSM parameter `/<id>/BedrockGuardrailVersion` (no CloudFormation export). A missing or blank ID or version fails closed on every path.
 
 ### Versioning
 
@@ -78,38 +80,7 @@ The guardrail ID is also stored in AWS Systems Manager Parameter Store at `/{Sta
 
 ### Runtime Invocation
 
-The text generation service calls the guardrail via the `apply_text_guardrail()` function:
-
-```python
-# cdk/text_generation/src/helpers/chat.py
-def apply_text_guardrail(text: str, source: str) -> tuple:
-    """Screen text through Bedrock Guardrails using the ApplyGuardrail API.
-
-    Args:
-        text: The text to evaluate.
-        source: 'INPUT' for student messages, 'OUTPUT' for AI responses.
-
-    Returns:
-        (passed: bool, replacement: str | None)
-    """
-    guardrail_id = os.environ.get('BEDROCK_GUARDRAIL_ID', '')
-    if not guardrail_id or not guardrail_id.strip():
-        return True, None
-
-    client = boto3.client('bedrock-runtime', region_name=os.environ.get('AWS_REGION', 'us-east-1'))
-    response = client.apply_guardrail(
-        guardrailIdentifier=guardrail_id,
-        guardrailVersion='DRAFT',
-        source=source,
-        content=[{'text': {'text': text}}],
-    )
-
-    action = response.get('action', '')
-    if action == 'GUARDRAIL_INTERVENED':
-        blocked_msg = response.get('outputs', [{}])[0].get('text', '')
-        return False, blocked_msg
-    return True, None
-```
+The text generation service calls the guardrail through `check_text_guardrail()` in `cdk/text_generation/src/helpers/guardrails.py` (`apply_text_guardrail()` wraps it as `(passed, replacement)`). It returns `passed`, `intervened` or `unavailable` with the text to show. It uses a module-level `bedrock-runtime` client in `AWS_REGION`, the published `BEDROCK_GUARDRAIL_VERSION`, and fails closed (with a distinct "not configured" error log) when the ID, version or region is missing or blank.
 
 ### Retry and Fallback Behavior
 

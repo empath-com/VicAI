@@ -10,6 +10,7 @@ import {
 } from '@/services/instructorService';
 import { useNotification } from '@/components/notifications';
 import { INHERIT, selectionPayload, type VoiceOptions } from '@/lib/voice-options';
+import { outputFilterToForm, outputFilterWrite } from '@/lib/output-filter';
 import { keyToWire, type ModelCatalogue } from '@/lib/model-options';
 import { useModelCatalogue } from '@/hooks/useModelCatalogue';
 
@@ -38,7 +39,9 @@ export interface UsePatientEditorReturn {
   voiceOptions: VoiceOptions | null;
   voiceOptionsFailed: boolean;
   editBaseModelKey: string;
-  /** Null until loaded; the text model is not written while it is null. */
+  /** '' is Default, otherwise 'on' or 'off'. */
+  editOutputGuardrail: string;
+  /** Null until the catalogue loads; the text model is not written while it is null. */
   modelCatalogue: ModelCatalogue | null;
   modelCatalogueFailed: boolean;
   editVoicePersonaPrompt: string;
@@ -63,6 +66,7 @@ export interface UsePatientEditorReturn {
   setEditVoiceModuleKey: (moduleKey: string) => void;
   setEditVoiceModelKey: (modelKey: string) => void;
   setEditBaseModelKey: (modelKey: string) => void;
+  setEditOutputGuardrail: (value: string) => void;
   setEditVoicePersonaPrompt: (prompt: string) => void;
   setSelectedMaterialId: (id: string) => void;
   setCaseMaterials: React.Dispatch<React.SetStateAction<CaseMaterial[]>>;
@@ -117,6 +121,8 @@ export function usePatientEditor({
   const [voiceOptionsFailed, setVoiceOptionsFailed] = useState(false);
   const [editBaseModelKey, setEditBaseModelKey] = useState(INHERIT);
   const [storedBaseModelKey, setStoredBaseModelKey] = useState<string | null | undefined>(undefined);
+  const [editOutputGuardrail, setEditOutputGuardrail] = useState(INHERIT);
+  const [storedOutputGuardrail, setStoredOutputGuardrail] = useState<string | undefined>(undefined);
   const { catalogue: modelCatalogue, failed: modelCatalogueFailed } = useModelCatalogue(role);
   const [editVoicePersonaPrompt, setEditVoicePersonaPrompt] = useState('');
   const [uploadStatus, setUploadStatus] = useState<Record<string, 'idle' | 'uploading' | 'success' | 'error'>>({});
@@ -160,8 +166,15 @@ export function usePatientEditor({
     return { base_model_key: keyToWire(editBaseModelKey) };
   };
 
+  // Without the catalogue the select is not shown, so nothing is sent. An update only sends the output filter
+  // when changed; a new persona always sends it.
+  const outputGuardrailSelection = () => (
+    modelCatalogue ? outputFilterWrite(editOutputGuardrail, storedOutputGuardrail) : {}
+  );
+
   // What the server now stores after a save that may have sent the text model.
   const rememberBaseModelKey = () => {
+    if (modelCatalogue) setStoredOutputGuardrail(editOutputGuardrail);
     if (modelCatalogue) setStoredBaseModelKey(keyToWire(editBaseModelKey));
     else if (storedBaseModelKey === undefined) setStoredBaseModelKey(null);
   };
@@ -353,6 +366,8 @@ export function usePatientEditor({
     setEditVoiceModelKey(patient.voice_model_key ?? INHERIT);
     setEditBaseModelKey(patient.base_model_key ?? INHERIT);
     setStoredBaseModelKey(patient.base_model_key ?? null);
+    setEditOutputGuardrail(outputFilterToForm(patient.output_guardrail));
+    setStoredOutputGuardrail(outputFilterToForm(patient.output_guardrail));
     setEditVoicePersonaPrompt((patient as any).voice_persona_prompt ?? '');
     setEditPatientTab('info');
 
@@ -416,6 +431,8 @@ export function usePatientEditor({
     setEditVoiceModelKey(INHERIT);
     setEditBaseModelKey(INHERIT);
     setStoredBaseModelKey(undefined);
+    setEditOutputGuardrail(INHERIT);
+    setStoredOutputGuardrail(undefined);
     setEditVoicePersonaPrompt('');
     setEditPatientTab('info');
     setCaseMaterials([]);
@@ -473,6 +490,7 @@ export function usePatientEditor({
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
         ...baseModelSelection(),
+        ...outputGuardrailSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
       rememberBaseModelKey();
@@ -533,6 +551,7 @@ export function usePatientEditor({
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
         ...baseModelSelection(),
+        ...outputGuardrailSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
       rememberBaseModelKey();
@@ -547,6 +566,7 @@ export function usePatientEditor({
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
         ...baseModelSelection(),
+        ...outputGuardrailSelection(),
       });
       rememberBaseModelKey();
     }
@@ -748,6 +768,7 @@ export function usePatientEditor({
     voiceOptions,
     voiceOptionsFailed,
     editBaseModelKey,
+    editOutputGuardrail,
     modelCatalogue,
     modelCatalogueFailed,
     editVoicePersonaPrompt,
@@ -770,6 +791,7 @@ export function usePatientEditor({
     setEditVoiceModuleKey,
     setEditVoiceModelKey,
     setEditBaseModelKey,
+    setEditOutputGuardrail,
     setEditVoicePersonaPrompt,
     setSelectedMaterialId,
     setCaseMaterials,

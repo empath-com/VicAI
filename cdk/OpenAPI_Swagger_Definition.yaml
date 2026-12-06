@@ -2624,6 +2624,10 @@ paths:
                   type: boolean
                   default: true
                   description: Whether voice is enabled for the group
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter; null inherits the organization default
                 empathy_model_key:
                   nullable: true
                   type: string
@@ -2724,7 +2728,7 @@ paths:
                 base_model_key:
                   nullable: true
                   type: string
-                  description: Text model key from the model catalogue; null inherits the group, organization and catalogue default
+                  description: Text model key from the model catalogue; null inherits the organization default, then the catalogue default (groups have no base model)
                 voice_module_key:
                   nullable: true
                   type: string
@@ -2737,6 +2741,10 @@ paths:
                   nullable: true
                   type: object
                   description: Voice settings as a JSON object; not validated beyond its type
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter; null inherits the group, then the organization default
               required:
                 - persona_prompt
       responses:
@@ -2808,7 +2816,7 @@ paths:
                 base_model_key:
                   nullable: true
                   type: string
-                  description: Text model key from the model catalogue; omit to leave unchanged, null to inherit
+                  description: Text model key from the model catalogue; omit to leave unchanged, null to inherit the organization default, then the catalogue default (groups have no base model)
                 voice_module_key:
                   nullable: true
                   type: string
@@ -2821,6 +2829,10 @@ paths:
                   nullable: true
                   type: object
                   description: Voice settings as a JSON object; omit to leave unchanged
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter; omit to leave unchanged, null to inherit
               required:
                 - persona_name
                 - persona_age
@@ -3274,6 +3286,10 @@ paths:
               type: object
               description: Send at least one selection. Omitted fields stay unchanged; null returns a field to inheritance.
               properties:
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter
                 empathy_model_key:
                   nullable: true
                   type: string
@@ -5298,6 +5314,10 @@ paths:
                   type: boolean
                   default: true
                   description: Whether instructor voice is enabled for this simulation group
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter; null inherits the organization default
                 empathy_model_key:
                   nullable: true
                   type: string
@@ -6111,6 +6131,10 @@ paths:
               type: object
               description: Send at least one selection. Omitted fields stay unchanged; null returns a field to inheritance.
               properties:
+                output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Screen the patient's replies with the output filter
                 empathy_model_key:
                   nullable: true
                   type: string
@@ -6230,7 +6254,7 @@ paths:
                 default_base_model_key:
                   nullable: true
                   type: string
-                  description: Default text model key for groups and personas in this organization
+                  description: Default text model key for personas in this organization (groups have no base model); a persona's own key takes precedence, the catalogue default applies when this is null
                 default_empathy_model_key:
                   nullable: true
                   type: string
@@ -6243,6 +6267,10 @@ paths:
                   nullable: true
                   type: string
                   description: Default debrief model key
+                default_output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Default for screening the patient's replies; null uses the deployment default
       responses:
         "201":
           description: Organization created
@@ -6300,15 +6328,19 @@ paths:
                 default_empathy_model_key:
                   nullable: true
                   type: string
-                  description: Default empathy judge model key
+                  description: Default empathy judge model key; omit to leave unchanged, null to clear
                 default_empathy_sample_model_key:
                   nullable: true
                   type: string
-                  description: Default empathy sampling model key; must differ from the judge default
+                  description: Default empathy sampling model key, which must differ from the judge default; omit to leave unchanged, null to clear
                 default_debrief_model_key:
                   nullable: true
                   type: string
-                  description: Default debrief model key
+                  description: Default debrief model key; omit to leave unchanged, null to clear
+                default_output_guardrail:
+                  nullable: true
+                  type: boolean
+                  description: Default for screening the patient's replies; omit to leave unchanged, null to clear (the deployment default then applies)
       responses:
         "200":
           description: Organization updated

@@ -4,6 +4,7 @@ import { UI_COLORS } from '@/lib/colors';
 import { useNotification } from '@/components/notifications';
 import { useModelCatalogue } from '@/hooks/useModelCatalogue';
 import { ModelSelect, ModelSelectsUnavailable } from '@/components/simulation-group/ModelSelect';
+import { OutputFilterSelect } from '@/components/simulation-group/OutputFilterSelect';
 import type { ModelCatalogue } from '@/lib/model-options';
 import { getOrganization, updateOrganization } from '@/services/adminApiService';
 import {
@@ -47,6 +48,15 @@ export function OrganizationModelDefaultsFields({ catalogue, failed, form, onCha
                 inherit={{ kind: 'catalogue' }}
               />
             ))}
+          </div>
+          <div className="max-w-sm">
+            <OutputFilterSelect
+              value={form.default_output_guardrail}
+              onChange={(value) => onChange('default_output_guardrail', value)}
+              catalogueDefault={catalogue.output_guardrail_default}
+              source={{ kind: 'catalogue' }}
+              disabled={disabled}
+            />
           </div>
           {conflict && <p role="alert" className="text-sm" style={{ color: UI_COLORS.status.error }}>{conflict}</p>}
           <p className="text-xs" style={{ color: UI_COLORS.text.muted }}>

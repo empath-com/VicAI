@@ -1,8 +1,9 @@
 import { INHERIT } from '@/lib/voice-options';
 import { effectiveJudgeSampleError, keyToWire, PURPOSE_FIELDS, type ModelPurpose } from '@/lib/model-options';
+import { outputFilterToForm, outputFilterToWire } from '@/lib/output-filter';
 import type { OrganizationModelDefaults } from '@/services/adminApiService';
 
-export type OrganizationDefaultField = `default_${typeof PURPOSE_FIELDS[ModelPurpose]}`;
+export type OrganizationDefaultField = `default_${typeof PURPOSE_FIELDS[ModelPurpose]}` | 'default_output_guardrail';
 export type OrganizationDefaultsForm = Record<OrganizationDefaultField, string>;
 
 export const ORGANIZATION_PURPOSES: { purpose: ModelPurpose; label: string }[] = [
@@ -14,12 +15,17 @@ export const ORGANIZATION_PURPOSES: { purpose: ModelPurpose; label: string }[] =
 
 export const organizationDefaultField = (purpose: ModelPurpose) => `default_${PURPOSE_FIELDS[purpose]}` as OrganizationDefaultField;
 
-export const emptyOrganizationDefaults = (): OrganizationDefaultsForm =>
-  Object.fromEntries(ORGANIZATION_PURPOSES.map(({ purpose }) => [organizationDefaultField(purpose), INHERIT])) as OrganizationDefaultsForm;
+export const emptyOrganizationDefaults = (): OrganizationDefaultsForm => ({
+  ...(Object.fromEntries(ORGANIZATION_PURPOSES.map(({ purpose }) => [organizationDefaultField(purpose), INHERIT])) as Record<string, string>),
+  default_output_guardrail: INHERIT,
+}) as OrganizationDefaultsForm;
 
 export const organizationDefaultsToForm = (org: OrganizationModelDefaults): OrganizationDefaultsForm => {
   const form = emptyOrganizationDefaults();
-  for (const field of Object.keys(form) as OrganizationDefaultField[]) form[field] = org[field] ?? INHERIT;
+  for (const field of Object.keys(form) as OrganizationDefaultField[]) {
+    if (field === 'default_output_guardrail') form[field] = outputFilterToForm(org[field]);
+    else form[field] = org[field] ?? INHERIT;
+  }
   return form;
 };
 
@@ -27,7 +33,10 @@ export const organizationDefaultsToForm = (org: OrganizationModelDefaults): Orga
 export const organizationDefaultsPayload = (
   form: OrganizationDefaultsForm,
   fields: OrganizationDefaultField[] = Object.keys(form) as OrganizationDefaultField[],
-): OrganizationModelDefaults => Object.fromEntries(fields.map((field) => [field, keyToWire(form[field])]));
+): OrganizationModelDefaults => Object.fromEntries(fields.map((field) => [
+  field,
+  field === 'default_output_guardrail' ? outputFilterToWire(form[field]) : keyToWire(form[field]),
+]));
 
 /** Inherit resolves straight to the catalogue default for an organization. */
 export const organizationDefaultsConflict = (

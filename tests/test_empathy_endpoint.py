@@ -29,12 +29,15 @@ class Database:
             CREATE TABLE chats(chat_id, student_interaction_id, config_snapshot);
             CREATE TABLE student_interactions(student_interaction_id, enrollment_id, persona_id);
             CREATE TABLE enrollments(enrollment_id, user_id, simulation_group_id);
-            CREATE TABLE personas(persona_id, simulation_group_id, base_model_key, voice_module_key, voice_model_key);
+            CREATE TABLE personas(persona_id, simulation_group_id, base_model_key, voice_module_key, voice_model_key,
+                    output_guardrail);
             CREATE TABLE users(user_id, user_email);
             CREATE TABLE organizations(organization_id, default_empathy_model_key, default_empathy_sample_model_key,
-                    user_role, ai_persona, default_base_model_key, default_debrief_model_key);
+                    user_role, ai_persona, default_base_model_key, default_debrief_model_key,
+                    default_output_guardrail);
             CREATE TABLE simulation_groups(simulation_group_id, organization_id, empathy_enabled, empathy_tool_override,
-                    empathy_model_key, empathy_sample_model_key, empathy_prompt_override, debrief_model_key);
+                    empathy_model_key, empathy_sample_model_key, empathy_prompt_override, debrief_model_key,
+                    output_guardrail);
             CREATE TABLE empathy_prompt_history(history_id, organization_id, empathy_tool, prompt_content, created_at);
             CREATE TABLE model_runs(run_id PRIMARY KEY, message_id, chat_id, purpose, model_key, model_id,
                 region, prompt_version, schema_version, sample_model_key, sample_point, sample_count,
@@ -42,9 +45,9 @@ class Database:
             INSERT INTO chats VALUES ('chat','si','{"unrelated":123}');
             INSERT INTO student_interactions VALUES ('si','enrollment','persona');
             INSERT INTO enrollments VALUES ('enrollment','user','group');
-            INSERT INTO personas VALUES ('persona','group',NULL,NULL,NULL);
-            INSERT INTO organizations VALUES ('org',NULL,NULL,NULL,NULL,NULL,NULL);
-            INSERT INTO simulation_groups VALUES ('group','org',1,NULL,NULL,NULL,NULL,NULL);
+            INSERT INTO personas VALUES ('persona','group',NULL,NULL,NULL,NULL);
+            INSERT INTO organizations VALUES ('org',NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+            INSERT INTO simulation_groups VALUES ('group','org',1,NULL,NULL,NULL,NULL,NULL,NULL);
         """)
         self.sql.execute("INSERT INTO messages VALUES (?,'chat','student','Tell me more.',NULL)", (MID,))
         self.sql.execute("INSERT INTO users VALUES ('user',?)", (EMAIL,))

@@ -7,6 +7,7 @@ import json
 import uuid
 import random
 import boto3
+from botocore.config import Config as BotoConfig
 from aws_sdk_bedrock_runtime.client import BedrockRuntimeClient, InvokeModelWithBidirectionalStreamOperationInput
 
 # DEBUG: Print ALL package versions for troubleshooting
@@ -77,6 +78,20 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+# Shown when a guardrail check cannot run, as in the text path.
+GUARDRAIL_FALLBACK_MESSAGE = "I'm unable to process that message right now. Please try again in a moment."
+# One ApplyGuardrail attempt is bounded by these; _apply_guardrail makes at most two attempts.
+GUARDRAIL_CLIENT_CONFIG = BotoConfig(
+    connect_timeout=2, read_timeout=4, retries={"max_attempts": 1, "mode": "standard"},
+)
+
+
+def _join_fragments(current, fragment):
+    """Join text fragments the way the saved message is built."""
+    if not current:
+        return fragment
+    return current + fragment if current.endswith(" ") or fragment.startswith(" ") else f"{current} {fragment}"
+
 # Connection pool for better performance
 pg_conn_pool = None
 from threading import Lock
@@ -141,10 +156,6 @@ def get_pg_connection():
 
 class NovaSonic:
 
-    def refresh_env_credentials(self):
-        # Credentials already set by server.js via STS
-        pass
-
     def __init__(self, model_id=None, region=None, socket_client=None, voice_id=None, session_id=None):
         self.user_id = os.getenv("USER_ID")
         self.model_id, self.region = select_model(
@@ -171,7 +182,20 @@ class NovaSonic:
         # Cache system prompt and bedrock client
         self._cached_system_prompt = None
         self._bedrock_client = None
-        self._chat_context = None
+        # Whether patient replies are screened; the input check is always on. Set by the server.
+        self.output_guardrail = os.environ["OUTPUT_GUARDRAIL"] == "true"
+        # True from a guardrail replacement until the assistant response ends (the role returns to
+        # USER, or completionEnd): every later block of that response is dropped, not just this one.
+        self._reply_blocked = False
+        # Counts assistant responses; a verdict for an earlier one is stale and ignored.
+        self._response_seq = 0
+        # Everything accepted for the current response, across its content blocks, for cumulative screening.
+        self._response_text = ""
+        # Guardrail checks run in worker threads, one at a time and in arrival order, so the
+        # response stream (and its audio) is never held up by them.
+        self._screen_lock = asyncio.Lock()
+        self._screen_tasks = set()
+        self._typed_tasks = set()
         self._current_user_input = ""
         self._user_turn_seq = 0  # latest spoken user turn; ties a saved message to its live transcript
 
@@ -191,6 +215,19 @@ class NovaSonic:
 
     def _init_client(self):
         """Initialize the Bedrock Client for Nova"""
+        # The Bedrock SDK's EnvironmentCredentialsResolver reads AWS creds from env vars, but the ECS
+        # task role's come from the container credentials endpoint: resolve them via boto3 and inject.
+        creds = boto3.Session().get_credentials()
+        if creds:
+            frozen = creds.get_frozen_credentials()
+            if frozen.access_key:
+                os.environ["AWS_ACCESS_KEY_ID"] = frozen.access_key
+            if frozen.secret_key:
+                os.environ["AWS_SECRET_ACCESS_KEY"] = frozen.secret_key
+            if frozen.token:
+                os.environ["AWS_SESSION_TOKEN"] = frozen.token
+        else:
+            logger.error("No AWS credentials found via boto3")
         config = Config(
             endpoint_uri=f"https://bedrock-runtime.{self.region}.amazonaws.com",
             region=self.region,
@@ -464,7 +501,6 @@ VOICE MODE OVERRIDE (IMPORTANT):
     async def send_text_input(self, text: str):
         """Send a typed message to the model as a user text turn (text-in-voice-mode)."""
         self.content_name = str(uuid.uuid4())
-        self._current_user_input = text
         for event in (
             {"contentStart": {
                 "promptName": self.prompt_name, "contentName": self.content_name, "type": "TEXT",
@@ -490,15 +526,24 @@ VOICE MODE OVERRIDE (IMPORTANT):
     
     async def end_session(self):
         """Flush buffered messages (emitting their saved records), wait for the saves, close the stream."""
+        if self._typed_tasks:
+            await asyncio.gather(*list(self._typed_tasks), return_exceptions=True)
         await self._finish_assistant_turn()
 
-        # Flush any remaining buffered user message
+        # Flush any remaining buffered user message, screened like every other student turn
         if self._current_user_input and self._current_user_input.strip():
+            pending = self._current_user_input
+            self._current_user_input = ""
             try:
-                await self._save_user_message_async(self._current_user_input, turn=self._user_turn_seq)
+                passed, refusal = await self._screen(pending, "INPUT")
+                if passed:
+                    await self._save_user_message_async(pending, turn=self._user_turn_seq)
+                else:
+                    logger.warning("🛡️ Final user input blocked by guardrail: %s", pending[:60])
+                    await self._replace_reply(refusal, latch=False)
+                    await self._finish_assistant_turn()
             except Exception as e:
                 logger.error(f"Failed to persist final user message: {e}")
-            self._current_user_input = ""
 
         if self._save_tasks:
             await asyncio.gather(*list(self._save_tasks), return_exceptions=True)
@@ -568,14 +613,14 @@ VOICE MODE OVERRIDE (IMPORTANT):
             if self.role == "ASSISTANT" and new_role != "ASSISTANT":
                 await self._finish_assistant_turn()
 
-            # Flush buffered user message when the user turn ends
+            # The student's turn starts: the previous assistant response is over.
+            if new_role and new_role.upper() == "USER" and prev_role != "USER":
+                self._end_response()
+
+            # Screen and save the finished spoken turn without holding up the stream
             if self.role == "USER" and new_role != "USER":
                 if self._current_user_input and self._current_user_input.strip():
-                    # Screen user input through guardrails
-                    passed, _ = self._apply_guardrail(self._current_user_input, "INPUT")
-                    if not passed:
-                        logger.warning("🛡️ User input blocked by guardrail: %s", self._current_user_input[:60])
-                    self._spawn_user_save(self._current_user_input, turn=self._user_turn_seq)
+                    self._queue_input_screen(self._current_user_input, self._user_turn_seq)
                     self._current_user_input = ""
 
             # When AI starts talking, user audio phase is over
@@ -603,6 +648,7 @@ VOICE MODE OVERRIDE (IMPORTANT):
 
         elif "completionEnd" in evt:
             await self._finish_assistant_turn()
+            self._end_response()
 
         # textOutput
         elif "textOutput" in evt:
@@ -635,25 +681,9 @@ VOICE MODE OVERRIDE (IMPORTANT):
                 text += " SESSION COMPLETED"
             
             if effective_role == "ASSISTANT":
-                # Screen AI output through guardrails before sending to client
-                passed, replacement = self._apply_guardrail(text, "OUTPUT")
-                if not passed:
-                    text = replacement
-                if self._buffered_ai_message:
-                    if self._buffered_ai_message.endswith(" ") or text.startswith(" "):
-                        self._buffered_ai_message += text
-                    else:
-                        self._buffered_ai_message += " " + text
-                else:
-                    self._buffered_ai_message = text
-                self._assistant_turn_open = True
-                print(f"🔍 DEBUG: Processing ASSISTANT message", flush=True)
-                print(f"Assistant: {text}", flush=True)
-                print(json.dumps({"type": "text", "text": text, "role": "assistant"}), flush=True)
-                
-                # If diagnosis achieved, signal completion
-                if diagnosis_achieved:
-                    print(json.dumps({"type": "diagnosis_complete", "text": "Session completed successfully"}), flush=True)
+                if self._reply_blocked:
+                    return
+                self._queue_output_screen(text, diagnosis_achieved)
 
             elif effective_role == "USER":
                 print(f"🔍 DEBUG: Processing USER message - Text: {text}", flush=True)
@@ -746,6 +776,8 @@ VOICE MODE OVERRIDE (IMPORTANT):
 
         # audioOutput
         elif "audioOutput" in evt:
+            if self._reply_blocked:
+                return
             b64 = evt["audioOutput"]["content"]
             audio_bytes = base64.b64decode(b64)
             await self.audio_queue.put(audio_bytes)
@@ -757,7 +789,12 @@ VOICE MODE OVERRIDE (IMPORTANT):
             }), flush=True)
 
     async def _finish_assistant_turn(self):
-        """End the assistant turn: tell the server, then persist the buffered reply and report its id."""
+        """End the assistant turn: tell the server, then persist the buffered reply and report its id.
+
+        Pending guardrail verdicts are settled first, so the saved reply is the screened one. The
+        block latch is not touched here: it lasts until the whole assistant response ends.
+        """
+        await self._drain_screens()
         if self._assistant_turn_open:
             self._assistant_turn_open = False
             print(json.dumps({"type": "assistant-turn-end"}), flush=True)
@@ -782,13 +819,15 @@ VOICE MODE OVERRIDE (IMPORTANT):
         task.add_done_callback(self._save_tasks.discard)
 
     def _get_bedrock_client(self):
-        """Cached bedrock client"""
+        """Cached bedrock client in the guardrail's (deployment) region, not the Sonic model region."""
         if not self._bedrock_client:
-            self._bedrock_client = boto3.client("bedrock-runtime", region_name="us-east-1")
+            self._bedrock_client = boto3.client(
+                "bedrock-runtime", region_name=self.deployment_region, config=GUARDRAIL_CLIENT_CONFIG,
+            )
         return self._bedrock_client
 
     def _apply_guardrail(self, text: str, source: str) -> tuple:
-        """Screen text through Bedrock Guardrails using the ApplyGuardrail API.
+        """Screen text through Bedrock Guardrails using the ApplyGuardrail API (blocking; call off the event loop).
 
         Args:
             text: The text to evaluate.
@@ -797,30 +836,133 @@ VOICE MODE OVERRIDE (IMPORTANT):
         Returns:
             (passed: bool, replacement: str | None)
             If passed is False, replacement contains the guardrail's blocked message.
+            A guardrail that is not configured, or a check that cannot run, blocks (fails closed).
         """
-        guardrail_id = os.getenv("BEDROCK_GUARDRAIL_ID", "")
-        if not guardrail_id or not guardrail_id.strip():
-            return True, None
         if not text or not text.strip():
             return True, None
-        try:
-            client = self._get_bedrock_client()
-            response = client.apply_guardrail(
-                guardrailIdentifier=guardrail_id,
-                guardrailVersion="DRAFT",
-                source=source,
-                content=[{"text": {"text": text}}],
+        guardrail_id = os.getenv("BEDROCK_GUARDRAIL_ID", "").strip()
+        version = os.getenv("BEDROCK_GUARDRAIL_VERSION", "").strip()
+        if not guardrail_id or not version:
+            logger.error(
+                "Guardrail NOT CONFIGURED (BEDROCK_GUARDRAIL_ID/BEDROCK_GUARDRAIL_VERSION missing or blank): "
+                "failing closed (%s)", source,
             )
-            action = response.get("action", "")
-            if action == "GUARDRAIL_INTERVENED":
-                blocked_msg = response.get("outputs", [{}])[0].get("text", "I'm sorry, I can't respond to that.")
+            return False, GUARDRAIL_FALLBACK_MESSAGE
+        # One retry, then fail closed: a check that cannot run blocks the text.
+        for attempt in (1, 2):
+            try:
+                response = self._get_bedrock_client().apply_guardrail(
+                    guardrailIdentifier=guardrail_id,
+                    guardrailVersion=version,
+                    source=source,
+                    content=[{"text": {"text": text}}],
+                )
+            except Exception as e:
+                logger.error("Guardrail check failed (%s, attempt %d): %s", source, attempt, e)
+                continue
+            if response.get("action", "") == "GUARDRAIL_INTERVENED":
+                blocked_msg = response.get("outputs", [{}])[0].get("text", GUARDRAIL_FALLBACK_MESSAGE)
                 logger.warning("🛡️ Guardrail INTERVENED (%s): %s → %s", source, text[:60], blocked_msg)
                 return False, blocked_msg
             return True, None
+        return False, GUARDRAIL_FALLBACK_MESSAGE
+
+    async def _screen(self, text: str, source: str) -> tuple:
+        """_apply_guardrail in a worker thread, so the event loop (and audio) keeps running."""
+        return await asyncio.get_running_loop().run_in_executor(None, self._apply_guardrail, text, source)
+
+    def _track(self, tasks: set, coro):
+        task = asyncio.create_task(coro)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _drain_screens(self):
+        """Wait for every guardrail verdict still pending for this session."""
+        if self._screen_tasks:
+            await asyncio.gather(*list(self._screen_tasks), return_exceptions=True)
+
+    def _end_response(self):
+        """The assistant response is over: later verdicts for it are stale and the block latch is released."""
+        self._response_seq += 1
+        self._reply_blocked = False
+        self._response_text = ""
+
+    async def _replace_reply(self, refusal: str, latch: bool = True):
+        """Replace the patient's reply with the refusal and, with `latch`, drop the rest of this assistant response."""
+        self._reply_blocked = latch
+        self._buffered_ai_message = refusal
+        self._last_persisted_ai_message = ""
+        self._assistant_turn_open = True
+        print(json.dumps({"type": "reply-replaced", "text": refusal}), flush=True)
+
+    def _queue_input_screen(self, text: str, turn):
+        """Screen a finished spoken turn without holding up the stream; only a passing turn is saved."""
+        seq = self._response_seq
+
+        async def run():
+            try:
+                async with self._screen_lock:
+                    passed, refusal = await self._screen(text, "INPUT")
+                    if passed:
+                        self._spawn_user_save(text, turn=turn)
+                        return
+                    logger.warning("🛡️ User input blocked by guardrail: %s", text[:60])
+                    if seq == self._response_seq:
+                        await self._replace_reply(refusal)
+            except Exception as e:
+                logger.error("Input screening failed: %s", e)
+
+        self._track(self._screen_tasks, run())
+
+    def _queue_output_screen(self, text: str, diagnosis_achieved: bool):
+        """Queue a patient text fragment behind any earlier verdict; with the output setting on, screen the
+        response so far plus this fragment. It is accepted only if it passes and is still current."""
+        seq = self._response_seq
+
+        async def run():
+            try:
+                async with self._screen_lock:
+                    if seq != self._response_seq or self._reply_blocked:
+                        return
+                    passed, replacement = True, None
+                    if self.output_guardrail:
+                        passed, replacement = await self._screen(_join_fragments(self._response_text, text), "OUTPUT")
+                    if seq != self._response_seq or self._reply_blocked:
+                        return
+                    if passed:
+                        await self._accept_reply_text(text, diagnosis_achieved)
+                    else:
+                        await self._replace_reply(replacement)
+            except Exception as e:
+                logger.error("Output screening failed: %s", e)
+
+        self._track(self._screen_tasks, run())
+
+    async def _accept_reply_text(self, text: str, diagnosis_achieved: bool):
+        self._buffered_ai_message = _join_fragments(self._buffered_ai_message, text)
+        self._response_text = _join_fragments(self._response_text, text)
+        self._assistant_turn_open = True
+        print(f"Assistant: {text}", flush=True)
+        print(json.dumps({"type": "text", "text": text, "role": "assistant"}), flush=True)
+        if diagnosis_achieved:
+            print(json.dumps({"type": "diagnosis_complete", "text": "Session completed successfully"}), flush=True)
+
+    async def _handle_typed_input(self, text: str):
+        """Screen a typed message before it reaches the model or the database."""
+        try:
+            async with self._screen_lock:
+                passed, refusal = await self._screen(text, "INPUT")
+            if passed:
+                await self.send_text_input(text)
+                self._spawn_user_save(text)
+                return
+            logger.warning("🛡️ Typed input blocked by guardrail: %s", text[:60])
+            # Nothing is forwarded, so no response follows: no latch. A reply still in flight is closed first.
+            await self._finish_assistant_turn()
+            await self._replace_reply(refusal, latch=False)
+            await self._finish_assistant_turn()
         except Exception as e:
-            logger.error("Guardrail check failed (%s): %s", source, e)
-            # Fail open — don't block the conversation if the guardrail API is unreachable
-            return True, None
+            logger.error("Typed input handling failed: %s", e)
 
     def _clean_transcript(self, text):
         """Basic capitalization and whitespace cleanup for voice transcripts.
@@ -953,9 +1095,7 @@ async def handle_stdin(nova_client, reader):
                 user_text = msg.get("text", "")
                 if isinstance(user_text, str) and user_text:
                     print("⌨️ Received text input from stdin", flush=True)
-                    await nova_client.send_text_input(user_text)
-                    nova_client._spawn_user_save(user_text)
-                    nova_client._current_user_input = ""
+                    nova_client._track(nova_client._typed_tasks, nova_client._handle_typed_input(user_text))
             elif msg["type"] == "set_token":
                 # Id tokens expire after an hour; server.js forwards the refreshed one.
                 token = msg.get("token")

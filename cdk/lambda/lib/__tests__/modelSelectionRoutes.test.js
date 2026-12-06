@@ -136,6 +136,22 @@ describe("persona model and voice fields", () => {
     expect(result).toEqual({ status: 400, body: { error: "voice_settings must be a JSON object or null." } });
   });
 
+  test("create_patient rejects a non-boolean output filter and stores a boolean", async () => {
+    const rejected = instructor(one);
+    expect(await rejected.call("POST /instructor/create_patient", {
+      query: groupQuery, body: { persona_prompt: "p", output_guardrail: "yes" },
+    })).toEqual({ status: 400, body: { error: "output_guardrail must be true, false or null." } });
+    expect(rejected.queries.some(({ text }) => text.includes("INSERT"))).toBe(false);
+
+    const stored = instructor(one, [], [{ persona_id: ids.persona }], [], []);
+    await stored.call("POST /instructor/create_patient", {
+      query: { ...groupQuery, voice_id: "tiffany" }, body: { persona_prompt: "p", output_guardrail: false },
+    });
+    const insert = stored.queries.find(({ text }) => text.includes('INSERT INTO "personas"'));
+    expect(insert.text).toContain("output_guardrail");
+    expect(insert.params.at(-1)).toBe(false);
+  });
+
   test("create_patient rejects TTS with a speech model before writing", async () => {
     const replay = instructor(one);
     expect(await replay.call("POST /instructor/create_patient", {
@@ -231,6 +247,18 @@ describe("group model fields", () => {
       expect(result.status).toBe(200);
     });
 
+    test("instructor update writes and returns the output filter, and rejects a non-boolean", async () => {
+      const stored = { empathy_model_key: null, empathy_sample_model_key: null };
+      const replay = instructor(one, [stored], [{ ...updated[0], output_guardrail: false }]);
+      const result = await replay.call("PUT /instructor/group_model_settings", { query, body: { output_guardrail: false } });
+      expect(result).toMatchObject({ status: 200, body: { output_guardrail: false } });
+      expect(replay.queries.at(-1).text).toContain('"output_guardrail" = $');
+      expect(replay.queries.at(-1).text).toContain("RETURNING simulation_group_id, empathy_model_key, empathy_sample_model_key, debrief_model_key, output_guardrail");
+
+      const rejected = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: { output_guardrail: 0 } });
+      expect(rejected).toEqual({ status: 400, body: { error: "output_guardrail must be true, false or null." } });
+    });
+
     test("instructor update answers 400 for an unknown key or empty body", async () => {
       const unknown = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: "no-such-model" } });
       expect(unknown.status).toBe(400);
@@ -292,6 +320,20 @@ describe("organization defaults", () => {
     expect(text).toContain('"default_debrief_model_key" = $8 WHERE');
     expect(text).not.toContain("default_base_model_key");
     expect(params[7]).toBeNull();
+  });
+
+  test("update_organization writes the output filter default and rejects a non-boolean", async () => {
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair()], [{ organization_id: ids.org }]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_output_guardrail: false },
+    });
+    expect(result.status).toBe(200);
+    expect(result.queries[2].text).toContain('"default_output_guardrail" = $8 WHERE');
+    expect(result.queries[2].params[7]).toBe(false);
+
+    const rejected = await callAdmin("PUT /admin/update_organization", [], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_output_guardrail: "off" },
+    });
+    expect(rejected).toMatchObject({ status: 400, body: { error: "default_output_guardrail must be true, false or null." } });
   });
 
   test("update_organization does not revalidate an unchanged stored key that is no longer offered", async () => {
@@ -392,7 +434,7 @@ describe("session pinning and student responses", () => {
   test("model keys never reach students", () => {
     expect(withoutModelFields([{
       chat_id: "c", base_model_key: "x", voice_settings: {}, empathy_model_key: "y", default_debrief_model_key: "z",
-      config_snapshot: {}, catalogue_version: "v", group_name: "G",
+      config_snapshot: {}, catalogue_version: "v", group_name: "G", output_guardrail: true, default_output_guardrail: false,
     }])).toEqual([{ chat_id: "c", group_name: "G" }]);
   });
 });

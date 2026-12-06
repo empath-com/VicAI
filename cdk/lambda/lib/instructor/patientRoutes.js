@@ -88,7 +88,8 @@ module.exports = {
                         base_model_key,
                         voice_module_key,
                         voice_model_key,
-                        voice_settings
+                        voice_settings,
+                        output_guardrail
                     )
                     VALUES (
                         uuid_generate_v4(), 
@@ -103,7 +104,8 @@ module.exports = {
                         ${selection.base_model_key ?? null},
                         ${selection.voice_module_key ?? null},
                         ${selection.voice_model_key ?? null},
-                        ${jsonOrNull(sqlConnection, selection.voice_settings)}
+                        ${jsonOrNull(sqlConnection, selection.voice_settings)},
+                        ${selection.output_guardrail ?? null}
                     )
                     RETURNING *;
                 `;
@@ -387,7 +389,7 @@ module.exports = {
         // Query to get all patients for the given simulation group, including mode info
         const simulationPatients = await sqlConnection`
                     SELECT p.persona_id, p.persona_name, p.persona_age, p.persona_gender, p.persona_prompt, p.voice_persona_prompt, p.llm_completion, p.voice_enabled, p.voice_id,
-                      p.base_model_key, p.voice_module_key, p.voice_model_key, p.voice_settings,
+                      p.base_model_key, p.voice_module_key, p.voice_model_key, p.voice_settings, p.output_guardrail,
                       (SELECT COUNT(*) > 0 FROM simulation_group_dtps sgd
                         WHERE sgd.simulation_group_id = ${simulation_group_id}
                         AND (sgd.persona_id = p.persona_id OR sgd.persona_id IS NULL)) AS has_dtps,

@@ -1,9 +1,10 @@
 const { validateSelection, effectiveEmpathyPairError } = require("./modelCatalogue");
 
-const personaColumns = ["base_model_key", "voice_module_key", "voice_model_key", "voice_settings"];
-const groupColumns = ["empathy_model_key", "empathy_sample_model_key", "debrief_model_key"];
+const personaColumns = ["base_model_key", "voice_module_key", "voice_model_key", "voice_settings", "output_guardrail"];
+const groupColumns = ["empathy_model_key", "empathy_sample_model_key", "debrief_model_key", "output_guardrail"];
 const organizationColumns = [
   "default_base_model_key", "default_empathy_model_key", "default_empathy_sample_model_key", "default_debrief_model_key",
+  "default_output_guardrail",
 ];
 const pinColumns = ["config_snapshot", "catalogue_version"];
 const studentHidden = new Set([...personaColumns, ...groupColumns, ...organizationColumns, ...pinColumns]);
@@ -19,6 +20,11 @@ function selectionError(fields) {
     const settings = fields.voice_settings;
     if (settings !== null && (typeof settings !== "object" || Array.isArray(settings))) {
       return "voice_settings must be a JSON object or null.";
+    }
+  }
+  for (const column of ["output_guardrail", "default_output_guardrail"]) {
+    if (Object.hasOwn(fields, column) && fields[column] !== null && typeof fields[column] !== "boolean") {
+      return `${column} must be true, false or null.`;
     }
   }
   const result = validateSelection(fields);
@@ -81,7 +87,7 @@ async function updateGroupSelection(sql, response, groupId, rawBody) {
     UPDATE "simulation_groups"
     SET simulation_group_id = simulation_group_id${assignments(sql, selection)}
     WHERE simulation_group_id = ${groupId}
-    RETURNING simulation_group_id, empathy_model_key, empathy_sample_model_key, debrief_model_key;
+    RETURNING simulation_group_id, empathy_model_key, empathy_sample_model_key, debrief_model_key, output_guardrail;
   `;
   if (!updated) return fail(response, 404, "Simulation group not found");
   response.statusCode = 200;

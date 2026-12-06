@@ -28,6 +28,7 @@ function parseTransportRecord(record) {
       return isString(record.message_id) ? { type, message_id: record.message_id } : null;
     case "user-text":
     case "diagnosis_complete":
+    case "reply-replaced":
       return isString(record.text) ? { type, text: record.text } : null;
     case "text":
       return isString(record.text) && optionalString(record.role)

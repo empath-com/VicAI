@@ -163,6 +163,9 @@ Add the following environment variables:
 | `RDS_PROXY_ENDPOINT` | Endpoint of `<StackPrefix>-Database-proxy` | Copy the endpoint in **RDS > Proxies**; it is not a CloudFormation output. |
 | `TABLE_NAME` | `{StackPrefix}-Api-DynamoDB-Conversation-Table` | The DynamoDB table used to persist conversation history. All other services read this from CDK-managed config — the voice agent must have it set manually here since it runs outside CDK. |
 
+| `BEDROCK_GUARDRAIL_ID` | Guardrail ID from the API stack | Required. Without it (or the version) every turn is refused (fails closed). |
+| `BEDROCK_GUARDRAIL_VERSION` | Published guardrail version (the API stack's `/<id>/BedrockGuardrailVersion` SSM parameter) | Required. Never `DRAFT`. The guardrail is called in `AWS_REGION`. |
+
 These match the environment variables that were previously defined in the now-removed `VoiceAgentStack`. Without them, the voice agent will fail to connect to the database or reach Nova Sonic in the correct region.
 
 ### 4.9 Host the Agent
@@ -180,6 +183,8 @@ Once the agent is hosted, you will likely see a popup or notification asking you
 5. Click **Add permissions** > **Attach policies** and add these two managed policies:
    - `AmazonDynamoDBFullAccess_v2` (for conversation history in DynamoDB)
    - `AWSSecretsManagerClientReadOnlyAccess` (for reading RDS credentials from Secrets Manager)
+
+6. Add an inline policy allowing `bedrock:ApplyGuardrail` on the guardrail's ARN only.
 
 These managed policies grant broader access than the voice agent needs. The automatic VicAI route instead grants DynamoDB access to the conversation table and Secrets Manager access to the database user secret only.
 

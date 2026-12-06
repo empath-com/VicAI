@@ -3,23 +3,22 @@
 const MAX_PARTIAL_LINE_BYTES = 1024 * 1024; // longest unterminated child line before the run ends
 const path = require("path");
 const { DEFAULT_STOP_GRACE_MS } = require("../../contract");
-const { VoiceStartError } = require("./agentcore");
 const { parseTransportRecord } = require("./records");
 const { createSonicTranslator } = require("./translator");
 
 const SCRIPT = path.join(__dirname, "nova_sonic.py");
 
-/** Env for the nova_sonic.py child, built from the trusted context only. */
-function buildChildEnv({ baseEnv, context, ids, userId, token, credentials }) {
+/**
+ * Env for the nova_sonic.py child, built from the trusted context only. The child uses the task
+ * role's credentials; the student's browser-identity credentials are never passed to it.
+ */
+function buildChildEnv({ baseEnv, context, ids, userId, token }) {
   const model = context.model || {};
   return {
     ...baseEnv,
     SESSION_ID: ids.session_id,
     VOICE_ID: context.voice_id,
     USER_ID: userId || "anonymous",
-    AWS_ACCESS_KEY_ID: credentials.AccessKeyId,
-    AWS_SECRET_ACCESS_KEY: credentials.SecretKey,
-    AWS_SESSION_TOKEN: credentials.SessionToken,
     SM_DB_CREDENTIALS: baseEnv.SM_DB_CREDENTIALS || "",
     RDS_PROXY_ENDPOINT: baseEnv.RDS_PROXY_ENDPOINT || "",
     PATIENT_NAME: context.patient_name,
@@ -32,11 +31,12 @@ function buildChildEnv({ baseEnv, context, ids, userId, token, credentials }) {
     COGNITO_TOKEN: token || "",
     VOICE_MODEL_ID: model.id || "",
     VOICE_MODEL_REGION: model.region || "",
+    OUTPUT_GUARDRAIL: context.output_guardrail ? "true" : "false",
   };
 }
 
 function createLocalSonicAdapter({
-  env, getCredentials, token, spawnImpl, pythonCmd = "python3", baseEnv = process.env,
+  env, token, spawnImpl, pythonCmd = "python3", baseEnv = process.env,
   maxPartialLineBytes = MAX_PARTIAL_LINE_BYTES, stopGraceMs = DEFAULT_STOP_GRACE_MS,
 }) {
   const spawn = spawnImpl || require("child_process").spawn;
@@ -44,7 +44,6 @@ function createLocalSonicAdapter({
   let audioStarted = false;
   let stopped = false;
   let sinkRef = null;
-  let credentials = null;
   let latestToken = token || "";
 
   // Writes to a process that is gone, or whose pipe failed, are dropped.
@@ -101,9 +100,9 @@ function createLocalSonicAdapter({
   }
 
   // Each launch builds its env from the latest token, so a refresh that landed
-  // while credentials were loading (or before a retry) is the one the child gets.
+  // before a retry is the one the child gets.
   function launch(cmd) {
-    const childEnv = buildChildEnv({ baseEnv, credentials, token: latestToken, ...env });
+    const childEnv = buildChildEnv({ baseEnv, token: latestToken, ...env });
     let proc;
     try {
       proc = spawn(cmd, [SCRIPT], { stdio: ["pipe", "pipe", "pipe"], env: childEnv });
@@ -176,13 +175,6 @@ function createLocalSonicAdapter({
 
     async start(sink) {
       sinkRef = sink;
-      try {
-        credentials = await getCredentials(latestToken);
-      } catch (error) {
-        if (stopped) return;
-        console.error("❌ Failed to get Cognito credentials:", error.message);
-        throw new VoiceStartError("Failed to authenticate with AWS services");
-      }
       if (stopped) return;
       launch(pythonCmd);
     },

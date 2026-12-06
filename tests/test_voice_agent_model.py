@@ -71,11 +71,11 @@ def test_select_model_rejects_everything_else(sonic, model_id, region):
 
 
 def test_client_uses_requested_model_and_region_and_accepts_token_refresh(sonic):
-    client = sonic.NovaSonic(websocket=Mock(), model_id=SONIC_ID, model_region="us-east-1",
+    client = sonic.NovaSonic(output_guardrail=False, websocket=Mock(), model_id=SONIC_ID, model_region="us-east-1",
                              cognito_token="old")
     assert client.model_id == SONIC_ID
     assert client.region == "us-east-1"
-    assert sonic.NovaSonic(websocket=Mock()).model_id == SONIC_ID
+    assert sonic.NovaSonic(output_guardrail=False, websocket=Mock()).model_id == SONIC_ID
 
     class Socket:
         def __init__(self, messages):
@@ -96,8 +96,16 @@ def test_client_uses_requested_model_and_region_and_accepts_token_refresh(sonic)
     assert client.cognito_token == "new"
 
 
-def test_agent_reports_turn_end_then_saves_and_flushes_everything_on_end_session(sonic):
-    client = sonic.NovaSonic(websocket=Mock(), session_id="s1")
+def _pass_all(client, monkeypatch):
+    monkeypatch.setenv("BEDROCK_GUARDRAIL_ID", "gr")
+    monkeypatch.setenv("BEDROCK_GUARDRAIL_VERSION", "3")
+    client._bedrock_client = MagicMock()
+    client._bedrock_client.apply_guardrail.return_value = {"action": "NONE"}
+
+
+def test_agent_reports_turn_end_then_saves_and_flushes_everything_on_end_session(sonic, monkeypatch):
+    client = sonic.NovaSonic(output_guardrail=False, websocket=Mock(), session_id="s1")
+    _pass_all(client, monkeypatch)
     sent = []
     client.ws.send_json = AsyncMock(side_effect=sent.append)
     client._clean_transcript = lambda text: text
@@ -129,8 +137,9 @@ def test_agent_reports_turn_end_then_saves_and_flushes_everything_on_end_session
     assert not client._save_tasks
 
 
-def test_consecutive_user_blocks_are_one_student_turn(sonic):
-    client = sonic.NovaSonic(websocket=Mock(), session_id="s1")
+def test_consecutive_user_blocks_are_one_student_turn(sonic, monkeypatch):
+    client = sonic.NovaSonic(output_guardrail=False, websocket=Mock(), session_id="s1")
+    _pass_all(client, monkeypatch)
     sent = []
     client.ws.send_json = AsyncMock(side_effect=sent.append)
     client._clean_transcript = lambda text: text
@@ -148,6 +157,7 @@ def test_consecutive_user_blocks_are_one_student_turn(sonic):
             {"contentStart": {"role": "USER"}},
         ):
             await client._handle_event({"event": event})
+        await client._drain_screens()
 
     asyncio.run(run())
     starts = [m for m in sent if m["type"] == "user-turn-start"]
@@ -186,10 +196,242 @@ def test_bot_passes_model_to_the_agent_and_rejects_bad_models(monkeypatch, sonic
         asyncio.run(bot.websocket_handler(ws, None))
         return ws
 
-    run({"model_id": SONIC_ID, "model_region": "us-east-1"})
+    run({"model_id": SONIC_ID, "model_region": "us-east-1", "output_guardrail": True})
     assert created[0]["model_id"] == SONIC_ID and created[0]["model_region"] == "us-east-1"
 
     created.clear()
     ws = run({"model_id": "anthropic.claude-3-haiku-20240307-v1:0"})
     assert created == []
     assert ws.send_json.await_args.args[0]["error"] == "invalid_model"
+
+
+def _agent_with_guardrail(sonic, monkeypatch, output_guardrail, actions):
+    monkeypatch.setenv("BEDROCK_GUARDRAIL_ID", "gr")
+    monkeypatch.setenv("BEDROCK_GUARDRAIL_VERSION", "3")
+    monkeypatch.setenv("AWS_REGION", "ca-central-1")
+    client = sonic.NovaSonic(websocket=Mock(), session_id="s1", output_guardrail=output_guardrail)
+    sent = []
+    client.ws.send_json = AsyncMock(side_effect=sent.append)
+    client._clean_transcript = lambda text: text
+    client._save_message_to_db = Mock(return_value="m1")
+    client._call_matching_endpoint = Mock()
+    guard = MagicMock()
+    guard.apply_guardrail.side_effect = actions
+    client._bedrock_client = guard
+    return client, guard, sent
+
+
+def test_output_block_replaces_the_reply_and_drops_the_rest_of_the_turn(sonic, monkeypatch):
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, True, [{"action": "GUARDRAIL_INTERVENED", "outputs": [{"text": "Refused"}]}])
+
+    async def run():
+        for event in (
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "Unsafe"}},
+            {"audioOutput": {"content": "AAAA"}},
+            {"textOutput": {"content": "more"}},
+            {"contentEnd": {"stopReason": "END_TURN"}},
+        ):
+            await client._handle_event({"event": event})
+        await client._drain_screens()
+
+    asyncio.run(run())
+    kinds = [m["type"] for m in sent]
+    # Audio is never held for a verdict, so audio sent before it may precede the replacement; none follows it.
+    assert [k for k in kinds if k != "audio"] == ["reply-replaced", "assistant-turn-end", "ai-saved"]
+    assert "audio" not in kinds[kinds.index("reply-replaced"):]
+    assert guard.apply_guardrail.call_args.kwargs["guardrailVersion"] == "3"
+    assert client._save_message_to_db.call_args.args[2] == "Refused"
+
+
+def test_output_is_not_screened_when_the_setting_is_off_but_input_always_is(sonic, monkeypatch):
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, False, [{"action": "GUARDRAIL_INTERVENED", "outputs": [{"text": "No"}]}])
+
+    async def run():
+        for event in (
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "Fine"}},
+            {"contentEnd": {"stopReason": "END_TURN"}},
+        ):
+            await client._handle_event({"event": event})
+        assert guard.apply_guardrail.call_count == 0
+        for event in (
+            {"contentStart": {"role": "USER"}},
+            {"textOutput": {"content": "rude"}},
+            {"contentStart": {"role": "ASSISTANT"}},
+        ):
+            await client._handle_event({"event": event})
+        await client._drain_screens()
+
+    asyncio.run(run())
+    assert guard.apply_guardrail.call_count == 1
+    assert [m["text"] for m in sent if m["type"] == "reply-replaced"] == ["No"]
+
+
+def test_a_guardrail_that_cannot_run_is_retried_once_then_fails_closed(sonic, monkeypatch):
+    client, guard, _ = _agent_with_guardrail(sonic, monkeypatch, True, [RuntimeError("down"), RuntimeError("down")])
+    assert client._apply_guardrail("hello", "OUTPUT") == (False, sonic.GUARDRAIL_FALLBACK_MESSAGE)
+    assert guard.apply_guardrail.call_count == 2
+
+
+def _verdicts(client, blocked_words, refusal="Refused"):
+    def apply(**kwargs):
+        text = kwargs["content"][0]["text"]["text"]
+        if any(word in text for word in blocked_words):
+            return {"action": "GUARDRAIL_INTERVENED", "outputs": [{"text": refusal}]}
+        return {"action": "NONE"}
+
+    client._bedrock_client.apply_guardrail.side_effect = apply
+
+
+def test_the_block_latch_lasts_the_whole_response_and_is_released_by_the_student_turn(sonic, monkeypatch):
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, True, [])
+    _verdicts(client, ["unsafe"])
+    client.send_event = AsyncMock()
+
+    async def run():
+        for event in (
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "unsafe"}},
+            {"contentEnd": {"stopReason": "PARTIAL_TURN"}},
+            {"contentStart": {"role": "ASSISTANT"}},
+            {"textOutput": {"content": "second block"}},
+            {"audioOutput": {"content": "AAAA"}},
+            {"contentEnd": {"stopReason": "END_TURN"}},
+            {"textOutput": {"content": "after the end turn"}},
+        ):
+            await client._handle_event({"event": event})
+            await client._drain_screens()
+        assert client._reply_blocked is True
+        await client._handle_event({"event": {"contentStart": {"role": "USER"}}})
+        assert client._reply_blocked is False
+
+    asyncio.run(run())
+    kinds = [m["type"] for m in sent]
+    assert kinds.count("reply-replaced") == 1 and kinds.count("ai-saved") == 1
+    assert "audio" not in kinds and not any(m.get("text") in ("second block", "after the end turn") for m in sent)
+
+
+def test_the_latch_is_released_by_completion_end(sonic, monkeypatch):
+    client, _, _ = _agent_with_guardrail(sonic, monkeypatch, True, [])
+    _verdicts(client, ["unsafe"])
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "ASSISTANT"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "unsafe"}}})
+        await client._drain_screens()
+        assert client._reply_blocked is True
+        await client._handle_event({"event": {"completionEnd": {}}})
+        assert client._reply_blocked is False
+
+    asyncio.run(run())
+
+
+def test_output_is_screened_cumulatively_and_stale_verdicts_are_ignored(sonic, monkeypatch):
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, True, [])
+    _verdicts(client, ["too late"])
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "ASSISTANT"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "Hello"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "there"}}})
+        await client._drain_screens()
+        texts = [c.kwargs["content"][0]["text"]["text"] for c in guard.apply_guardrail.call_args_list]
+        assert texts == ["Hello", "Hello there"]
+        # A verdict that arrives after the response ended is dropped.
+        await client._handle_event({"event": {"textOutput": {"content": "too late"}}})
+        client._end_response()
+        await client._drain_screens()
+
+    asyncio.run(run())
+    assert not any(m["type"] == "reply-replaced" for m in sent)
+    assert not any(m.get("text") == "too late" for m in sent)
+
+
+def test_a_slow_verdict_does_not_hold_up_the_event_loop(sonic, monkeypatch):
+    import threading
+    import time
+
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, True, [])
+    gate = threading.Event()
+    seen = []
+
+    def slow(**kwargs):
+        gate.wait(5)
+        return {"action": "NONE"}
+
+    guard.apply_guardrail.side_effect = slow
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "ASSISTANT"}}})
+        started = time.monotonic()
+        await client._handle_event({"event": {"textOutput": {"content": "Hello"}}})
+        await client._handle_event({"event": {"audioOutput": {"content": "AAAA"}}})
+        seen.append(time.monotonic() - started)
+        gate.set()
+        await client._drain_screens()
+
+    asyncio.run(run())
+    assert seen[0] < 1
+
+
+def test_blocked_typed_input_is_not_forwarded_or_saved_and_a_passing_one_is(sonic, monkeypatch):
+    client, guard, sent = _agent_with_guardrail(sonic, monkeypatch, False, [])
+    _verdicts(client, ["rude"])
+    client.send_event = AsyncMock()
+
+    async def run():
+        await client._handle_typed_input("rude words")
+        assert client.send_event.await_count == 0
+        client._save_message_to_db.reset_mock()
+        await client._handle_typed_input("How are you?")
+        await client._drain_screens()
+        await asyncio.gather(*list(client._save_tasks), return_exceptions=True)
+
+    asyncio.run(run())
+    assert [m["text"] for m in sent if m["type"] == "reply-replaced"] == ["Refused"]
+    assert client.send_event.await_count == 3
+    saved = [c.args[2] for c in client._save_message_to_db.call_args_list if c.args[1] is True]
+    assert saved == ["How are you?"]
+    assert client._reply_blocked is False
+
+
+def test_end_session_screens_the_pending_spoken_input_and_a_blocked_one_is_not_saved(sonic, monkeypatch):
+    client, _, sent = _agent_with_guardrail(sonic, monkeypatch, False, [])
+    _verdicts(client, ["rude"])
+    client.send_event = AsyncMock()
+    client.stream = MagicMock()
+    client.stream.input_stream.close = AsyncMock()
+
+    async def run():
+        await client._handle_event({"event": {"contentStart": {"role": "USER"}}})
+        await client._handle_event({"event": {"textOutput": {"content": "rude words"}}})
+        await client.end_session()
+
+    asyncio.run(run())
+    assert [m["text"] for m in sent if m["type"] == "reply-replaced"] == ["Refused"]
+    assert not any(m["type"] == "user-saved" for m in sent)
+    assert not any(c.args[1] is True for c in client._save_message_to_db.call_args_list)
+
+
+@pytest.mark.parametrize("guardrail_id,version", [(None, "3"), ("gr", None), ("  ", "3"), ("gr", "")])
+def test_an_unconfigured_guardrail_fails_closed_with_a_distinct_log(sonic, monkeypatch, caplog, guardrail_id, version):
+    client, guard, _ = _agent_with_guardrail(sonic, monkeypatch, True, [])
+    for key, value in (("BEDROCK_GUARDRAIL_ID", guardrail_id), ("BEDROCK_GUARDRAIL_VERSION", version)):
+        if value is None:
+            monkeypatch.delenv(key)
+        else:
+            monkeypatch.setenv(key, value)
+    assert client._apply_guardrail("hello", "INPUT") == (False, sonic.GUARDRAIL_FALLBACK_MESSAGE)
+    assert "NOT CONFIGURED" in caplog.text
+    guard.apply_guardrail.assert_not_called()
+
+
+def test_the_guardrail_client_uses_the_deployment_region_and_a_bounded_config(sonic, monkeypatch):
+    monkeypatch.setenv("AWS_REGION", "ca-central-1")
+    client = sonic.NovaSonic(websocket=Mock(), output_guardrail=False, model_region="us-east-1")
+    created = MagicMock()
+    monkeypatch.setattr(sonic.boto3, "client", created)
+    client._get_bedrock_client()
+    assert created.call_args.kwargs["region_name"] == "ca-central-1"
+    assert created.call_args.kwargs["config"] is sonic.GUARDRAIL_CLIENT_CONFIG

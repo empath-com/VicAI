@@ -3,7 +3,7 @@ const express = require("express");
 const { createServer } = require("http");
 const { Server } = require("socket.io");
 const { spawn } = require("child_process");
-const { verifyToken, getStsCredentials } = require("./auth");
+const { verifyToken } = require("./auth");
 const { verifySessionOwnership } = require("./session-auth");
 const logger = require("./logger");
 const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
@@ -231,7 +231,7 @@ io.on("connection", (socket) => {
         userId,
         token,
         config: voiceConfig,
-        deps: { getStsCredentials, spawn },
+        deps: { spawn },
       }),
   });
 

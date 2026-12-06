@@ -9,7 +9,9 @@ import UserAvatar from '@/components/UserAvatar';
 import VoicePreview from '@/components/prompt-playground/VoicePreview';
 import { VoiceModeSelects } from '@/components/simulation-group/VoiceModeSelects';
 import { ModelSelect, ModelSelectsUnavailable } from '@/components/simulation-group/ModelSelect';
+import { OutputFilterSelect } from '@/components/simulation-group/OutputFilterSelect';
 import { pickerVoiceIds } from '@/lib/voice-options';
+import type { OutputFilterSource } from '@/lib/output-filter';
 import { UI_COLORS, SIMULATION_GROUP_COLOR_PALETTE } from '@/lib/colors';
 import type { UsePatientEditorReturn } from '@/hooks/usePatientEditor';
 import { instructorService, type OrganizationLabels, type GlobalRubricQuestion, type CaseMaterial, type UploadedFileInfo } from '@/services/instructorService';
@@ -40,6 +42,8 @@ export interface EditPatientPanelProps {
   groupRecommendations?: RecommendationAssignment[];
   onLoadPatientDTPs?: (patientId: string) => void;
   onLoadPatientRecommendations?: (patientId: string) => void;
+  /** What the persona's Default resolves to on this screen, from the group and organization values it knows. */
+  outputFilterSource: OutputFilterSource;
 }
 
 export function EditPatientPanel({
@@ -62,6 +66,7 @@ export function EditPatientPanel({
   groupRecommendations = [],
   onLoadPatientDTPs,
   onLoadPatientRecommendations,
+  outputFilterSource,
 }: EditPatientPanelProps) {
   const [caseQuestionSearchQuery, setCaseQuestionSearchQuery] = useState('');
   const [globalRubricSearchQuery, setGlobalRubricSearchQuery] = useState('');
@@ -148,6 +153,7 @@ export function EditPatientPanel({
               profilePictures={profilePictures}
               labels={labels}
               onSavePatient={onSavePatient}
+              outputFilterSource={outputFilterSource}
             />
           )}
 
@@ -210,11 +216,13 @@ function InfoTab({
   profilePictures,
   labels,
   onSavePatient,
+  outputFilterSource,
 }: {
   patientEditor: UsePatientEditorReturn;
   profilePictures: Record<string, string>;
   labels: OrganizationLabels;
   onSavePatient: () => Promise<void>;
+  outputFilterSource: OutputFilterSource;
 }) {
   const [previewFile, setPreviewFile] = useState<UploadedFileInfo | null>(null);
 
@@ -364,6 +372,15 @@ function InfoTab({
         )}
       </div>
 
+      {/* Output filter */}
+      {patientEditor.modelCatalogue && (
+        <OutputFilterSelect
+          value={patientEditor.editOutputGuardrail}
+          onChange={patientEditor.setEditOutputGuardrail}
+          catalogueDefault={patientEditor.modelCatalogue.output_guardrail_default}
+          source={outputFilterSource}
+        />
+      )}
       {/* Voice */}
       <div className="space-y-4">
         <VoiceModeSelects

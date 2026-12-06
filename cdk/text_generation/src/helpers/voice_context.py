@@ -96,7 +96,8 @@ def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter,
     engine for that region (the Lambda's own region when absent).
     """
     try:
-        voice = chat_configuration(cur, session_id)["voice"]
+        config = chat_configuration(cur, session_id)
+        voice = config["voice"]
         cur.execute(
             """
             SELECT p.persona_name, p.persona_prompt, p.voice_persona_prompt, p.llm_completion, p.voice_id,
@@ -123,6 +124,7 @@ def build_voice_context(cur, *, session_id, group_id, persona_id, get_parameter,
             "patient_prompt": voice_prompt or persona_prompt or "",
             "system_prompt": system_prompt or "",
             "llm_completion": bool(llm_completion),
+            "output_guardrail": config["output_guardrail"],
             "module": voice["module"],
             "model": None,
             "voice_id": "",

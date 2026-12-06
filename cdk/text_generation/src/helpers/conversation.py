@@ -2,6 +2,7 @@
 
 import re
 
+import boto3
 from langchain_aws import ChatBedrock
 from langchain_classic.chains import create_retrieval_chain
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from helpers.clients import _get_db_connection, logger
 from helpers.degraded import DegradedTracker
-from helpers.guardrails import _ROLE_GUARDRAILS, apply_text_guardrail
+from helpers.guardrails import _ROLE_GUARDRAILS, INTERVENED, PASSED, apply_text_guardrail, check_text_guardrail
 from helpers.matching import DEFAULT_MATCH_THRESHOLD, flush_matching_threads, run_matching_async
 from helpers import streaming
 from helpers.streaming import publish_to_appsync
@@ -115,9 +116,13 @@ def get_response(
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
     matching_llm: ChatBedrock | None = None,
     simulation_group_id: str = "",
+    *,
+    output_guardrail: bool,
 ) -> dict:
     """
     Generates a response to a query using the LLM and a history-aware retriever for context.
+
+    output_guardrail is the resolved Output filter setting: when true the patient's reply is screened.
     """
     logger.info("GET_RESPONSE called (stream=%s, query length %d)", stream, len(query))
 
@@ -264,6 +269,7 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
                 matching_llm=matching_llm,
                 key_question_threshold=key_question_threshold,
                 simulation_group_id=simulation_group_id,
+                output_guardrail=output_guardrail,
             )
         else:
             response = generate_response(
@@ -273,6 +279,8 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
             )
             if not response:
                 response = "I'm sorry, I cannot provide a response to that query."
+            else:
+                response, _ = screen_reply(response, session_id, table_name, output_guardrail)
                         
     except Exception as e:
         logger.error("Response generation error (%s)", type(e).__name__)
@@ -281,10 +289,6 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
     if stream:
         # AI message already saved inside generate_streaming_response
         return {"llm_output": response, "session_name": "Chat", "llm_verdict": False}
-    
-    # No output guardrail for text mode — the AI response is generated from
-    # a trusted system prompt with prompt-level role guardrails. Screening
-    # the output would flag legitimate patient dialogue about medical topics.
     
     result = get_llm_output(response, llm_completion)
     
@@ -296,6 +300,63 @@ Use the documents provided as your knowledge base. Be subtle and realistic — s
     flush_matching_threads(session_id, timeout=10.0)
     
     return result
+
+def screen_reply(reply: str, session_id: str, table_name: str, output_guardrail: bool) -> tuple:
+    """Return (text, replaced): the reply, or the replacement when the output filter is on and blocks it.
+
+    An intervention replaces the model's own turn in the conversation history, so the next turn sees what
+    the student saw. When the check could not run the reply is still withheld (fail closed) and the neutral
+    fallback is shown, but the history keeps no patient turn for it: the fallback is not patient dialogue.
+    """
+    if not output_guardrail:
+        return reply, False
+    status, message = check_text_guardrail(reply, "OUTPUT")
+    if status == PASSED:
+        return reply, False
+    if status == INTERVENED:
+        logger.warning("Output filter replaced the patient's reply (length %d)", len(reply))
+        rewrite_last_history_reply(table_name, session_id, reply, message)
+    else:
+        logger.error("Output check unavailable: withholding the patient's reply (length %d)", len(reply))
+        rewrite_last_history_reply(table_name, session_id, reply, None)
+    return message, True
+
+
+def rewrite_last_history_reply(table_name: str, session_id: str, original: str, replacement: str | None) -> bool:
+    """Replace (or, with None, remove) the last AI entry of the chat history in one conditional UpdateItem.
+
+    The write applies only if the history still has the size read and its last entry is the AI turn that
+    was just written with `original`, so a concurrent turn is never overwritten. Earlier turns and every
+    other attribute on the item (such as a TTL) are untouched. A failure is logged and returns False; the
+    caller still returns the replacement, so the `end` event and the saved message always carry it.
+    """
+    try:
+        table = boto3.resource("dynamodb").Table(table_name)
+        key = {"SessionId": session_id}
+        entries = (table.get_item(Key=key, ConsistentRead=True).get("Item") or {}).get("History") or []
+        last = len(entries) - 1
+        if last < 0 or entries[last].get("type") != "ai":
+            logger.warning("Chat history does not end with the patient's reply; history left unchanged")
+            return False
+        values = {":size": len(entries), ":ai": "ai", ":original": original}
+        if replacement is None:
+            update = f"REMOVE #h[{last}]"
+        else:
+            update = f"SET #h[{last}].#d.#c = :replacement"
+            values[":replacement"] = replacement
+        table.update_item(
+            Key=key,
+            UpdateExpression=update,
+            ConditionExpression=f"size(#h) = :size AND #h[{last}].#t = :ai AND #h[{last}].#d.#c = :original",
+            ExpressionAttributeNames={"#h": "History", "#d": "data", "#c": "content", "#t": "type"},
+            ExpressionAttributeValues=values,
+        )
+        return True
+    except Exception as exc:
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code") if hasattr(exc, "response") else None
+        logger.error("Could not rewrite the chat history reply (%s)", code or type(exc).__name__)
+        return False
+
 
 def generate_response(conversational_rag_chain: object, query: str, session_id: str) -> str:
     """Invokes the RAG chain to generate a response."""
@@ -322,9 +383,14 @@ def generate_streaming_response(
     matching_llm: ChatBedrock | None = None,
     key_question_threshold: float = DEFAULT_MATCH_THRESHOLD,
     simulation_group_id: str = "",
+    *,
+    output_guardrail: bool,
 ) -> str:
     """
     Streams an answer via AppSync as fast as possible.
+
+    The reply is screened after it has streamed, so nothing waits on the filter; when it intervenes the
+    closing `end` event carries the replacement, which the clients show in place of what streamed.
     """
     # TODO(refactor): Extract streaming chunk iteration into a helper function
     # TODO(refactor): Extract fallback-to-invoke logic into a helper function
@@ -425,7 +491,10 @@ def generate_streaming_response(
                 publish_to_appsync(session_id, {"type": "chunk", "content": chunk})
                 time.sleep(0.005)
 
-        publish_to_appsync(session_id, {"type": "end", "content": full_response})
+        full_response, replaced = screen_reply(full_response, session_id, ddb_table_name, output_guardrail)
+        # `replaced` lets a voice turn show the replacement without speaking it; typed turns are unchanged.
+        marker = {"replaced": True} if replaced and streaming._stream_voice_turn else {}
+        publish_to_appsync(session_id, {"type": "end", "content": full_response, **marker})
         ai_message_id = save_message_to_db(session_id, persona_id, 'ai', full_response)
         if ai_message_id is not None and streaming._stream_voice_turn:
             # Lets the voice client tell this reply from its saved copy when the history reloads.

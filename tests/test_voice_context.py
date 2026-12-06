@@ -207,6 +207,21 @@ def test_unknown_pinned_model_key_is_a_422(ctx):
     assert err.value.status == 422
 
 
+def test_chat_pinned_before_the_output_filter_gets_the_start_a_new_chat_422(ctx):
+    db, build, _ = ctx
+    from shared.models.resolver import chat_configuration
+
+    with db.cursor() as cur:
+        config = chat_configuration(cur, "chat")
+    del config["output_guardrail"]
+    db.sql.execute("UPDATE chats SET config_snapshot=json_set(config_snapshot,'$.resolved',json(?)) WHERE chat_id='chat'",
+                   (json.dumps(config),))
+    with pytest.raises(VoiceContextError) as err:
+        build()
+    assert err.value.status == 422
+    assert str(err.value) == "This chat was started before a settings change. Start a new chat."
+
+
 def test_unknown_patient_fails_closed(ctx):
     db, build, _ = ctx
     db.sql.execute("DELETE FROM personas")
@@ -352,7 +367,8 @@ def test_ordinary_chat_logs_no_body_or_student_content(handler, monkeypatch, cap
         monkeypatch.setattr(main, name, value, raising=False)
     monkeypatch.setattr(main, "get_system_prompt", lambda group: "SYSTEM-PROMPT-MARKER")
     monkeypatch.setattr(main, "get_persona_details", lambda persona: ("Pat", 30, "PERSONA-PROMPT-MARKER", True))
-    monkeypatch.setattr(main, "_selected_key", lambda purpose, session: "nova-2-lite")
+    monkeypatch.setattr(main, "_selected_config", lambda session_id, playground_context=None: {
+        "models": {"base": "nova-2-lite"}, "output_guardrail": False})
     monkeypatch.setattr(main, "_text_deployment", lambda key: None)
     monkeypatch.setattr(main, "get_text_model", lambda model: Mock())
     monkeypatch.setattr(main, "_matching_model", lambda: Mock())
@@ -456,7 +472,7 @@ def test_socket_stream_reports_the_saved_student_message_id(monkeypatch, callbac
     monkeypatch.setattr(conversation, "publish_to_appsync", lambda sid, data: published.append(data))
     chain = Mock()
     chain.stream.return_value = iter(["Hello."])
-    conversation.generate_streaming_response(chain, "hi", "chat", "Pat", "30", "prompt", student_user_id="u")
+    conversation.generate_streaming_response(chain, "hi", "chat", "Pat", "30", "prompt", student_user_id="u", output_guardrail=False)
     user_events = [event for event in published if event["type"] == "user_message"]
     assert user_events == ([{"type": "user_message", "message_id": "m1"}] if expected else [])
     ai_events = [event for event in published if event["type"] == "ai_message"]

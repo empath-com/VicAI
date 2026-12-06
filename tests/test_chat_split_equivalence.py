@@ -26,13 +26,16 @@ _ROUTED_DECLARATIONS = {
     "get_response", "generate_streaming_response",  # Receive matching independently of chat.
     "generate_debrief", "generate_test_debrief",  # Receive the resolved models, prompt and run tracker.
     "generate_batch_rewrites",  # Reports debrief-model failures to the run tracker.
+    # The guardrail call uses the published version and the stack region; the output filter screens replies.
+    "apply_text_guardrail", "screen_reply", "check_text_guardrail", "rewrite_last_history_reply",
+    "PASSED", "INTERVENED", "UNAVAILABLE", "_GUARDRAIL_FALLBACK", "_clients", "_runtime_client",
     # Voice-turn work: matching has an eligibility check, and callbacks carry the request ID and flags.
     # These are new declarations; existing functions are compared after _normalise instead.
     "has_key_questions", "set_stream_request_id", "_stream_request_id", "_stream_voice_turn", "_REQUEST_ID",
 }
 # Existing functions that voice-turn work touched only in the ways _Normalise removes.
 _NORMALISED = {
-    "save_message_to_db", "apply_text_guardrail", "publish_to_appsync", "fetch_org_thresholds",
+    "save_message_to_db", "publish_to_appsync", "fetch_org_thresholds",
     "fetch_key_questions", "cache_key_questions", "get_cached_key_questions", "_load_stream_callback_token",
 }
 _LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical"}

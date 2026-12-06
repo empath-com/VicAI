@@ -101,6 +101,23 @@ function createSonicTranslator(sink, { onReady, now = Date.now }) {
         sink.audio(record.data, reply.generation_id);
         break;
       }
+      case "reply-replaced": {
+        // A guardrail replaced the patient's reply: cut what was said and show the refusal instead.
+        if (reply) {
+          const superseded = reply.generation_id;
+          closeReply();
+          generation += 1;
+          playbackEndsAt = 0;
+          sink.interrupted({ generation_id: generation, reason: "rewrite", superseded_generation_id: superseded });
+          reply = { generation_id: generation, text: "", turn_id: answeredTurnId };
+          sink.replyStart({ generation_id: generation, turn_id: answeredTurnId });
+        } else {
+          openReply();
+        }
+        sink.replyText({ generation_id: reply.generation_id, text: record.text });
+        reply.text = record.text;
+        break;
+      }
       case "user-saved": {
         // A typed message has no spoken turn, so it gets an id of its own.
         const spoken = record.turn !== undefined;

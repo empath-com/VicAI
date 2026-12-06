@@ -44,7 +44,7 @@ def routing(monkeypatch):
     db.sql.executescript("""
         INSERT INTO chats VALUES ('chat-b','si-b','{"unrelated":456}');
         INSERT INTO student_interactions VALUES ('si-b','enrollment','persona-b');
-        INSERT INTO personas VALUES ('persona-b','group','nova-2-lite',NULL,NULL);
+        INSERT INTO personas VALUES ('persona-b','group','nova-2-lite',NULL,NULL,NULL);
     """)
     ssm = Mock()
     ssm.get_parameter.side_effect = lambda *, Name, WithDecryption: {
@@ -308,9 +308,9 @@ def test_batch_rewrite_llm_failure_is_visible_to_the_tracker():
     lambda: ORIGINAL_GET_RESPONSE(
         query="hello", patient_name="p", llm=Mock(), history_aware_retriever=Mock(), table_name="t",
         session_id="s", system_prompt="s", patient_age="1", patient_prompt="p", llm_completion=False,
-        embeddings_model=Mock(), ddb_table_name="t"),
+        embeddings_model=Mock(), ddb_table_name="t", output_guardrail=False),
     lambda: ORIGINAL_STREAMING_RESPONSE(
-        Mock(), "hello", "s", "p", "1", "p", embeddings_model=Mock(), ddb_table_name="t"),
+        Mock(), "hello", "s", "p", "1", "p", embeddings_model=Mock(), ddb_table_name="t", output_guardrail=False),
     lambda: ORIGINAL_GENERATE_DEBRIEF(
         "s", "g", "p", Mock(), "prompt", embeddings_model=Mock(), ddb_table_name="t",
         patient_mode="full_assessment"),

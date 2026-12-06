@@ -364,6 +364,8 @@ interface TextGenerationLambdaProps {
   appSyncApi: appsync.GraphqlApi;
   streamCallbackSecret: secretsmanager.ISecret;
   guardrailId: string;
+  guardrailArn: string;
+  guardrailVersion: string;
   conversationTable: dynamodb.ITable;
   bedrockLLMParameter: ssm.StringParameter;
   embeddingModelParameter: ssm.StringParameter;
@@ -391,6 +393,8 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
     appSyncApi,
     streamCallbackSecret,
     guardrailId,
+    guardrailArn,
+    guardrailVersion,
     conversationTable,
     bedrockLLMParameter,
     embeddingModelParameter,
@@ -567,6 +571,7 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
         EMBEDDING_MODEL_PARAM: embeddingModelParameter.parameterName,
         TABLE_NAME_PARAM: tableNameParameter.parameterName,
         BEDROCK_GUARDRAIL_ID: guardrailId,
+        BEDROCK_GUARDRAIL_VERSION: guardrailVersion,
         APPSYNC_GRAPHQL_URL: appSyncApi.graphqlUrl,
         APPSYNC_API_ID: appSyncApi.apiId,
         EMBEDDING_STORAGE_BUCKET: embeddingStorageBucket.bucketName,
@@ -611,7 +616,6 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
       "bedrock:InvokeModel",
       "bedrock:InvokeModelWithResponseStream", // Required for streaming
       "bedrock:InvokeEndpoint",
-      "bedrock:ApplyGuardrail", // Required for guardrails
     ],
     resources: [
       // Claude Sonnet 4.6 — US cross-region inference profile (the student-chat
@@ -624,9 +628,15 @@ export function createGenerationResources(stack: cdk.Stack, props: TextGeneratio
       "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0",
       // Cohere Embed v4 — called directly in us-east-1
       "arn:aws:bedrock:us-east-1::foundation-model/cohere.embed-v4:0",
-      `arn:aws:bedrock:${stack.region}:${stack.account}:guardrail/*`, // Guardrail access
     ],
   });
+
+  // Only the text Lambda screens with the guardrail; the shared statement above also goes to data ingestion.
+  textGenLambdaDockerFunc.addToRolePolicy(new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["bedrock:ApplyGuardrail"],
+    resources: [guardrailArn],
+  }));
 
   // Attach the custom Bedrock policy to Lambda function
   textGenLambdaDockerFunc.addToRolePolicy(bedrockPolicyStatement);

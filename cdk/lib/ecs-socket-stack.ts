@@ -49,6 +49,10 @@ export class EcsSocketStack extends Stack {
     const resolvedVoiceAgentEndpoint = enableVoiceAgent ? undefined : voiceAgentEndpoint ||
       ssm.StringParameter.valueForStringParameter(this, `/${stackPrefix}/voiceAgentArn`);
 
+    const guardrailVersion = ssm.StringParameter.valueForStringParameter(
+      this, apiServiceStack.getGuardrailVersionParameterName(),
+    );
+
     const vpc = vpcStack.vpc;
     const frontSubnets = vpcStack.frontPrivateSubnets;
     const empathSocketUrl = frontSubnets ? getEmpathSocketUrl(this.node) : undefined;
@@ -85,9 +89,13 @@ export class EcsSocketStack extends Stack {
                 "bedrock:Converse",
                 "bedrock:ConverseStream",
                 "bedrock:InvokeModelWithResponseStream",
-                "bedrock:ApplyGuardrail",
               ],
               resources: ["*"],
+            }),
+            new iam.PolicyStatement({
+              effect: iam.Effect.ALLOW,
+              actions: ["bedrock:ApplyGuardrail"],
+              resources: [apiServiceStack.getGuardrailArn()],
             }),
             // With enableVoiceAgent the grant is scoped to the stack's own runtime below.
             ...(enableVoiceAgent ? [] : [
@@ -136,18 +144,6 @@ export class EcsSocketStack extends Stack {
       })
     );
 
-    // Add permissions for Cognito Identity operations
-    taskRole.addToPolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: [
-          "cognito-identity:GetId",
-          "cognito-identity:GetCredentialsForIdentity",
-        ],
-        resources: ["*"],
-      })
-    );
-    
     // Add VPC endpoint permissions for private subnet access
     taskRole.addToPolicy(
       new iam.PolicyStatement({
@@ -258,13 +254,13 @@ export class EcsSocketStack extends Stack {
         VOICE_AWS_REGION: this.region,
         COGNITO_USER_POOL_ID: apiServiceStack.getUserPoolId(),
         COGNITO_CLIENT_ID: apiServiceStack.getUserPoolClientId(),
-        IDENTITY_POOL_ID: apiServiceStack.getIdentityPoolId(),
         TEXT_GENERATION_ENDPOINT: apiServiceStack.getEndpointUrl(),
         APPSYNC_GRAPHQL_URL: apiServiceStack.appSyncApi.graphqlUrl,
         SOCKET_EXECUTION_ROLE_ARN: taskRole.roleArn,
         TURN_SERVER_URL: turnServerStack.turnServerUrl,
         STUN_SERVER_URL: turnServerStack.stunServerUrl,
         BEDROCK_GUARDRAIL_ID: apiServiceStack.getGuardrailId(),
+        BEDROCK_GUARDRAIL_VERSION: guardrailVersion,
         TABLE_NAME: dynamoTableName,
         SM_STREAM_CALLBACK_SECRET: apiServiceStack.streamCallbackSecret.secretName,
         ALLOWED_ORIGINS: apiServiceStack.getAllowedOriginsEnv(),
@@ -295,6 +291,11 @@ export class EcsSocketStack extends Stack {
     if (enableVoiceAgent && voiceAgentImage) {
       const runtime = this.createVoiceAgentRuntime(
         stackPrefix, voiceAgentImage, vpc.privateSubnets, socketServiceSg, db, dynamoTableName,
+        {
+          id: apiServiceStack.getGuardrailId(),
+          arn: apiServiceStack.getGuardrailArn(),
+          version: guardrailVersion,
+        },
       );
       taskRole.addToPolicy(new iam.PolicyStatement({
         actions: [
@@ -417,6 +418,7 @@ export class EcsSocketStack extends Stack {
     securityGroup: ec2.ISecurityGroup,
     db: DatabaseStack,
     tableName: string,
+    guardrail: { id: string; arn: string; version: string },
   ) {
     const suffix = "_voice_agent";
     const normalized = stackPrefix.replace(/[^A-Za-z0-9_]/g, "_");
@@ -456,6 +458,7 @@ export class EcsSocketStack extends Stack {
         actions: ["dynamodb:GetItem", "dynamodb:PutItem"],
         resources: [`arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${tableName}`],
       },
+      { actions: ["bedrock:ApplyGuardrail"], resources: [guardrail.arn] },
       {
         actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeModelWithBidirectionalStream"],
         // Every enabled speech model in the catalogue, so enabling one there is enough to grant it.
@@ -486,6 +489,8 @@ export class EcsSocketStack extends Stack {
         SM_DB_CREDENTIALS: db.secretPathUser.secretName,
         RDS_PROXY_ENDPOINT: db.rdsProxyEndpoint,
         TABLE_NAME: tableName,
+        BEDROCK_GUARDRAIL_ID: guardrail.id,
+        BEDROCK_GUARDRAIL_VERSION: guardrail.version,
       },
     });
     // grantPull and the runtime permissions share the role's default policy.

@@ -1,5 +1,6 @@
 {
-  "version": "2026-12-03.1",
+  "version": "2026-12-06.1",
+  "output_guardrail_default": true,
   "voice_modules": {
     "voice_llm": {"label": "Speech-to-speech (Nova Sonic)", "model_purpose": "voice_llm"},
     "voice_tts": {"label": "Transcribe + text model + Polly", "model_purpose": null}

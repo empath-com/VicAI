@@ -33,7 +33,8 @@ function validateContext(body, ids) {
     typeof body.patient_prompt === "string" &&
     typeof body.system_prompt === "string" &&
     typeof body.voice_id === "string" &&
-    typeof body.llm_completion === "boolean";
+    typeof body.llm_completion === "boolean" &&
+    typeof body.output_guardrail === "boolean";
   if (!ok) throw new VoiceContextError("Voice context response was invalid");
   validateModuleContext(body);
   return body;

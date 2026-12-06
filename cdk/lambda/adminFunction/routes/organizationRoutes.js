@@ -74,7 +74,8 @@ module.exports = {
         const newOrg = await sqlConnectionTableCreator`
               INSERT INTO "organizations" (
                 name, description, type, ai_persona, user_role, icon_color, system_prompt,
-                default_base_model_key, default_empathy_model_key, default_empathy_sample_model_key, default_debrief_model_key
+                default_base_model_key, default_empathy_model_key, default_empathy_sample_model_key, default_debrief_model_key,
+                default_output_guardrail
               )
               VALUES (
                 ${name},
@@ -87,7 +88,8 @@ module.exports = {
                 ${defaults.default_base_model_key ?? null},
                 ${defaults.default_empathy_model_key ?? null},
                 ${defaults.default_empathy_sample_model_key ?? null},
-                ${defaults.default_debrief_model_key ?? null}
+                ${defaults.default_debrief_model_key ?? null},
+                ${defaults.default_output_guardrail ?? null}
               )
               RETURNING *;
             `;

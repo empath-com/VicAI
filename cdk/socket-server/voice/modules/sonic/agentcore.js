@@ -97,6 +97,7 @@ function buildInitConfig({ context, ids, userId, token, textGenerationEndpoint }
     patient_id: ids.patient_id,
     simulation_group_id: ids.simulation_group_id,
     llm_completion: context.llm_completion,
+    output_guardrail: context.output_guardrail,
     system_prompt: context.system_prompt,
     cognito_token: token || "",
     text_generation_endpoint: textGenerationEndpoint || "",

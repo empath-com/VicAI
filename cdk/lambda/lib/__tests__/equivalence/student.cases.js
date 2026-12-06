@@ -22,12 +22,13 @@ const scoreQuery = { ...patientQuery, student_email: email, llm_verdict: "true" 
 const completionQuery = { ...groupQuery, student_email: email };
 const missingEmail = { email: undefined };
 
-const resolveSelectionText = "WITH requested AS (SELECT $1::uuid AS persona_id, $2::uuid AS group_id) SELECT p.base_model_key, o.default_base_model_key, g.debrief_model_key, o.default_debrief_model_key, g.empathy_model_key, o.default_empathy_model_key, g.empathy_sample_model_key, o.default_empathy_sample_model_key, p.voice_module_key, p.voice_model_key FROM requested r LEFT JOIN personas p ON p.persona_id = r.persona_id LEFT JOIN simulation_groups g ON g.simulation_group_id = COALESCE(r.group_id, p.simulation_group_id) LEFT JOIN organizations o ON o.organization_id = g.organization_id WHERE (r.persona_id IS NULL OR p.persona_id IS NOT NULL) AND (r.group_id IS NULL OR g.simulation_group_id IS NOT NULL) AND (p.persona_id IS NULL OR p.simulation_group_id = g.simulation_group_id)";
+const resolveSelectionText = "WITH requested AS (SELECT $1::uuid AS persona_id, $2::uuid AS group_id) SELECT p.base_model_key, o.default_base_model_key, g.debrief_model_key, o.default_debrief_model_key, g.empathy_model_key, o.default_empathy_model_key, g.empathy_sample_model_key, o.default_empathy_sample_model_key, p.voice_module_key, p.voice_model_key, p.output_guardrail AS persona_output_guardrail, g.output_guardrail AS group_output_guardrail, o.default_output_guardrail FROM requested r LEFT JOIN personas p ON p.persona_id = r.persona_id LEFT JOIN simulation_groups g ON g.simulation_group_id = COALESCE(r.group_id, p.simulation_group_id) LEFT JOIN organizations o ON o.organization_id = g.organization_id WHERE (r.persona_id IS NULL OR p.persona_id IS NOT NULL) AND (r.group_id IS NULL OR g.simulation_group_id IS NOT NULL) AND (p.persona_id IS NULL OR p.simulation_group_id = g.simulation_group_id)";
 
 const pinnedSnapshot = {
-  catalogue_version: "2026-12-03.1",
+  catalogue_version: "2026-12-06.1",
   models: { base: "claude-sonnet-4-6", debrief: "claude-sonnet-4-6", empathy_judge: "claude-haiku-5-5", empathy_sample: "claude-sonnet-4-6" },
   voice: { module: "voice_llm", model: "nova-2-sonic" },
+  output_guardrail: true,
 };
 
 // Inserts the selection lookup before the first write and pins its result on the new chat.

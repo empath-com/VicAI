@@ -48,7 +48,6 @@ function createAdapter({ context, ids, userId, token, config, deps = {} }) {
   return createLocalSonicAdapter({
     env: { context, ids, userId },
     token,
-    getCredentials: deps.getStsCredentials,
     spawnImpl: deps.spawn,
     pythonCmd: config.pythonCmd,
     baseEnv: config.baseEnv,

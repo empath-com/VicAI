@@ -103,7 +103,38 @@ test('resolves parameterized context and pins the same shape as Python', async (
     catalogue_version: CATALOGUE_VERSION,
     models: {base: SONNET, debrief: SONNET, empathy_judge: HAIKU, empathy_sample: SONNET},
     voice: {module: 'voice_tts', model: null},
+    output_guardrail: true,
   });
+});
+
+test.each([
+  [{persona_output_guardrail: false, group_output_guardrail: true, default_output_guardrail: true}, false],
+  [{group_output_guardrail: false, default_output_guardrail: true}, false],
+  [{default_output_guardrail: false}, false],
+  [{group_output_guardrail: true, default_output_guardrail: false}, true],
+  [{}, true],
+])('resolves the output filter persona, group, organization, catalogue: %j', async (fields, expected) => {
+  const sql = jest.fn().mockResolvedValue([fields]);
+  const result = await resolveSelectionSql(sql);
+  expect(result.output_guardrail).toBe(expected);
+  expect(pinSnapshot(result).output_guardrail).toBe(expected);
+});
+
+test.each([undefined, null, 'true', 1])('pinSnapshot rejects a non-boolean output filter: %j', (value) => {
+  const selection = {
+    models: {base: SONNET, debrief: SONNET, empathy_judge: HAIKU, empathy_sample: SONNET},
+    voice: {module: 'voice_tts', model: null},
+    output_guardrail: value,
+  };
+  expect(() => pinSnapshot(selection)).toThrow(ModelSelectionError);
+  expect(() => pinSnapshot({...selection, output_guardrail: false})).not.toThrow();
+});
+
+test('lists the deployment output filter default for both roles', () => {
+  const catalogue = JSON.parse(fs.readFileSync(path.join(__dirname, '../shared/modelCatalogue.json'), 'utf8'));
+  for (const role of ['admin', 'instructor']) {
+    expect(listForRole(role).output_guardrail_default).toBe(catalogue.output_guardrail_default);
+  }
 });
 
 test('uses native voice by default and rejects selected invalid keys without falling back', async () => {

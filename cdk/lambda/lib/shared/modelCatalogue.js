@@ -1,5 +1,5 @@
 const catalogue = require('./modelCatalogue.json');
-const {version: CATALOGUE_VERSION, defaults, models, voice_modules: voiceModules, default_voice_module: defaultVoiceModule} = catalogue;
+const {version: CATALOGUE_VERSION, defaults, models, voice_modules: voiceModules, default_voice_module: defaultVoiceModule, output_guardrail_default: outputGuardrailDefault} = catalogue;
 
 const pinnedFields = {
   base: 'base_model_key',
@@ -64,12 +64,14 @@ function listForRole(role) {
     return structuredClone({
       catalogue_version: CATALOGUE_VERSION,
       defaults,
+      output_guardrail_default: outputGuardrailDefault,
       models: entries.map(([key, entry]) => ({key, ...entry})),
     });
   }
   return {
     catalogue_version: CATALOGUE_VERSION,
     defaults: {...defaults},
+    output_guardrail_default: outputGuardrailDefault,
     models: entries.filter(([, entry]) => entry.enabled)
       .map(([key, {label, modality, purposes, capabilities}]) => ({
         key, label, modality, purposes: [...purposes], capabilities: {...capabilities},
@@ -116,7 +118,9 @@ async function resolveSelectionSql(sql, {persona_id = null, group_id = null} = {
            g.debrief_model_key, o.default_debrief_model_key,
            g.empathy_model_key, o.default_empathy_model_key,
            g.empathy_sample_model_key, o.default_empathy_sample_model_key,
-           p.voice_module_key, p.voice_model_key
+           p.voice_module_key, p.voice_model_key,
+           p.output_guardrail AS persona_output_guardrail, g.output_guardrail AS group_output_guardrail,
+           o.default_output_guardrail
     FROM requested r
     LEFT JOIN personas p ON p.persona_id = r.persona_id
     LEFT JOIN simulation_groups g ON g.simulation_group_id = COALESCE(r.group_id, p.simulation_group_id)
@@ -132,11 +136,16 @@ async function resolveSelectionSql(sql, {persona_id = null, group_id = null} = {
   const module = fields.voice_module_key ?? defaultVoiceModule;
   const purpose = voiceModelPurpose(module);
   const voice = {module, model: purpose === null ? null : fields.voice_model_key ?? defaults[purpose]};
-  pinSnapshot({models: selected, voice});
-  return {models: {...selected, matching: defaults.matching, analytics: defaults.analytics}, voice};
+  const outputGuardrail = fields.persona_output_guardrail ?? fields.group_output_guardrail
+    ?? fields.default_output_guardrail ?? outputGuardrailDefault;
+  pinSnapshot({models: selected, voice, output_guardrail: outputGuardrail});
+  return {models: {...selected, matching: defaults.matching, analytics: defaults.analytics}, voice, output_guardrail: outputGuardrail};
 }
 
 function pinSnapshot(selection) {
+  if (typeof selection.output_guardrail !== 'boolean') {
+    throw new ModelSelectionError('Output filter setting must be true or false.');
+  }
   const models = Object.fromEntries(Object.keys(pinnedFields).map(purpose => [purpose, selection.models[purpose]]));
   checkDistinctKeys(models.empathy_judge, models.empathy_sample);
   for (const [purpose, key] of Object.entries(models)) requireModel(key, purpose);
@@ -145,7 +154,7 @@ function pinSnapshot(selection) {
     throw new ModelSelectionError('This voice module does not use a speech model.');
   }
   requireVoiceModel(module, model);
-  return {catalogue_version: CATALOGUE_VERSION, models, voice: {module, model}};
+  return {catalogue_version: CATALOGUE_VERSION, models, voice: {module, model}, output_guardrail: selection.output_guardrail};
 }
 
 /** Voice IDs a persona may use: every voice offered by an enabled speech model, in catalogue order. */

@@ -28,6 +28,7 @@ export interface GroupModelSettings {
   empathy_model_key?: string | null;
   empathy_sample_model_key?: string | null;
   debrief_model_key?: string | null;
+  output_guardrail?: boolean | null;
 }
 
 /**
@@ -47,6 +48,7 @@ export interface InstructorSimulationGroup {
   empathy_model_key?: string | null;        // Empathy judge override; null inherits
   empathy_sample_model_key?: string | null; // Empathy sample override; null inherits
   debrief_model_key?: string | null;        // Debrief override; null inherits
+  output_guardrail?: boolean | null;        // Output filter override; null inherits
 }
 
 /**
@@ -237,6 +239,7 @@ export interface ManageablePatient {
   base_model_key?: string | null;       // Text model override; null inherits (base_model_key in DB)
   voice_module_key?: string | null;     // Voice mode override; null inherits the catalogue default (voice_module_key in DB)
   voice_model_key?: string | null;      // Voice model override; null inherits (voice_model_key in DB)
+  output_guardrail?: boolean | null;    // Output filter override; null inherits (output_guardrail in DB)
   interaction_mode?: string;            // Interaction mode (interaction_mode in DB)
   llm_completion: boolean;              // Whether LLM evaluation is enabled (derived from settings)
   photo_url?: string;                   // Optional patient photo URL (stored separately or in media)
@@ -360,6 +363,7 @@ export interface PatientCreateData {
   base_model_key?: string | null;       // base_model_key (optional; null inherits, omitted leaves unchanged)
   voice_module_key?: string | null;     // voice_module_key (optional; null inherits)
   voice_model_key?: string | null;      // voice_model_key (optional; null inherits)
+  output_guardrail?: boolean | null;    // output_guardrail (optional; null inherits, omitted leaves unchanged)
   interaction_mode?: string;            // interaction_mode (optional)
 }
 
@@ -381,6 +385,7 @@ export interface PatientUpdateData {
   base_model_key?: string | null;       // base_model_key (optional; null inherits, omitted leaves unchanged)
   voice_module_key?: string | null;     // voice_module_key (optional; null inherits)
   voice_model_key?: string | null;      // voice_model_key (optional; null inherits)
+  output_guardrail?: boolean | null;    // output_guardrail (optional; null inherits, omitted leaves unchanged)
   interaction_mode?: string;            // interaction_mode (optional)
   llm_upload_file?: File;               // File upload for LLM
   patient_info_file?: File;             // File upload for patient info
@@ -522,6 +527,7 @@ async function getSimulationGroups(): Promise<InstructorSimulationGroup[]> {
       empathy_model_key: group.empathy_model_key ?? null,
       empathy_sample_model_key: group.empathy_sample_model_key ?? null,
       debrief_model_key: group.debrief_model_key ?? null,
+      output_guardrail: group.output_guardrail ?? null,
     }));
   } catch (error) {
     console.error('Failed to fetch instructor groups:', error);
@@ -922,6 +928,7 @@ async function getManageablePatients(simulationGroupId: string): Promise<Managea
       base_model_key: patient.base_model_key ?? null,
       voice_module_key: patient.voice_module_key ?? null,
       voice_model_key: patient.voice_model_key ?? null,
+      output_guardrail: patient.output_guardrail ?? null,
       voice_enabled: patient.voice_enabled !== false,
       interaction_mode: patient.interaction_mode,
       llmEvaluationEnabled: patient.llm_completion || false,
@@ -972,6 +979,7 @@ async function createPatient(simulationGroupId: string, patientData: PatientCrea
           ...(patientData.base_model_key !== undefined ? { base_model_key: patientData.base_model_key } : {}),
           ...(patientData.voice_module_key !== undefined ? { voice_module_key: patientData.voice_module_key } : {}),
           ...(patientData.voice_model_key !== undefined ? { voice_model_key: patientData.voice_model_key } : {}),
+          ...(patientData.output_guardrail !== undefined ? { output_guardrail: patientData.output_guardrail } : {}),
         },
       }
     );
@@ -1008,6 +1016,7 @@ async function updatePatient(simulationGroupId: string, patientData: PatientUpda
         base_model_key: patientData.base_model_key,
         voice_module_key: patientData.voice_module_key,
         voice_model_key: patientData.voice_model_key,
+        output_guardrail: patientData.output_guardrail,
       },
     });
 

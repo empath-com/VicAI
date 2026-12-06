@@ -321,6 +321,8 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
       }
     } else if (data.type === "end") {
       if (r.blocked) return showBlocked(r, (content || r.blockedText).trim());
+      // The output filter replaced the reply: abort whatever is synthesizing, then show the replacement unspoken.
+      if (data.replaced === true) return showAuthoritative(r, content, true);
       if (content && !r.streamOverflow && content !== r.streamed) {
         if (content.startsWith(r.streamed)) {
           // Chunks were lost off the end: speak the missing tail.
@@ -344,12 +346,13 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
   }
 
   // The streamed text cannot be trusted: whatever was shown or played is superseded by the final reply.
-  function showAuthoritative(r, content) {
+  // A replaced reply (`blocked`) is shown as a notice and never spoken.
+  function showAuthoritative(r, content, blocked = false) {
     abortSynths(r);
     r.items = [];
     r.pendingChars = 0;
     r.accumulator = new SentenceAccumulator();
-    const text = formatVocalCuesForDisplay(content);
+    const text = blocked ? content.trim() : formatVocalCuesForDisplay(content);
     if (r.started) {
       endReply(r);
       const superseded = r.gen;
@@ -361,7 +364,7 @@ function createTtsPipelineAdapter({ context, ids, token, config, deps = {} }) {
     }
     if (text) {
       beginReply(r);
-      showText(r, text);
+      showText(r, text, blocked);
     }
     r.finalText = text;
     r.ended = true;
