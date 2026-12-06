@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   CATALOGUE_VERSION, ModelSelectionError, listForRole, voiceOptions, validateSelection, resolveSelectionSql, pinSnapshot,
-  personaVoiceIds,
+  personaVoiceIds, effectiveEmpathyPairError,
 } = require('../shared/modelCatalogue');
 
 const SONNET = 'claude-sonnet-4-6';
@@ -15,6 +15,13 @@ test('Lambda JSON is a byte-identical copy of the canonical catalogue', () => {
   expect(fs.readFileSync(mirror).equals(fs.readFileSync(canonical))).toBe(true);
 });
 
+test('effectiveEmpathyPairError resolves layers before the catalogue default', () => {
+  expect(effectiveEmpathyPairError({judge: SONNET})).toMatch(/must differ/);
+  expect(effectiveEmpathyPairError({judge: null}, {sample: HAIKU})).toMatch(/must differ/);
+  expect(effectiveEmpathyPairError({judge: HAIKU}, {judge: SONNET})).toBeNull();
+  expect(effectiveEmpathyPairError({}, {})).toBeNull();
+});
+
 test('instructors only see enabled models and public fields', () => {
   const admin = listForRole('admin');
   const instructor = listForRole('instructor');
@@ -22,6 +29,7 @@ test('instructors only see enabled models and public fields', () => {
   expect(admin.models.find(({key}) => key === 'llama3-70b')).toMatchObject({
     enabled: false, disabled_reason: expect.stringMatching(/not yet qualified/i),
   });
+  expect(instructor.defaults).toEqual(admin.defaults);
   expect(instructor.models.map(({key}) => key)).toEqual(admin.models.filter(m => m.enabled).map(m => m.key));
   for (const model of instructor.models) {
     expect(Object.keys(model).sort()).toEqual(['capabilities', 'key', 'label', 'modality', 'purposes']);

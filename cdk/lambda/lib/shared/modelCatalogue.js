@@ -69,6 +69,7 @@ function listForRole(role) {
   }
   return {
     catalogue_version: CATALOGUE_VERSION,
+    defaults: {...defaults},
     models: entries.filter(([, entry]) => entry.enabled)
       .map(([key, {label, modality, purposes, capabilities}]) => ({
         key, label, modality, purposes: [...purposes], capabilities: {...capabilities},
@@ -78,6 +79,13 @@ function listForRole(role) {
 
 function checkDistinctKeys(judge, sample) {
   if (judge != null && judge === sample) throw new ModelSelectionError(distinctError);
+}
+
+// Judge and sample as the resolver would pick them: the first layer ({judge, sample}, highest priority first)
+// that sets a key wins, then the catalogue default. Returns an error message when they would collide.
+function effectiveEmpathyPairError(...layers) {
+  const pick = (field, purpose) => layers.find((layer) => layer[field] != null)?.[field] ?? defaults[purpose];
+  return pick('judge', 'empathy_judge') === pick('sample', 'empathy_sample') ? distinctError : null;
 }
 
 function validateSelection(fields) {
@@ -151,6 +159,6 @@ function personaVoiceIds() {
 }
 
 module.exports = {
-  CATALOGUE_VERSION, ModelSelectionError, listForRole, voiceOptions, validateSelection, resolveSelectionSql, pinSnapshot,
+  CATALOGUE_VERSION, ModelSelectionError, listForRole, voiceOptions, validateSelection, effectiveEmpathyPairError, resolveSelectionSql, pinSnapshot,
   personaVoiceIds,
 };

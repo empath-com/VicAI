@@ -2174,7 +2174,7 @@ paths:
     get:
       tags:
         - Instructor
-      summary: Get the enabled model catalogue entries an instructor may select
+      summary: Get the enabled model catalogue entries and catalogue defaults an instructor may select
       operationId: instructor_model_catalogue_GET
       responses:
         "200":

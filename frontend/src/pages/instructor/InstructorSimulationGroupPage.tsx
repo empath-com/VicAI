@@ -1,6 +1,6 @@
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
-import { ArrowLeft, BarChart3, Users, UserCog, Menu, HelpCircle, Pill, ClipboardList, FileCode } from 'lucide-react';
+import { ArrowLeft, BarChart3, Users, UserCog, Menu, HelpCircle, Pill, ClipboardList, FileCode, Cpu } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import PageContainer from '@/components/PageContainer';
@@ -23,6 +23,7 @@ import { PatientsSection } from '@/components/simulation-group/PatientsSection';
 import { StudentsSection } from '@/components/simulation-group/StudentsSection';
 import { StudentDetailsPanel } from '@/components/simulation-group/StudentDetailsPanel';
 import { EditPatientPanel } from '@/components/simulation-group/EditPatientPanel';
+import { GroupModelSettingsSection } from '@/components/simulation-group/GroupModelSettingsSection';
 
 // Lazy-loaded so recharts (~426 KB) only downloads when the Analytics tab opens.
 const AnalyticsSection = lazy(() =>
@@ -41,7 +42,7 @@ import type { DTPAssignment } from '@/services/dtpBankService';
 import { listRecommendationItemsAsInstructor, assignRecommendationToGroup, assignRecommendationToPatient, getAssignedRecommendations, unassignRecommendation, createRecommendationItem, updateRecommendationItem } from '@/services/recommendationsBankService';
 import type { RecommendationAssignment } from '@/services/recommendationsBankService';
 
-type ActiveSection = 'analytics' | 'patients' | 'students' | 'rubric' | 'questionBank' | 'dtpBank' | 'recommendationsBank' | 'prompt' | 'editPatient' | 'viewStudent';
+type ActiveSection = 'analytics' | 'patients' | 'students' | 'rubric' | 'questionBank' | 'dtpBank' | 'recommendationsBank' | 'prompt' | 'models' | 'editPatient' | 'viewStudent';
 
 /**
  * InstructorSimulationGroupPage — thin shell composing shared hooks and components.
@@ -480,7 +481,7 @@ function InstructorSimulationGroupPage() {
       }
     } catch (error) {
       console.error('Failed to save patient changes:', error);
-      showNotification({ message: 'Failed to save changes. Please try again.', type: 'error' });
+      showNotification({ message: error instanceof Error ? error.message : 'Failed to save changes. Please try again.', type: 'error' });
     }
   };
   const handleCreateNewPatient = () => { patientEditor.startCreating(); setActiveSection('editPatient'); };
@@ -695,6 +696,7 @@ function InstructorSimulationGroupPage() {
             { id: 'dtpBank', label: 'DTP Bank', icon: <Pill className="w-5 h-5" /> },
             { id: 'recommendationsBank', label: 'Recommendations Bank', icon: <ClipboardList className="w-5 h-5" /> },
             { id: 'prompt', label: 'Manage Prompts', icon: <FileCode className="w-5 h-5" /> },
+            { id: 'models', label: 'Models', icon: <Cpu className="w-5 h-5" /> },
           ]}
           accessCode={accessCode}
           onCopyAccessCode={handleCopyAccessCode}
@@ -732,6 +734,15 @@ function InstructorSimulationGroupPage() {
           {activeSection === 'questionBank' && <QuestionBankSection questionBank={questionBank} role="instructor" groupId={groupId || '1'} patients={manageablePatients} onConfirmSelections={handleConfirmSelections} onGlobalTabClick={syncGlobalIds} onPatientSpecificTabClick={() => syncPatientIds(selectedPatientForQuestionBank)} onPatientSelect={syncPatientIds} />}
           {activeSection === 'dtpBank' && <DTPBankSection dtpBank={dtpBank} role="instructor" groupId={groupId || ''} patients={manageablePatients} onConfirmSelections={handleConfirmDTPSelections} onGroupWideTabClick={syncDTPGroupWideIds} onPatientSpecificTabClick={() => syncDTPPatientIds(dtpBank.selectedPatientId)} onPatientSelect={syncDTPPatientIds} />}
           {activeSection === 'recommendationsBank' && <RecommendationsBankSection recommendationsBank={recommendationsBank} role="instructor" groupId={groupId || ''} patients={manageablePatients} onConfirmSelections={handleConfirmRecommendationSelections} onGroupWideTabClick={syncRecGroupWideIds} onPatientSpecificTabClick={() => syncRecPatientIds(recommendationsBank.selectedPatientId)} onPatientSelect={syncRecPatientIds} />}
+          {activeSection === 'models' && groupId && simulationGroup && (
+            <GroupModelSettingsSection
+              key={groupId}
+              role="instructor"
+              groupId={groupId}
+              values={simulationGroup}
+              onSaved={(saved) => setSimulationGroup((prev: any) => (prev ? { ...prev, ...saved } : prev))}
+            />
+          )}
           {activeSection === 'prompt' && (
             <div className="flex h-full relative">
               <aside className="flex flex-col border-r" style={{ backgroundColor: UI_COLORS.background.white, borderRightWidth: '1px', borderRightStyle: 'solid', borderRightColor: UI_COLORS.border.default, width: '16rem', minWidth: '16rem' }}>

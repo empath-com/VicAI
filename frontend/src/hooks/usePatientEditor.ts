@@ -10,6 +10,8 @@ import {
 } from '@/services/instructorService';
 import { useNotification } from '@/components/notifications';
 import { INHERIT, selectionPayload, type VoiceOptions } from '@/lib/voice-options';
+import { keyToWire, type ModelCatalogue } from '@/lib/model-options';
+import { useModelCatalogue } from '@/hooks/useModelCatalogue';
 
 export interface UsePatientEditorParams {
   groupId: string | undefined;
@@ -35,6 +37,10 @@ export interface UsePatientEditorReturn {
   /** Null until loaded; voice fields are not written while it is null. */
   voiceOptions: VoiceOptions | null;
   voiceOptionsFailed: boolean;
+  editBaseModelKey: string;
+  /** Null until loaded; the text model is not written while it is null. */
+  modelCatalogue: ModelCatalogue | null;
+  modelCatalogueFailed: boolean;
   editVoicePersonaPrompt: string;
   uploadStatus: Record<string, 'idle' | 'uploading' | 'success' | 'error'>;
   filesLoading: boolean;
@@ -56,6 +62,7 @@ export interface UsePatientEditorReturn {
   setEditPatientVoiceId: (voiceId: string) => void;
   setEditVoiceModuleKey: (moduleKey: string) => void;
   setEditVoiceModelKey: (modelKey: string) => void;
+  setEditBaseModelKey: (modelKey: string) => void;
   setEditVoicePersonaPrompt: (prompt: string) => void;
   setSelectedMaterialId: (id: string) => void;
   setCaseMaterials: React.Dispatch<React.SetStateAction<CaseMaterial[]>>;
@@ -108,6 +115,9 @@ export function usePatientEditor({
   const [editVoiceModelKey, setEditVoiceModelKey] = useState(INHERIT);
   const [voiceOptions, setVoiceOptions] = useState<VoiceOptions | null>(null);
   const [voiceOptionsFailed, setVoiceOptionsFailed] = useState(false);
+  const [editBaseModelKey, setEditBaseModelKey] = useState(INHERIT);
+  const [storedBaseModelKey, setStoredBaseModelKey] = useState<string | null | undefined>(undefined);
+  const { catalogue: modelCatalogue, failed: modelCatalogueFailed } = useModelCatalogue(role);
   const [editVoicePersonaPrompt, setEditVoicePersonaPrompt] = useState('');
   const [uploadStatus, setUploadStatus] = useState<Record<string, 'idle' | 'uploading' | 'success' | 'error'>>({});
   const [filesLoading, setFilesLoading] = useState(false);
@@ -141,6 +151,20 @@ export function usePatientEditor({
   const voiceSelection = () => (voiceOptions
     ? selectionPayload(voiceOptions, editVoiceModuleKey, editVoiceModelKey)
     : {});
+
+  // Without the catalogue the text model is left out. An update only sends it when changed, so a stored key
+  // that is no longer offered cannot block saving the rest of the persona. Undefined means a persona not yet created.
+  const baseModelSelection = () => {
+    if (!modelCatalogue) return {};
+    if (storedBaseModelKey !== undefined && (storedBaseModelKey ?? INHERIT) === editBaseModelKey) return {};
+    return { base_model_key: keyToWire(editBaseModelKey) };
+  };
+
+  // What the server now stores after a save that may have sent the text model.
+  const rememberBaseModelKey = () => {
+    if (modelCatalogue) setStoredBaseModelKey(keyToWire(editBaseModelKey));
+    else if (storedBaseModelKey === undefined) setStoredBaseModelKey(null);
+  };
 
   const INGESTION_POLL_INTERVAL_MS = 3000;
   const INGESTION_POLL_MAX_MS = 5 * 60 * 1000;
@@ -327,6 +351,8 @@ export function usePatientEditor({
     setEditPatientVoiceId((patient as any).voice_id || 'tiffany');
     setEditVoiceModuleKey(patient.voice_module_key ?? INHERIT);
     setEditVoiceModelKey(patient.voice_model_key ?? INHERIT);
+    setEditBaseModelKey(patient.base_model_key ?? INHERIT);
+    setStoredBaseModelKey(patient.base_model_key ?? null);
     setEditVoicePersonaPrompt((patient as any).voice_persona_prompt ?? '');
     setEditPatientTab('info');
 
@@ -388,6 +414,8 @@ export function usePatientEditor({
     setEditPatientVoiceId('tiffany');
     setEditVoiceModuleKey(INHERIT);
     setEditVoiceModelKey(INHERIT);
+    setEditBaseModelKey(INHERIT);
+    setStoredBaseModelKey(undefined);
     setEditVoicePersonaPrompt('');
     setEditPatientTab('info');
     setCaseMaterials([]);
@@ -444,13 +472,15 @@ export function usePatientEditor({
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
+        ...baseModelSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
+      rememberBaseModelKey();
       setManageablePatients(await instructorService.getManageablePatients(groupId));
       return newPersonaId;
     } catch (error) {
       console.error('Failed to auto-save new patient:', error);
-      showNotification({ message: 'Failed to save patient. Please try again.', type: 'error' });
+      showNotification({ message: error instanceof Error ? error.message : 'Failed to save patient. Please try again.', type: 'error' });
       return null;
     }
   };
@@ -502,8 +532,10 @@ export function usePatientEditor({
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
+        ...baseModelSelection(),
       });
       setSelectedPatientForEdit(newPersonaId);
+      rememberBaseModelKey();
     } else {
       await instructorService.updatePatient(groupId, {
         patient_id: selectedPatientForEdit,
@@ -514,7 +546,9 @@ export function usePatientEditor({
         voice_persona_prompt: editVoicePersonaPrompt || undefined,
         voice_id: editPatientVoiceId || undefined,
         ...voiceSelection(),
+        ...baseModelSelection(),
       });
+      rememberBaseModelKey();
     }
 
     // Reload patients list
@@ -713,6 +747,9 @@ export function usePatientEditor({
     editVoiceModelKey,
     voiceOptions,
     voiceOptionsFailed,
+    editBaseModelKey,
+    modelCatalogue,
+    modelCatalogueFailed,
     editVoicePersonaPrompt,
     uploadStatus,
     filesLoading,
@@ -732,6 +769,7 @@ export function usePatientEditor({
     setEditPatientVoiceId,
     setEditVoiceModuleKey,
     setEditVoiceModelKey,
+    setEditBaseModelKey,
     setEditVoicePersonaPrompt,
     setSelectedMaterialId,
     setCaseMaterials,

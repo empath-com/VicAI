@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import UserAvatar from '@/components/UserAvatar';
 import VoicePreview from '@/components/prompt-playground/VoicePreview';
 import { VoiceModeSelects } from '@/components/simulation-group/VoiceModeSelects';
+import { ModelSelect, ModelSelectsUnavailable } from '@/components/simulation-group/ModelSelect';
 import { pickerVoiceIds } from '@/lib/voice-options';
 import { UI_COLORS, SIMULATION_GROUP_COLOR_PALETTE } from '@/lib/colors';
 import type { UsePatientEditorReturn } from '@/hooks/usePatientEditor';
@@ -341,6 +342,26 @@ function InfoTab({
             backgroundColor: UI_COLORS.background.white
           }}
         />
+      </div>
+
+      {/* Text model */}
+      <div className="space-y-2">
+        {patientEditor.modelCatalogue ? (
+          <ModelSelect
+            label="Text model"
+            catalogue={patientEditor.modelCatalogue}
+            purpose="base"
+            value={patientEditor.editBaseModelKey}
+            onChange={patientEditor.setEditBaseModelKey}
+          />
+        ) : patientEditor.modelCatalogueFailed ? (
+          <ModelSelectsUnavailable />
+        ) : null}
+        {patientEditor.modelCatalogue && (
+          <p className="text-xs" style={{ color: UI_COLORS.text.muted }}>
+            Inherit uses the organization default if one is set, otherwise the catalogue default. Changes apply to chats started after you save; chats that already pinned their models keep them.
+          </p>
+        )}
       </div>
 
       {/* Voice */}

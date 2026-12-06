@@ -1,5 +1,10 @@
 const { organizationColumns, pickProvided, rejectInvalidSelection, assignments } = require("../../lib/shared/modelFields");
+const { effectiveEmpathyPairError } = require("../../lib/shared/modelCatalogue");
 const { requireTargetOrganization } = require("./organizationScope");
+
+const organizationPair = (fields) => ({
+  judge: fields.default_empathy_model_key, sample: fields.default_empathy_sample_model_key,
+});
 
 module.exports = {
   // ── Organization CRUD ──────────────────────────────────────────────
@@ -60,6 +65,12 @@ module.exports = {
           return;
         }
         if (rejectInvalidSelection(response, defaults)) return;
+        const pairError = effectiveEmpathyPairError(organizationPair(defaults));
+        if (pairError) {
+          response.statusCode = 400;
+          response.body = JSON.stringify({ error: pairError });
+          return;
+        }
         const newOrg = await sqlConnectionTableCreator`
               INSERT INTO "organizations" (
                 name, description, type, ai_persona, user_role, icon_color, system_prompt,
@@ -106,7 +117,7 @@ module.exports = {
         // Omitted defaults stay unchanged; an explicit null clears the default.
         const defaults = pickProvided(body, organizationColumns);
         if (rejectInvalidSelection(response, defaults)) return;
-        if ("default_empathy_model_key" in defaults || "default_empathy_sample_model_key" in defaults) {
+        if (Object.keys(defaults).length > 0) {
           const [stored] = await sqlConnectionTableCreator`
                 SELECT default_empathy_model_key, default_empathy_sample_model_key FROM "organizations"
                 WHERE organization_id = ${organization_id};
@@ -116,8 +127,30 @@ module.exports = {
             response.body = JSON.stringify({ error: "Organization not found" });
             return;
           }
-          // The judge and sample defaults must differ after merging with the stored values.
-          if (rejectInvalidSelection(response, { ...stored, ...defaults })) return;
+          // Unchanged stored keys are not revalidated; the effective judge and sample must still differ.
+          const merged = organizationPair({ ...stored, ...defaults });
+          const pairError = effectiveEmpathyPairError(merged);
+          if (pairError) {
+            response.statusCode = 400;
+            response.body = JSON.stringify({ error: pairError });
+            return;
+          }
+          if ("default_empathy_model_key" in defaults || "default_empathy_sample_model_key" in defaults) {
+            const groups = await sqlConnectionTableCreator`
+                  SELECT empathy_model_key, empathy_sample_model_key FROM "simulation_groups"
+                  WHERE organization_id = ${organization_id};
+                `;
+            const affected = groups.filter((group) => effectiveEmpathyPairError(
+              { judge: group.empathy_model_key, sample: group.empathy_sample_model_key }, merged,
+            )).length;
+            if (affected > 0) {
+              response.statusCode = 400;
+              response.body = JSON.stringify({
+                error: `These defaults would make the empathy judge and sample models identical for ${affected} simulation group${affected === 1 ? "" : "s"} in this organization. Change those groups first.`,
+              });
+              return;
+            }
+          }
         }
 
         const updated = await sqlConnectionTableCreator`

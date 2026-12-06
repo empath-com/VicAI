@@ -1,7 +1,7 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useRef, useState, useCallback, lazy, Suspense } from 'react';
 import { useAsyncResource } from '@/hooks/useAsyncResource';
-import { ArrowLeft, BarChart3, Users, UserCog, Search, Trash2, Plus, Menu, UserPlus, FileCode, HelpCircle, AlertTriangle, Pill, ClipboardList, Eye } from 'lucide-react';
+import { ArrowLeft, BarChart3, Users, UserCog, Search, Trash2, Plus, Menu, UserPlus, FileCode, HelpCircle, AlertTriangle, Pill, ClipboardList, Eye, Cpu } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,6 +25,7 @@ import { StudentsSection } from '@/components/simulation-group/StudentsSection';
 import { StudentDetailsPanel } from '@/components/simulation-group/StudentDetailsPanel';
 import { SubmissionDetailsDialog } from '@/components/simulation-group/SubmissionDetailsDialog';
 import { EditPatientPanel } from '@/components/simulation-group/EditPatientPanel';
+import { GroupModelSettingsSection } from '@/components/simulation-group/GroupModelSettingsSection';
 
 // Lazy-loaded so recharts (~426 KB) only downloads when the Analytics tab opens.
 const AnalyticsSection = lazy(() =>
@@ -56,7 +57,7 @@ import type { RecommendationAssignment } from '@/services/recommendationsBankSer
 import LoadingIndicator from '@/components/LoadingIndicator';
 import { DashboardSkeleton } from '@/components/skeletons';
 
-type ActiveSection = 'analytics' | 'patients' | 'students' | 'instructors' | 'prompts' | 'rubric' | 'questionBank' | 'dtpBank' | 'recommendationsBank' | 'editPatient' | 'viewStudent' | 'issuesFeedback';
+type ActiveSection = 'analytics' | 'patients' | 'students' | 'instructors' | 'prompts' | 'models' | 'rubric' | 'questionBank' | 'dtpBank' | 'recommendationsBank' | 'editPatient' | 'viewStudent' | 'issuesFeedback';
 
 /**
  * AdminSimulationGroupPage — thin shell composing shared hooks and components.
@@ -417,7 +418,7 @@ function AdminSimulationGroupPage() {
       }
     } catch (error) {
       console.error('Failed to save patient changes:', error);
-      showNotification({ message: 'Failed to save changes. Please try again.', type: 'error' });
+      showNotification({ message: error instanceof Error ? error.message : 'Failed to save changes. Please try again.', type: 'error' });
     }
   };
   const handleCreateNewPatient = () => { patientEditor.startCreating(); setActiveSection('editPatient'); };
@@ -939,6 +940,7 @@ function AdminSimulationGroupPage() {
             { id: 'recommendationsBank', label: 'Recommendations Bank', icon: <ClipboardList className="w-5 h-5" /> },
             { id: 'issuesFeedback', label: 'Issues and Feedback', icon: <AlertTriangle className="w-5 h-5" /> },
             { id: 'prompts', label: 'Manage Prompts', icon: <FileCode className="w-5 h-5" /> },
+            { id: 'models', label: 'Models', icon: <Cpu className="w-5 h-5" /> },
           ]}
           accessCode={accessCode}
           onCopyAccessCode={handleCopyAccessCode}
@@ -1189,6 +1191,16 @@ function AdminSimulationGroupPage() {
             />
           )}
 
+          {activeSection === 'models' && groupId && simulationGroup && (
+            <GroupModelSettingsSection
+              key={groupId}
+              role="admin"
+              groupId={groupId}
+              values={simulationGroup}
+              organizationDefaults={organization}
+              onSaved={(saved) => setSimulationGroup((prev: any) => (prev ? { ...prev, ...saved } : prev))}
+            />
+          )}
           {activeSection === 'prompts' && (
             <div className="flex h-full relative">
               <aside className="flex flex-col border-r" style={{ backgroundColor: UI_COLORS.background.white, borderRightWidth: '1px', borderRightStyle: 'solid', borderRightColor: UI_COLORS.border.default, width: '16rem', minWidth: '16rem' }}>

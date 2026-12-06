@@ -21,6 +21,14 @@ import { mapBackendToQuestionBankItem } from '@/services/adminApiService';
 import { type AIDebriefData, type UpdatedDebriefData } from '@/services/studentService';
 import { deepParseJson, extractDebriefFromRawJson } from '@/lib/debrief-parser';
 import type { VoiceOptions } from '@/lib/voice-options';
+import type { ModelCatalogue } from '@/lib/model-options';
+
+/** Group text-model selections as the group_model_settings routes take them: null inherits, omitted stays unchanged. */
+export interface GroupModelSettings {
+  empathy_model_key?: string | null;
+  empathy_sample_model_key?: string | null;
+  debrief_model_key?: string | null;
+}
 
 /**
  * Represents a simulation group from instructor perspective
@@ -36,6 +44,9 @@ export interface InstructorSimulationGroup {
   instructor_count?: number; // Number of instructors in the group
   persona_count: number;    // Number of patients in the group
   organization_id: string;  // Reference to parent organization
+  empathy_model_key?: string | null;        // Empathy judge override; null inherits
+  empathy_sample_model_key?: string | null; // Empathy sample override; null inherits
+  debrief_model_key?: string | null;        // Debrief override; null inherits
 }
 
 /**
@@ -223,6 +234,7 @@ export interface ManageablePatient {
   average_wpm?: number;                 // Average words per minute (average_wpm in DB)
   voice_id?: string;                    // Voice ID for TTS (voice_id in DB)
   voice_enabled?: boolean;              // Whether voice mode is enabled for this patient (voice_enabled in DB)
+  base_model_key?: string | null;       // Text model override; null inherits (base_model_key in DB)
   voice_module_key?: string | null;     // Voice mode override; null inherits the catalogue default (voice_module_key in DB)
   voice_model_key?: string | null;      // Voice model override; null inherits (voice_model_key in DB)
   interaction_mode?: string;            // Interaction mode (interaction_mode in DB)
@@ -345,6 +357,7 @@ export interface PatientCreateData {
   patient_number?: number;              // persona_number (optional)
   average_wpm?: number;                 // average_wpm (optional)
   voice_id?: string;                    // voice_id (optional)
+  base_model_key?: string | null;       // base_model_key (optional; null inherits, omitted leaves unchanged)
   voice_module_key?: string | null;     // voice_module_key (optional; null inherits)
   voice_model_key?: string | null;      // voice_model_key (optional; null inherits)
   interaction_mode?: string;            // interaction_mode (optional)
@@ -365,6 +378,7 @@ export interface PatientUpdateData {
   average_wpm?: number;                 // average_wpm (optional)
   voice_id?: string;                    // voice_id (optional)
   voice_enabled?: boolean;              // voice_enabled (optional)
+  base_model_key?: string | null;       // base_model_key (optional; null inherits, omitted leaves unchanged)
   voice_module_key?: string | null;     // voice_module_key (optional; null inherits)
   voice_model_key?: string | null;      // voice_model_key (optional; null inherits)
   interaction_mode?: string;            // interaction_mode (optional)
@@ -505,6 +519,9 @@ async function getSimulationGroups(): Promise<InstructorSimulationGroup[]> {
       instructor_count: group.instructor_count || 0,
       persona_count: group.persona_count || 0,
       organization_id: group.organization_id || '',
+      empathy_model_key: group.empathy_model_key ?? null,
+      empathy_sample_model_key: group.empathy_sample_model_key ?? null,
+      debrief_model_key: group.debrief_model_key ?? null,
     }));
   } catch (error) {
     console.error('Failed to fetch instructor groups:', error);
@@ -902,6 +919,7 @@ async function getManageablePatients(simulationGroupId: string): Promise<Managea
       voice_persona_prompt: patient.voice_persona_prompt || undefined,
       average_wpm: patient.average_wpm,
       voice_id: patient.voice_id,
+      base_model_key: patient.base_model_key ?? null,
       voice_module_key: patient.voice_module_key ?? null,
       voice_model_key: patient.voice_model_key ?? null,
       voice_enabled: patient.voice_enabled !== false,
@@ -951,6 +969,7 @@ async function createPatient(simulationGroupId: string, patientData: PatientCrea
         body: {
           persona_prompt: patientData.patient_prompt || '',
           ...(patientData.voice_persona_prompt ? { voice_persona_prompt: patientData.voice_persona_prompt } : {}),
+          ...(patientData.base_model_key !== undefined ? { base_model_key: patientData.base_model_key } : {}),
           ...(patientData.voice_module_key !== undefined ? { voice_module_key: patientData.voice_module_key } : {}),
           ...(patientData.voice_model_key !== undefined ? { voice_model_key: patientData.voice_model_key } : {}),
         },
@@ -986,6 +1005,7 @@ async function updatePatient(simulationGroupId: string, patientData: PatientUpda
         voice_persona_prompt: patientData.voice_persona_prompt !== undefined ? patientData.voice_persona_prompt : undefined,
         voice_enabled: patientData.voice_enabled,
         voice_id: patientData.voice_id,
+        base_model_key: patientData.base_model_key,
         voice_module_key: patientData.voice_module_key,
         voice_model_key: patientData.voice_model_key,
       },
@@ -2519,6 +2539,26 @@ async function runTestChat(params: {
  */
 export async function getVoiceOptions(): Promise<VoiceOptions> {
   return apiClient.request<VoiceOptions>('instructor/voice_options');
+}
+
+/**
+ * Enabled text models and catalogue defaults, straight from the model catalogue
+ */
+export async function getModelCatalogue(): Promise<ModelCatalogue> {
+  return apiClient.request<ModelCatalogue>('instructor/model_catalogue');
+}
+
+/**
+ * Update a group's empathy judge, empathy sample and debrief models (omitted = unchanged, null = inherit)
+ */
+export async function updateGroupModelSettings(
+  simulationGroupId: string,
+  settings: GroupModelSettings,
+): Promise<Required<GroupModelSettings> & { simulation_group_id: string }> {
+  return apiClient.request(
+    `instructor/group_model_settings?simulation_group_id=${encodeURIComponent(simulationGroupId)}`,
+    { method: 'PUT', body: settings },
+  );
 }
 
 /**

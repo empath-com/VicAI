@@ -80,7 +80,7 @@ describe("model catalogue routes", () => {
     const replay = instructor();
     const result = await replay.call("GET /instructor/model_catalogue");
     expect(result).toEqual({ status: 200, body: listForRole("instructor") });
-    expect(result.body.defaults).toBeUndefined();
+    expect(result.body.defaults).toEqual(listForRole("admin").defaults);
 
     const admin = await callAdmin("GET /admin/model_catalogue", [[{ organization_id: ids.org }]]);
     expect(admin).toMatchObject({ status: 200, body: listForRole("admin") });
@@ -213,6 +213,24 @@ describe("group model fields", () => {
       expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
     });
 
+    test("instructor update rejects an effective collision with the organization default or catalogue default", async () => {
+      for (const stored of [
+        { empathy_model_key: sample, empathy_sample_model_key: null, default_empathy_sample_model_key: null },
+        { empathy_model_key: null, empathy_sample_model_key: null, default_empathy_model_key: sample },
+      ]) {
+        const replay = instructor(one, [stored]);
+        const result = await replay.call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: null } });
+        expect(result).toEqual({ status: 400, body: { error: "Empathy judge and sample models must differ." } });
+        expect(replay.queries.some(({ text }) => text.includes("UPDATE"))).toBe(false);
+      }
+    });
+
+    test("instructor update ignores an unchanged stored key that is no longer offered", async () => {
+      const replay = instructor(one, [{ empathy_model_key: "retired-model", empathy_sample_model_key: null }], updated);
+      const result = await replay.call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: sample } });
+      expect(result.status).toBe(200);
+    });
+
     test("instructor update answers 400 for an unknown key or empty body", async () => {
       const unknown = await instructor(one).call("PUT /instructor/group_model_settings", { query, body: { debrief_model_key: "no-such-model" } });
       expect(unknown.status).toBe(400);
@@ -256,6 +274,8 @@ describe("group model fields", () => {
 });
 
 describe("organization defaults", () => {
+  const orgPair = (stored = {}) => ({ default_empathy_model_key: null, default_empathy_sample_model_key: null, ...stored });
+  const SAMPLE_KEY = sample;
   test("update_organization rejects a sample default that is not an empathy sample model", async () => {
     const result = await callAdmin("PUT /admin/update_organization", [], {
       superAdmin: true, query: { organization_id: ids.org }, body: { default_empathy_sample_model_key: judge },
@@ -264,14 +284,75 @@ describe("organization defaults", () => {
   });
 
   test("update_organization leaves omitted defaults alone and clears explicit nulls", async () => {
-    const result = await callAdmin("PUT /admin/update_organization", [[{ organization_id: ids.org }]], {
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair()], [{ organization_id: ids.org }]], {
       superAdmin: true, query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
     });
     expect(result.status).toBe(200);
-    const { text, params } = result.queries[1];
+    const { text, params } = result.queries[2];
     expect(text).toContain('"default_debrief_model_key" = $8 WHERE');
     expect(text).not.toContain("default_base_model_key");
     expect(params[7]).toBeNull();
+  });
+
+  test("update_organization does not revalidate an unchanged stored key that is no longer offered", async () => {
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair({ default_empathy_model_key: "retired-model" })], [{ organization_id: ids.org }]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_debrief_model_key: SAMPLE_KEY },
+    });
+    expect(result.status).toBe(200);
+  });
+
+  test("update_organization rejects an effective judge/sample collision with a stored default", async () => {
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair({ default_empathy_sample_model_key: judge })]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_empathy_model_key: judge },
+    });
+    expect(result).toMatchObject({ status: 400, body: { error: "Empathy judge and sample models must differ." } });
+    expect(result.queries.some(({ text }) => text.startsWith("UPDATE"))).toBe(false);
+  });
+
+  test("update_organization rejects an effective collision with the catalogue default", async () => {
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair({ default_empathy_model_key: sample })]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
+    });
+    expect(result).toMatchObject({ status: 400, body: { error: "Empathy judge and sample models must differ." } });
+  });
+
+  test("update_organization names how many groups would end up with identical judge and sample models", async () => {
+    const groups = [
+      { empathy_model_key: sample, empathy_sample_model_key: null },
+      { empathy_model_key: null, empathy_sample_model_key: null },
+      { empathy_model_key: sample, empathy_sample_model_key: null },
+    ];
+    const result = await callAdmin("PUT /admin/update_organization", [[orgPair()], groups], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_empathy_model_key: null },
+    });
+    expect(result.status).toBe(400);
+    expect(result.body.error).toMatch(/for 2 simulation groups in this organization/);
+    expect(JSON.stringify(result.body)).not.toContain(sample);
+    expect(result.queries.some(({ text }) => text.startsWith("UPDATE"))).toBe(false);
+    expect(result.queries[2].text).toContain("WHERE organization_id = $1");
+  });
+
+  test("update_organization answers 404 for an unknown organization when defaults are supplied", async () => {
+    const result = await callAdmin("PUT /admin/update_organization", [[]], {
+      superAdmin: true, query: { organization_id: ids.org }, body: { default_debrief_model_key: null },
+    });
+    expect(result.status).toBe(404);
+  });
+
+  test("create_organization rejects a judge default equal to what the sample inherits, without inserting", async () => {
+    // A catalogue fixture where the sample default is also eligible for the judge purpose.
+    const { models } = require("../shared/modelCatalogue.json");
+    const original = models[sample].purposes;
+    models[sample].purposes = [...original, "empathy_judge"];
+    try {
+      const result = await callAdmin("POST /admin/create_organization", [], {
+        superAdmin: true, body: { name: "Org", default_empathy_model_key: sample },
+      });
+      expect(result).toMatchObject({ status: 400, body: { error: "Empathy judge and sample models must differ." } });
+      expect(result.queries.some(({ text }) => text.includes("INSERT"))).toBe(false);
+    } finally {
+      models[sample].purposes = original;
+    }
   });
 
   test("create_organization rejects an unknown default", async () => {

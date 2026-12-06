@@ -9,11 +9,19 @@ import {
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { UI_COLORS } from '@/lib/colors';
+import type { OrganizationModelDefaults } from '@/services/adminApiService';
+import {
+  emptyOrganizationDefaults,
+  organizationDefaultsConflict,
+  organizationDefaultsPayload,
+} from '@/lib/organization-model-defaults';
+import { OrganizationModelDefaultsFields } from '@/components/OrganizationModelDefaults';
+import { useModelCatalogue } from '@/hooks/useModelCatalogue';
 
 interface CreateOrganizationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (data: { name: string; description: string; aiPersonaTitle: string; userRoleTitle: string; systemPrompt: string }) => Promise<void> | void;
+  onCreate: (data: { name: string; description: string; aiPersonaTitle: string; userRoleTitle: string; systemPrompt: string; modelDefaults: OrganizationModelDefaults }) => Promise<void> | void;
 }
 
 function CreateOrganizationDialog({ 
@@ -26,18 +34,27 @@ function CreateOrganizationDialog({
   const [aiPersonaTitle, setAiPersonaTitle] = useState('');
   const [userRoleTitle, setUserRoleTitle] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
+  const [modelDefaults, setModelDefaults] = useState(emptyOrganizationDefaults);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const { catalogue, failed: catalogueFailed } = useModelCatalogue('admin');
+  const modelConflict = organizationDefaultsConflict(modelDefaults, catalogue?.defaults);
 
   const handleCreate = async () => {
-    if (name.trim() && description.trim() && aiPersonaTitle.trim() && userRoleTitle.trim()) {
+    if (name.trim() && description.trim() && aiPersonaTitle.trim() && userRoleTitle.trim() && !modelConflict) {
       setIsSubmitting(true);
+      setSubmitError(null);
       try {
         await onCreate({
           name: name.trim(),
           description: description.trim(),
           aiPersonaTitle: aiPersonaTitle.trim(),
           userRoleTitle: userRoleTitle.trim(),
-          systemPrompt: systemPrompt.trim()
+          systemPrompt: systemPrompt.trim(),
+          modelDefaults: organizationDefaultsPayload(
+            modelDefaults,
+            (Object.keys(modelDefaults) as (keyof typeof modelDefaults)[]).filter((field) => modelDefaults[field] !== ''),
+          ),
         });
         // Reset form and close only on success
         setName('');
@@ -45,7 +62,11 @@ function CreateOrganizationDialog({
         setAiPersonaTitle('');
         setUserRoleTitle('');
         setSystemPrompt('');
+        setModelDefaults(emptyOrganizationDefaults());
         onOpenChange(false);
+      } catch (error) {
+        // The draft stays open so the user can fix it.
+        setSubmitError(error instanceof Error ? error.message : 'Failed to create organization. Please try again.');
       } finally {
         setIsSubmitting(false);
       }
@@ -58,9 +79,13 @@ function CreateOrganizationDialog({
     setAiPersonaTitle('');
     setUserRoleTitle('');
     setSystemPrompt('');
+    setModelDefaults(emptyOrganizationDefaults());
+    setSubmitError(null);
   };
 
   const handleOpenChange = (open: boolean) => {
+    // Escape, outside click and the close button cannot dismiss a pending submission.
+    if (!open && isSubmitting) return;
     if (!open) {
       resetForm();
     }
@@ -201,10 +226,26 @@ function CreateOrganizationDialog({
             />
           </div>
 
+          {/* Model defaults */}
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium" style={{ color: UI_COLORS.text.heading }}>Default models</span>
+            <OrganizationModelDefaultsFields
+              catalogue={catalogue}
+              failed={catalogueFailed}
+              form={modelDefaults}
+              onChange={(field, key) => { setModelDefaults((prev) => ({ ...prev, [field]: key })); setSubmitError(null); }}
+              disabled={isSubmitting}
+            />
+          </div>
+
+          {submitError && (
+            <p role="alert" className="text-sm" style={{ color: UI_COLORS.status.error }}>{submitError}</p>
+          )}
+
           {/* Create Organization Button */}
           <Button
             onClick={handleCreate}
-            disabled={!name.trim() || !description.trim() || !aiPersonaTitle.trim() || !userRoleTitle.trim()}
+            disabled={!name.trim() || !description.trim() || !aiPersonaTitle.trim() || !userRoleTitle.trim() || modelConflict !== null}
             loading={isSubmitting}
             className="w-full py-6 text-base font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             style={{ 

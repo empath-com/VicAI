@@ -20,7 +20,8 @@
  */
 
 import { apiClient } from '@/lib/api-client';
-import type { QuestionBankItem } from '@/services/instructorService';
+import type { QuestionBankItem, GroupModelSettings } from '@/services/instructorService';
+import type { ModelCatalogue } from '@/lib/model-options';
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
@@ -74,6 +75,9 @@ export interface AdminSimulationGroup {
   // admin_voice_enabled: boolean;      // uncomment after migration 005 runs
   // instructor_voice_enabled: boolean;  // uncomment after migration 005 runs
   organization_id?: string;
+  empathy_model_key?: string | null;
+  empathy_sample_model_key?: string | null;
+  debrief_model_key?: string | null;
   persona_count?: number;
   student_count?: number;
   instructor_count?: number;
@@ -356,7 +360,15 @@ export async function updateGroupMessageLimit(
 
 // ─── Organization API Functions ──────────────────────────────────────────────
 
-export interface AdminOrganization {
+/** Organization-wide text-model defaults; null inherits the catalogue default. */
+export interface OrganizationModelDefaults {
+  default_base_model_key?: string | null;
+  default_empathy_model_key?: string | null;
+  default_empathy_sample_model_key?: string | null;
+  default_debrief_model_key?: string | null;
+}
+
+export interface AdminOrganization extends OrganizationModelDefaults {
   organization_id: string;
   name: string;
   description: string | null;
@@ -387,7 +399,7 @@ export async function getOrganization(organizationId: string): Promise<AdminOrga
 /**
  * Create a new organization
  */
-export async function createOrganization(params: {
+export async function createOrganization(params: OrganizationModelDefaults & {
   name: string;
   description?: string;
   type?: string;
@@ -407,7 +419,7 @@ export async function createOrganization(params: {
  */
 export async function updateOrganization(
   organizationId: string,
-  params: {
+  params: OrganizationModelDefaults & {
     name?: string;
     description?: string;
     type?: string;
@@ -423,6 +435,26 @@ export async function updateOrganization(
       method: 'PUT',
       body: params,
     }
+  );
+}
+
+/**
+ * All catalogue models, including disabled ones with their reason, and the catalogue defaults.
+ */
+export async function getModelCatalogue(): Promise<ModelCatalogue> {
+  return apiClient.request<ModelCatalogue>('admin/model_catalogue');
+}
+
+/**
+ * Update a group's empathy judge, empathy sample and debrief models (omitted = unchanged, null = inherit).
+ */
+export async function updateGroupModelSettings(
+  simulationGroupId: string,
+  settings: GroupModelSettings
+): Promise<Required<GroupModelSettings> & { simulation_group_id: string }> {
+  return apiClient.request(
+    `admin/group_model_settings?simulation_group_id=${encodeURIComponent(simulationGroupId)}`,
+    { method: 'PUT', body: settings }
   );
 }
 

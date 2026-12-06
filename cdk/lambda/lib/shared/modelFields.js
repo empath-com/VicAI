@@ -1,4 +1,4 @@
-const { validateSelection } = require("./modelCatalogue");
+const { validateSelection, effectiveEmpathyPairError } = require("./modelCatalogue");
 
 const personaColumns = ["base_model_key", "voice_module_key", "voice_model_key", "voice_settings"];
 const groupColumns = ["empathy_model_key", "empathy_sample_model_key", "debrief_model_key"];
@@ -48,7 +48,7 @@ function fail(response, statusCode, error) {
 }
 
 // Shared body of the group_model_settings routes; the caller has already authorized access to the group.
-// Omitted fields stay unchanged, null inherits, and the merged judge and sample must still validate.
+// Omitted fields stay unchanged, null inherits, and the effective judge and sample must differ.
 async function updateGroupSelection(sql, response, groupId, rawBody) {
   let body;
   try {
@@ -63,14 +63,20 @@ async function updateGroupSelection(sql, response, groupId, rawBody) {
   }
   if (rejectInvalidSelection(response, selection)) return;
   const [stored] = await sql`
-    SELECT empathy_model_key, empathy_sample_model_key FROM "simulation_groups"
-    WHERE simulation_group_id = ${groupId};
+    SELECT g.empathy_model_key, g.empathy_sample_model_key,
+           o.default_empathy_model_key, o.default_empathy_sample_model_key
+    FROM "simulation_groups" g
+    LEFT JOIN "organizations" o ON o.organization_id = g.organization_id
+    WHERE g.simulation_group_id = ${groupId};
   `;
   if (!stored) return fail(response, 404, "Simulation group not found");
   const merged = { ...stored, ...selection };
-  if (rejectInvalidSelection(response, {
-    empathy_model_key: merged.empathy_model_key, empathy_sample_model_key: merged.empathy_sample_model_key,
-  })) return;
+  // Unchanged stored keys are not revalidated; only the effective judge/sample pair must stay distinct.
+  const pairError = effectiveEmpathyPairError(
+    { judge: merged.empathy_model_key, sample: merged.empathy_sample_model_key },
+    { judge: stored.default_empathy_model_key, sample: stored.default_empathy_sample_model_key },
+  );
+  if (pairError) return fail(response, 400, pairError);
   const [updated] = await sql`
     UPDATE "simulation_groups"
     SET simulation_group_id = simulation_group_id${assignments(sql, selection)}

@@ -11,6 +11,7 @@ import { mockAdminDataService, mockOrganizations } from '@/services/adminService
 import { useAuth } from '@/App';
 import { UI_COLORS } from '@/lib/colors';
 import ThresholdConfigSection from '@/components/ThresholdConfigSection';
+import { OrganizationModelDefaultsSection } from '@/components/OrganizationModelDefaults';
 import { useNotification } from '@/components/notifications';
 import * as adminApi from '@/services/adminApiService';
 import type { RegisteredUser } from '@/services/adminApiService';
@@ -31,7 +32,8 @@ interface BankCard {
  */
 function AdminManageBanksPage() {
   const navigate = useNavigate();
-  const { signOut } = useAuth();
+  const { signOut, user: authUser } = useAuth();
+  const isSuperAdmin = authUser?.isSuperAdmin === true;
   const { organizationId } = useParams<{ organizationId: string }>();
   const [organization, setOrganization] = useState<adminApi.AdminOrganization | null>(null);
   let user = mockAdminDataService.getCurrentUser();
@@ -141,6 +143,19 @@ function AdminManageBanksPage() {
         <div className="mt-10">
           {organizationId && <ThresholdConfigSection organizationId={organizationId} />}
         </div>
+
+        {/* Model Defaults Section (super admin only) */}
+        {isSuperAdmin && organizationId && (
+          <div
+            className="mt-10 border rounded-lg p-6"
+            style={{ borderColor: UI_COLORS.border.default, backgroundColor: UI_COLORS.background.white }}
+          >
+            <h3 className="text-lg font-semibold mb-1" style={{ color: UI_COLORS.text.heading }}>
+              Default Models
+            </h3>
+            <OrganizationModelDefaultsSection key={organizationId} organizationId={organizationId} />
+          </div>
+        )}
 
         {/* Manage Users Section */}
         <div className="mt-10">

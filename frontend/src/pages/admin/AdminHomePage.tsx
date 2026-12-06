@@ -86,35 +86,18 @@ function AdminHomePage() {
     }
   };
 
-  const handleCreateOrganizationSubmit = async (data: { name: string; description: string; aiPersonaTitle: string; userRoleTitle: string; systemPrompt: string }) => {
-    try {
-      const created = await adminApi.createOrganization({
-        name: data.name,
-        description: data.description,
-        ai_persona: data.aiPersonaTitle,
-        user_role: data.userRoleTitle,
-        icon_color: getSimulationGroupColor(organizations.length),
-        system_prompt: data.systemPrompt || undefined,
-      });
-      setOrganizations(prev => [...prev, created]);
-      showNotification({ message: `Organization "${data.name}" created successfully.`, type: 'success' });
-    } catch (error) {
-      console.error('Error creating organization via API, adding locally:', error);
-      showNotification({ message: 'Failed to create organization. Please try again.', type: 'error' });
-      // Fallback: add to local state so the UI still works
-      const fallbackOrg: adminApi.AdminOrganization = {
-        organization_id: `org-${Date.now()}`,
-        name: data.name,
-        description: data.description,
-        type: null,
-        ai_persona: data.aiPersonaTitle,
-        user_role: data.userRoleTitle,
-        icon_color: getSimulationGroupColor(organizations.length),
-        system_prompt: data.systemPrompt || null,
-        created_at: new Date().toISOString(),
-      };
-      setOrganizations(prev => [...prev, fallbackOrg]);
-    }
+  const handleCreateOrganizationSubmit = async (data: { name: string; description: string; aiPersonaTitle: string; userRoleTitle: string; systemPrompt: string; modelDefaults: adminApi.OrganizationModelDefaults }) => {
+    const created = await adminApi.createOrganization({
+      name: data.name,
+      description: data.description,
+      ai_persona: data.aiPersonaTitle,
+      user_role: data.userRoleTitle,
+      icon_color: getSimulationGroupColor(organizations.length),
+      system_prompt: data.systemPrompt || undefined,
+      ...data.modelDefaults,
+    });
+    setOrganizations(prev => [...prev, created]);
+    showNotification({ message: `Organization "${data.name}" created successfully.`, type: 'success' });
   };
 
   const handleDeleteOrganization = async () => {
